@@ -19,9 +19,81 @@ interface PickupEntity {
   vel: THREE.Vector3;
   magnetized: boolean;
   magnetTime: number;
+  magnetOutX: number;
+  magnetOutZ: number;
   age: number;
   phase: number;
   mesh: THREE.Object3D;
+}
+
+interface PickupSparkleParticle {
+  sprite: THREE.Sprite;
+  dirX: number;
+  dirY: number;
+  dirZ: number;
+}
+
+interface PickupSparkleSlot {
+  active: boolean;
+  group: THREE.Group;
+  core: THREE.Sprite;
+  sparks: PickupSparkleParticle[];
+  mat: THREE.SpriteMaterial;
+  age: number;
+  maxAge: number;
+  baseSpin: number;
+}
+
+const SPARKLE_POOL_SIZE = 16;
+const SPARKLE_SUB_COUNT = 4;
+const COLOR_SPARKLE_GREEN = new THREE.Color(0.55, 2.25, 1.15);
+const COLOR_SPARKLE_BLUE = new THREE.Color(0.42, 1.9, 2.45);
+const COLOR_SPARKLE_RED = new THREE.Color(2.4, 0.55, 0.72);
+const COLOR_SPARKLE_GOLD = new THREE.Color(2.45, 2.05, 0.58);
+const COLOR_SPARKLE_APPLE = new THREE.Color(1.15, 2.35, 1.1);
+const COLOR_SPARKLE_MAGNET = new THREE.Color(0.45, 2.2, 2.55);
+
+/**
+ * Crisp 4-point HDR radial star-glint DataTexture baked once for pickup sparkles.
+ */
+function createPickupSparkleTexture(): THREE.DataTexture {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = ((x + 0.5) / size) * 2 - 1;
+      const ny = ((y + 0.5) / size) * 2 - 1;
+      const ax = Math.abs(nx);
+      const ay = Math.abs(ny);
+      const r = Math.hypot(nx, ny);
+
+      // Sharp 4-point star flare + subtle diagonal glint + soft radial core
+      const cross =
+        Math.exp(-ax * 13.0) * Math.max(0, 1.0 - ay) +
+        Math.exp(-ay * 13.0) * Math.max(0, 1.0 - ax);
+      const diagA = Math.abs(nx - ny) * 0.7071;
+      const diagB = Math.abs(nx + ny) * 0.7071;
+      const diag =
+        (Math.exp(-diagA * 16.0) * Math.max(0, 1.0 - diagB * 1.35) +
+          Math.exp(-diagB * 16.0) * Math.max(0, 1.0 - diagA * 1.35)) *
+        0.42;
+      const core = Math.exp(-(r * r) / (2.0 * 0.16 * 0.16));
+      const edgeFade = r >= 1.0 ? 0 : Math.max(0, Math.min(1, (1.0 - r) / 0.18));
+      const intensity = Math.min(1, (cross * 0.85 + diag + core) * edgeFade);
+
+      const idx = (y * size + x) * 4;
+      data[idx] = 255;
+      data[idx + 1] = 255;
+      data[idx + 2] = 255;
+      data[idx + 3] = Math.round(intensity * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 interface DestructibleProp {
@@ -47,6 +119,9 @@ export class PickupManager {
   private readonly pickups: PickupEntity[] = [];
   private readonly props: DestructibleProp[] = [];
   private readonly shards: ShardParticle[] = [];
+  private readonly sparklePool: PickupSparkleSlot[] = [];
+  private sparkleCursor = 0;
+  private readonly sparkleTexture: THREE.DataTexture;
 
   private propSpawnTimer = 2.0;
   private globalMagnetTimer = 0;
@@ -168,6 +243,47 @@ export class PickupManager {
     });
     this.matShardClay = new THREE.MeshToonMaterial({ color: 0xc97b50 });
     this.matShardWood = new THREE.MeshToonMaterial({ color: 0x8a5c36 });
+
+    // Pre-allocate pooled HDR radial sparkle/star glint bursts (zero per-frame allocations)
+    this.sparkleTexture = createPickupSparkleTexture();
+    for (let i = 0; i < SPARKLE_POOL_SIZE; i++) {
+      const group = new THREE.Group();
+      group.visible = false;
+
+      const mat = new THREE.SpriteMaterial({
+        map: this.sparkleTexture,
+        color: COLOR_SPARKLE_GREEN.clone(),
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      });
+
+      const core = new THREE.Sprite(mat);
+      core.renderOrder = 6;
+      group.add(core);
+
+      const sparks: PickupSparkleParticle[] = [];
+      for (let j = 0; j < SPARKLE_SUB_COUNT; j++) {
+        const sp = new THREE.Sprite(mat);
+        sp.renderOrder = 6;
+        group.add(sp);
+        sparks.push({ sprite: sp, dirX: 1, dirY: 0.4, dirZ: 0 });
+      }
+
+      this.group.add(group);
+      this.sparklePool.push({
+        active: false,
+        group,
+        core,
+        sparks,
+        mat,
+        age: 0,
+        maxAge: 0.26,
+        baseSpin: 0,
+      });
+    }
   }
 
   public spawnXpForEnemy(pos: THREE.Vector3, xpValue: number): void {
@@ -214,6 +330,8 @@ export class PickupManager {
       vel: new THREE.Vector3((rng() - 0.5) * 2.4, 3.2 + rng() * 1.4, (rng() - 0.5) * 2.4),
       magnetized: false,
       magnetTime: 0,
+      magnetOutX: 0,
+      magnetOutZ: 0,
       age: 0,
       phase: rng() * Math.PI * 2,
       mesh,
@@ -377,10 +495,60 @@ export class PickupManager {
 
   public triggerGlobalMagnet(): void {
     this.globalMagnetTimer = 4.5;
-    for (const p of this.pickups) {
-      if (p.kind !== 'chest' && p.kind !== 'apple') {
+    for (let i = 0; i < this.pickups.length; i++) {
+      const p = this.pickups[i];
+      if (p.kind !== 'chest' && p.kind !== 'apple' && !p.magnetized) {
         p.magnetized = true;
+        p.magnetTime = 0;
+        const a = rng() * Math.PI * 2;
+        p.magnetOutX = Math.cos(a);
+        p.magnetOutZ = Math.sin(a);
       }
+    }
+  }
+
+  private spawnPickupSparkle(playerPos: THREE.Vector3, kind: PickupKind): void {
+    const slot = this.sparklePool[this.sparkleCursor];
+    this.sparkleCursor = (this.sparkleCursor + 1) % this.sparklePool.length;
+
+    const tint =
+      kind === 'xpGold'
+        ? COLOR_SPARKLE_GOLD
+        : kind === 'xpRed'
+          ? COLOR_SPARKLE_RED
+          : kind === 'xpBlue'
+            ? COLOR_SPARKLE_BLUE
+            : kind === 'apple'
+              ? COLOR_SPARKLE_APPLE
+              : kind === 'magnet'
+                ? COLOR_SPARKLE_MAGNET
+                : COLOR_SPARKLE_GREEN;
+
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = kind === 'xpGold' || kind === 'magnet' ? 0.34 : 0.25;
+    slot.baseSpin = rng() * Math.PI;
+    slot.mat.color.copy(tint);
+    slot.mat.opacity = 1.0;
+
+    slot.group.visible = true;
+    slot.group.position.set(
+      playerPos.x + (rng() - 0.5) * 0.28,
+      playerPos.y + 1.08 + (rng() - 0.5) * 0.2,
+      playerPos.z + (rng() - 0.5) * 0.28,
+    );
+    slot.core.position.set(0, 0, 0);
+    slot.core.scale.set(0.42, 0.42, 1);
+    slot.core.material.rotation = slot.baseSpin;
+
+    for (let i = 0; i < slot.sparks.length; i++) {
+      const sp = slot.sparks[i];
+      const ang = (i / slot.sparks.length) * Math.PI * 2 + (rng() - 0.5) * 0.5;
+      sp.dirX = Math.cos(ang) * (0.75 + rng() * 0.45);
+      sp.dirY = 0.25 + rng() * 0.65;
+      sp.dirZ = Math.sin(ang) * (0.75 + rng() * 0.45);
+      sp.sprite.position.set(0, 0, 0);
+      sp.sprite.scale.set(0.26, 0.26, 1);
     }
   }
 
@@ -441,17 +609,46 @@ export class PickupManager {
       if (canMagnet && !p.magnetized && (distSq <= magnetRadiusSq || this.globalMagnetTimer > 0)) {
         p.magnetized = true;
         p.magnetTime = 0;
+        if (distSq > 0.0004) {
+          const invD = 1 / Math.sqrt(distSq);
+          p.magnetOutX = -dx * invD;
+          p.magnetOutZ = -dz * invD;
+        } else {
+          const a = rng() * Math.PI * 2;
+          p.magnetOutX = Math.cos(a);
+          p.magnetOutZ = Math.sin(a);
+        }
       }
 
+      let postDistSq = distSq;
       if (p.magnetized) {
         p.magnetTime += clampedDt;
-        const dist = Math.max(0.001, Math.sqrt(distSq));
-        // Brief anticipation pull-back then snappy magnetic arc!
-        const speed = p.magnetTime < 0.08 ? -4.5 : Math.min(34, 14 + p.magnetTime * 42);
-        p.pos.x += (dx / dist) * speed * clampedDt;
-        p.pos.z += (dz / dist) * speed * clampedDt;
         const targetY = playerPos.y + 1.05;
-        p.pos.y += (targetY - p.pos.y) * Math.min(1, clampedDt * 12);
+        if (p.magnetTime < 0.08) {
+          // Brief ~0.08s outward hop anticipation before accelerating into Link
+          const hopEase = 1 - p.magnetTime / 0.08;
+          p.pos.x += p.magnetOutX * 5.6 * hopEase * clampedDt;
+          p.pos.z += p.magnetOutZ * 5.6 * hopEase * clampedDt;
+          p.pos.y += 3.6 * hopEase * clampedDt;
+        } else {
+          // Accelerating ease-in quadratic/cubic curve toward player chest (snaps cleanly even while dashing)
+          const t = p.magnetTime - 0.08;
+          const dist = Math.max(0.001, Math.sqrt(distSq));
+          const speed = Math.min(56, 10 + t * 28 + t * t * 115 + t * t * t * 160);
+          const step = speed * clampedDt;
+          if (step >= dist) {
+            p.pos.x = playerPos.x;
+            p.pos.z = playerPos.z;
+            p.pos.y = targetY;
+          } else {
+            p.pos.x += (dx / dist) * step;
+            p.pos.z += (dz / dist) * step;
+            p.pos.y += (targetY - p.pos.y) * Math.min(1, clampedDt * (10 + t * 26));
+          }
+        }
+        const ndx = playerPos.x - p.pos.x;
+        const ndz = playerPos.z - p.pos.z;
+        postDistSq = ndx * ndx + ndz * ndz;
       }
 
       // Visual spin & hover
@@ -461,25 +658,56 @@ export class PickupManager {
       } else {
         const hover = p.magnetized ? 0 : Math.sin(elapsed * 3.8 + p.phase) * 0.14;
         p.mesh.position.set(p.pos.x, p.pos.y + hover, p.pos.z);
-        p.mesh.rotation.y += clampedDt * (p.magnetized ? 9.0 : 2.8);
+        p.mesh.rotation.y += clampedDt * (p.magnetized ? 11.0 + p.magnetTime * 14.0 : 2.8);
       }
 
       // Collect check
       const pickupThresholdSq = p.kind === 'chest' ? 1.65 * 1.65 : collectDistSq;
-      if (distSq <= pickupThresholdSq) {
+      if (postDistSq <= pickupThresholdSq) {
         this.group.remove(p.mesh);
         this.pickups.splice(i, 1);
 
         if (p.kind === 'apple') {
+          this.spawnPickupSparkle(playerPos, p.kind);
           callbacks.onHealCollected(p.value, p.pos);
         } else if (p.kind === 'magnet') {
+          this.spawnPickupSparkle(playerPos, p.kind);
           this.triggerGlobalMagnet();
           callbacks.onMagnetCollected(p.pos);
         } else if (p.kind === 'chest') {
           callbacks.onChestCollected(p.pos);
         } else {
+          this.spawnPickupSparkle(playerPos, p.kind);
           callbacks.onXpCollected(p.value, p.rupees, p.pos);
         }
+      }
+    }
+
+    // Update pooled HDR pickup sparkle bursts (zero allocations)
+    for (let i = 0; i < this.sparklePool.length; i++) {
+      const slot = this.sparklePool[i];
+      if (!slot.active) continue;
+      slot.age += clampedDt;
+      const t = slot.age / slot.maxAge;
+      if (t >= 1) {
+        slot.active = false;
+        slot.group.visible = false;
+        continue;
+      }
+      const invT = 1 - t;
+      const easeOut = 1 - invT * invT * invT;
+      // Crisp pop-in star glint -> quick dissolve
+      const coreScale = t < 0.24 ? 0.42 + (t / 0.24) * 0.88 : 1.3 * (1 - ((t - 0.24) / 0.76) * 0.65);
+      slot.core.scale.set(coreScale, coreScale, 1);
+      slot.mat.rotation = slot.baseSpin + t * 1.15;
+      slot.mat.opacity = t < 0.18 ? 1.0 : invT * invT * 1.2;
+
+      const spread = easeOut * 0.92;
+      const sparkScale = Math.max(0.04, 0.34 * invT);
+      for (let j = 0; j < slot.sparks.length; j++) {
+        const sp = slot.sparks[j];
+        sp.sprite.position.set(sp.dirX * spread, sp.dirY * spread, sp.dirZ * spread);
+        sp.sprite.scale.set(sparkScale, sparkScale, 1);
       }
     }
 
@@ -508,12 +736,22 @@ export class PickupManager {
     this.props.length = 0;
     for (const s of this.shards) this.group.remove(s.mesh);
     this.shards.length = 0;
+    for (let i = 0; i < this.sparklePool.length; i++) {
+      this.sparklePool[i].active = false;
+      this.sparklePool[i].group.visible = false;
+    }
     this.globalMagnetTimer = 0;
     this.propSpawnTimer = 2.0;
   }
 
   public dispose(): void {
     this.clearAll();
+    for (let i = 0; i < this.sparklePool.length; i++) {
+      this.group.remove(this.sparklePool[i].group);
+      this.sparklePool[i].mat.dispose();
+    }
+    this.sparklePool.length = 0;
+    this.sparkleTexture.dispose();
     this.scene.remove(this.group);
     this.rupeeGeo.dispose();
     this.appleGeo.dispose();

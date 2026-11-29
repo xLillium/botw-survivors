@@ -24,17 +24,24 @@ import {
 } from './icons';
 import { rng } from '../utils/rng';
 
+type DamagePopupKind = 'damage' | 'heal' | 'playerHurt';
+
 interface PooledDamageNumber {
   el: HTMLSpanElement;
+  textEl: HTMLSpanElement;
   active: boolean;
   age: number;
   duration: number;
+  lastMergeTime: number;
   x: number;
   y: number;
   vx: number;
   vy: number;
+  amount: number;
+  kind: DamagePopupKind;
   isCrit: boolean;
   isHeal: boolean;
+  popToggle: boolean;
 }
 
 const BIOME_LABELS: Record<BiomePhase, string> = {
@@ -66,6 +73,8 @@ const SHOWCASE_ANGLES: ReadonlyArray<{ label: string; deg: number }> = [
 
 const STAMINA_CIRCUMFERENCE = 2 * Math.PI * 16; // r=16 in 44x44 viewBox
 const DAMAGE_POOL_SIZE = 48;
+const DAMAGE_MERGE_RADIUS_SQ = 44 * 44;
+const DAMAGE_MERGE_WINDOW_SEC = 0.18;
 
 function esc(value: string): string {
   return value
@@ -131,6 +140,7 @@ export class UIManager implements IUIManager {
   // Floating damage number pool
   private dmgLayerEl: HTMLDivElement;
   private dmgPool: PooledDamageNumber[] = [];
+  private uiClock = 0;
 
   // Screens & modals
   private titleEl: HTMLDivElement;
@@ -212,18 +222,26 @@ export class UIManager implements IUIManager {
     for (let i = 0; i < DAMAGE_POOL_SIZE; i++) {
       const span = document.createElement('span');
       span.className = 'botw-dmg-num';
+      const textEl = document.createElement('span');
+      textEl.className = 'botw-dmg-text';
+      span.appendChild(textEl);
       this.dmgLayerEl.appendChild(span);
       this.dmgPool.push({
         el: span,
+        textEl,
         active: false,
         age: 0,
-        duration: 0.75,
+        duration: 0.78,
+        lastMergeTime: -10,
         x: 0,
         y: 0,
         vx: 0,
         vy: -55,
+        amount: 0,
+        kind: 'damage',
         isCrit: false,
         isHeal: false,
+        popToggle: false,
       });
     }
     this.root.appendChild(this.dmgLayerEl);
@@ -550,6 +568,7 @@ export class UIManager implements IUIManager {
 
   public update(snapshot: HudSnapshot, dt: number): void {
     const safeDt = Math.min(0.1, Math.max(0, dt));
+    this.uiClock += safeDt;
 
     this.updatePhaseVisibility(snapshot);
     this.updateControlsState(snapshot);
@@ -618,6 +637,15 @@ export class UIManager implements IUIManager {
     }
     if (phase !== 'chest') {
       this.chestBackdrop.classList.add('botw-hidden');
+    }
+    if (phase === 'title' || phase === 'showcase') {
+      for (let i = 0; i < this.dmgPool.length; i++) {
+        const d = this.dmgPool[i];
+        if (d.active) {
+          d.active = false;
+          d.el.style.opacity = '0';
+        }
+      }
     }
   }
 
@@ -1031,28 +1059,91 @@ export class UIManager implements IUIManager {
   }
 
   public spawnDamageNumber(evt: DamageNumberEvent, screenPos: { x: number; y: number }): void {
-    // Find an inactive slot or recycle the oldest active one
-    let slot = this.dmgPool.find((d) => !d.active);
-    if (!slot) {
-      slot = this.dmgPool.reduce((oldest, curr) => (curr.age > oldest.age ? curr : oldest), this.dmgPool[0]);
+    const amount = Math.max(1, Math.round(evt.amount));
+    const isHeal = Boolean(evt.isHeal);
+    const kind: DamagePopupKind = isHeal
+      ? 'heal'
+      : evt.color === '#ff4d6d'
+        ? 'playerHurt'
+        : 'damage';
+
+    // Spam merging: coalesce nearby hits within ~44 px & ~180 ms into one clean popping total
+    let mergeTarget: PooledDamageNumber | null = null;
+    let bestDistSq = DAMAGE_MERGE_RADIUS_SQ;
+    for (let i = 0; i < this.dmgPool.length; i++) {
+      const cand = this.dmgPool[i];
+      if (!cand.active || cand.kind !== kind) continue;
+      if (this.uiClock - cand.lastMergeTime > DAMAGE_MERGE_WINDOW_SEC) continue;
+      const dx = cand.x - screenPos.x;
+      const dy = cand.y - (screenPos.y - 10);
+      const distSq = dx * dx + dy * dy;
+      if (distSq <= bestDistSq) {
+        bestDistSq = distSq;
+        mergeTarget = cand;
+      }
     }
+
+    if (mergeTarget) {
+      mergeTarget.amount += amount;
+      mergeTarget.lastMergeTime = this.uiClock;
+      mergeTarget.age = Math.min(mergeTarget.age, 0.06);
+      if (evt.isCrit && !mergeTarget.isCrit) {
+        mergeTarget.isCrit = true;
+        mergeTarget.duration = 0.98;
+      }
+      mergeTarget.x = mergeTarget.x * 0.65 + screenPos.x * 0.35;
+      mergeTarget.y = Math.min(mergeTarget.y, screenPos.y - 10);
+      mergeTarget.vy = mergeTarget.isCrit ? -72 : -54;
+      mergeTarget.popToggle = !mergeTarget.popToggle;
+
+      mergeTarget.textEl.textContent = mergeTarget.isHeal
+        ? `+${mergeTarget.amount}`
+        : mergeTarget.isCrit
+          ? `${mergeTarget.amount}!`
+          : String(mergeTarget.amount);
+      mergeTarget.el.className = `botw-dmg-num${mergeTarget.isCrit ? ' is-crit' : ''}${mergeTarget.isHeal ? ' is-heal' : ''}`;
+      mergeTarget.el.style.color = mergeTarget.isCrit ? '' : (evt.color ?? mergeTarget.el.style.color);
+      mergeTarget.textEl.className = `botw-dmg-text ${mergeTarget.popToggle ? 'is-pop-a' : 'is-pop-b'}`;
+      mergeTarget.el.style.opacity = '1';
+      mergeTarget.el.style.transform = `translate3d(${mergeTarget.x.toFixed(1)}px, ${mergeTarget.y.toFixed(1)}px, 0)`;
+      return;
+    }
+
+    // Find an inactive slot or recycle the oldest active one
+    let slot: PooledDamageNumber | null = null;
+    let oldest = this.dmgPool[0];
+    for (let i = 0; i < this.dmgPool.length; i++) {
+      const d = this.dmgPool[i];
+      if (!d.active) {
+        slot = d;
+        break;
+      }
+      if (d.age > oldest.age) {
+        oldest = d;
+      }
+    }
+    if (!slot) slot = oldest;
 
     slot.active = true;
     slot.age = 0;
-    slot.duration = evt.isCrit ? 0.92 : evt.isHeal ? 0.9 : 0.72;
-    slot.x = screenPos.x + (rng() * 24 - 12);
-    slot.y = screenPos.y - 10 + (rng() * 10 - 5);
-    slot.vx = (rng() - 0.5) * 32;
-    slot.vy = evt.isCrit ? -78 : -58;
+    slot.lastMergeTime = this.uiClock;
+    slot.duration = evt.isCrit ? 0.96 : isHeal ? 0.9 : 0.76;
+    slot.x = screenPos.x + (rng() * 18 - 9);
+    slot.y = screenPos.y - 10 + (rng() * 8 - 4);
+    slot.vx = (rng() - 0.5) * 24;
+    slot.vy = evt.isCrit ? -74 : -56;
+    slot.amount = amount;
+    slot.kind = kind;
     slot.isCrit = evt.isCrit;
-    slot.isHeal = Boolean(evt.isHeal);
+    slot.isHeal = isHeal;
+    slot.popToggle = !slot.popToggle;
 
-    const amountText = Math.max(1, Math.round(evt.amount));
-    slot.el.textContent = slot.isHeal ? `+${amountText}` : evt.isCrit ? `${amountText}!` : String(amountText);
-    slot.el.className = `botw-dmg-num${evt.isCrit ? ' is-crit' : ''}${slot.isHeal ? ' is-heal' : ''}`;
-    slot.el.style.color = evt.color ?? '';
+    slot.textEl.textContent = isHeal ? `+${amount}` : evt.isCrit ? `${amount}!` : String(amount);
+    slot.el.className = `botw-dmg-num${evt.isCrit ? ' is-crit' : ''}${isHeal ? ' is-heal' : ''}`;
+    slot.el.style.color = evt.isCrit ? '' : (evt.color ?? '');
+    slot.textEl.className = `botw-dmg-text ${slot.popToggle ? 'is-pop-a' : 'is-pop-b'}`;
     slot.el.style.opacity = '1';
-    slot.el.style.transform = `translate3d(${slot.x.toFixed(1)}px, ${slot.y.toFixed(1)}px, 0) scale(1.15)`;
+    slot.el.style.transform = `translate3d(${slot.x.toFixed(1)}px, ${slot.y.toFixed(1)}px, 0)`;
   }
 
   private updateDamageNumbers(dt: number): void {
@@ -1070,20 +1161,16 @@ export class UIManager implements IUIManager {
       const t = d.age / d.duration;
       d.x += d.vx * dt;
       d.y += d.vy * dt;
-      d.vy *= Math.max(0.5, 1 - dt * 2.4);
+      // Smooth upward deceleration into crisp hold, then gentle float-fade out
+      const drag = Math.exp(-3.4 * dt);
+      d.vx *= drag;
+      d.vy *= drag;
 
-      const scale =
-        d.isCrit
-          ? t < 0.16
-            ? 1.45 - t * 1.4
-            : 1.22 - t * 0.22
-          : t < 0.14
-            ? 1.15 - t * 0.9
-            : 1.02 - t * 0.12;
-      const opacity = t > 0.65 ? Math.max(0, 1 - (t - 0.65) / 0.35) : 1;
+      // Hold cleanly at full opacity through ~66%, then ease out cleanly
+      const opacity = t > 0.66 ? Math.max(0, 1 - (t - 0.66) / 0.34) : 1;
 
       d.el.style.opacity = opacity.toFixed(3);
-      d.el.style.transform = `translate3d(${d.x.toFixed(1)}px, ${d.y.toFixed(1)}px, 0) scale(${scale.toFixed(2)})`;
+      d.el.style.transform = `translate3d(${d.x.toFixed(1)}px, ${d.y.toFixed(1)}px, 0)`;
     }
   }
 

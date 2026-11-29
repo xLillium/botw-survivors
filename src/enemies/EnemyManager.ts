@@ -5,6 +5,7 @@ import type {
   EnemyHitResult,
   EnemyUpdateCallbacks,
   IEnemyManager,
+  WorldObstacle,
 } from '../types';
 import {
   conformDiscToTerrain,
@@ -24,12 +25,26 @@ import { rng } from '../utils/rng';
 interface EnemyRecord {
   instance: EnemyInstance;
   rig: EnemyRig;
+  baseScale: number;
   animPhase: number;
   hoverHeight: number;
   knockbackResist: number;
   deathColor: number;
   facingAngle: number;
   attackCooldown: number;
+  // Ease-out knockback impulse
+  kbVelX: number;
+  kbVelZ: number;
+  kbTimer: number;
+  kbDuration: number;
+  // Impact squash-and-stretch
+  squashTimer: number;
+  squashDuration: number;
+  squashIntensity: number;
+  // Death anticipation -> pop state
+  dying: boolean;
+  deathTimer: number;
+  deathDuration: number;
   // Hinox slam state
   slamState: 'idle' | 'telegraph' | 'recover';
   slamTimer: number;
@@ -58,14 +73,36 @@ interface EnemyProjectile {
   sourceKind: EnemyKind;
 }
 
-interface DeathPuff {
+interface DeathPuffParticle {
+  sprite: THREE.Sprite;
+  vel: THREE.Vector3;
+  baseScale: number;
+  active: boolean;
+}
+
+interface DeathPuffSlot {
+  active: boolean;
   group: THREE.Group;
-  particles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; baseScale: number }>;
+  particles: DeathPuffParticle[];
   ring: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
+  puffMat: THREE.SpriteMaterial;
   ringMat: THREE.MeshBasicMaterial;
   age: number;
   maxAge: number;
+  scale: number;
+}
+
+interface JellyDropSlot {
+  active: boolean;
+  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  baseScale: number;
+  bounced: boolean;
+  settled: boolean;
+  squashTimer: number;
 }
 
 interface ShockwaveRing {
@@ -80,9 +117,14 @@ interface ShockwaveRing {
 }
 
 const CELL_SIZE = 2.4;
+const DEATH_PUFF_POOL_SIZE = 24;
+const DEATH_PUFF_MAX_PARTICLES = 8;
+const JELLY_DROP_POOL_SIZE = 64;
 const TMP_VEC = new THREE.Vector3();
 const TMP_EYE = new THREE.Vector3();
 const TMP_DIR = new THREE.Vector3();
+const TMP_COLOR = new THREE.Color();
+const COLOR_WARM_SMOKE = new THREE.Color(0x3a2c38);
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const COLOR_CYAN = new THREE.Color(0x2be8ff);
 const COLOR_CYAN_HDR = new THREE.Color(0.32, 1.65, 2.05);
@@ -97,28 +139,41 @@ const COLOR_DANGER_CHARGE = new THREE.Color(0xffd250);
 export class EnemyManager implements IEnemyManager {
   private readonly scene: THREE.Scene;
   private readonly getGroundHeight: (x: number, z: number) => number;
+  private readonly getObstacles?: () => readonly WorldObstacle[];
   private readonly res: SharedEnemyResources;
 
   private nextId = 1;
+  private aliveCount = 0;
   private records: EnemyRecord[] = [];
   private recordById = new Map<number, EnemyRecord>();
   private instancesView: EnemyInstance[] = [];
 
   private projectiles: EnemyProjectile[] = [];
-  private deathPuffs: DeathPuff[] = [];
+  private deathPuffPool: DeathPuffSlot[] = [];
+  private deathPuffCursor = 0;
+  private jellyDropPool: JellyDropSlot[] = [];
+  private jellyDropCursor = 0;
   private shockwaves: ShockwaveRing[] = [];
 
-  // Reused spatial hash grid for O(N) separation
+  // Reused spatial hash grid & bucket pool for zero-alloc O(N) separation
   private spatialGrid = new Map<number, EnemyRecord[]>();
+  private spatialBucketPool: EnemyRecord[][] = [];
+  private spatialBucketUsed = 0;
+  private damageSnapshot: EnemyRecord[] = [];
   private projectileGeo: THREE.OctahedronGeometry;
   private projectileMat: THREE.MeshBasicMaterial;
   private projectileHaloMat: THREE.MeshBasicMaterial;
   private laserBeamGeo: THREE.CylinderGeometry;
   private bloodMoonIntensity = 0;
 
-  constructor(scene: THREE.Scene, getGroundHeight: (x: number, z: number) => number) {
+  constructor(
+    scene: THREE.Scene,
+    getGroundHeight: (x: number, z: number) => number,
+    getObstacles?: () => readonly WorldObstacle[],
+  ) {
     this.scene = scene;
     this.getGroundHeight = getGroundHeight;
+    this.getObstacles = getObstacles;
     this.res = createSharedEnemyResources();
 
     this.projectileGeo = new THREE.OctahedronGeometry(0.32, 1);
@@ -137,6 +192,79 @@ export class EnemyManager implements IEnemyManager {
     });
     // Cylinder of height 1 aligned along +Y so we orient from eye to target cleanly
     this.laserBeamGeo = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
+
+    // Pre-allocate feathered death puff + ring pool (zero per-frame allocations)
+    for (let i = 0; i < DEATH_PUFF_POOL_SIZE; i++) {
+      const group = new THREE.Group();
+      group.visible = false;
+
+      const puffMat = new THREE.SpriteMaterial({
+        map: this.res.softPuffTexture,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+
+      const particles: DeathPuffParticle[] = [];
+      for (let j = 0; j < DEATH_PUFF_MAX_PARTICLES; j++) {
+        const sprite = new THREE.Sprite(puffMat);
+        sprite.visible = false;
+        group.add(sprite);
+        particles.push({
+          sprite,
+          vel: new THREE.Vector3(),
+          baseScale: 0.45,
+          active: false,
+        });
+      }
+
+      const ringMat = new THREE.MeshBasicMaterial({
+        map: this.res.puffRingTexture,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(this.res.geos.puffPlane, ringMat);
+      ring.position.y = 0.08;
+      ring.renderOrder = 3;
+      group.add(ring);
+
+      this.scene.add(group);
+      this.deathPuffPool.push({
+        active: false,
+        group,
+        particles,
+        ring,
+        puffMat,
+        ringMat,
+        age: 0,
+        maxAge: 0.42,
+        scale: 1,
+      });
+    }
+
+    // Pre-allocate glossy translucent Chuchu jelly splat drop pool (zero per-frame allocations)
+    for (let i = 0; i < JELLY_DROP_POOL_SIZE; i++) {
+      const mesh = new THREE.Mesh(this.res.geos.jellyDrop, this.res.mats.chuchuBlueJelly);
+      mesh.visible = false;
+      mesh.castShadow = false;
+      this.scene.add(mesh);
+      this.jellyDropPool.push({
+        active: false,
+        mesh,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 0.8,
+        baseScale: 1,
+        bounced: false,
+        settled: false,
+        squashTimer: -1,
+      });
+    }
   }
 
   public setBloodMoonIntensity(intensity: number): void {
@@ -193,12 +321,23 @@ export class EnemyManager implements IEnemyManager {
     const record: EnemyRecord = {
       instance,
       rig,
+      baseScale: rig.visualRoot.scale.x,
       animPhase: rng() * Math.PI * 2,
       hoverHeight: base.hoverHeight,
       knockbackResist: isElite ? Math.min(0.65, base.knockbackResist + 0.25) : base.knockbackResist,
       deathColor: base.deathColor,
       facingAngle: 0,
       attackCooldown: kind === 'wizzrobe' ? 1.8 + rng() * 1.4 : kind === 'hinox' ? 3.2 : 3.6,
+      kbVelX: 0,
+      kbVelZ: 0,
+      kbTimer: 1,
+      kbDuration: 0.2,
+      squashTimer: -1,
+      squashDuration: 0.16,
+      squashIntensity: 1,
+      dying: false,
+      deathTimer: 0,
+      deathDuration: 0.1,
       slamState: 'idle',
       slamTimer: 0,
       laserState: 'idle',
@@ -210,6 +349,7 @@ export class EnemyManager implements IEnemyManager {
     this.records.push(record);
     this.recordById.set(instance.id, record);
     this.instancesView.push(instance);
+    this.aliveCount += 1;
 
     return instance;
   }
@@ -219,7 +359,7 @@ export class EnemyManager implements IEnemyManager {
   }
 
   public getActiveCount(): number {
-    return this.records.length;
+    return this.aliveCount;
   }
 
   public getActiveBoss(): EnemyInstance | null {
@@ -256,10 +396,17 @@ export class EnemyManager implements IEnemyManager {
     const record = this.recordById.get(enemy.id);
     const actualDamage = Math.min(enemy.hp, Math.max(1, Math.round(amount)));
     enemy.hp -= actualDamage;
-    enemy.hitFlash = 0.11;
+    // Crisp white/parchment hit flash (~0.095-0.11s) with silhouette contour preserved
+    enemy.hitFlash = isCrit ? 0.11 : 0.098;
 
     if (record) {
       this.setHitFlash(record.rig, true);
+      // Trigger elastic impact squash-and-stretch (scaleY ~0.72, scaleXZ ~1.22 -> springs back over 0.16s)
+      record.squashTimer = 0;
+      record.squashDuration = 0.16;
+      record.squashIntensity = enemy.isBoss ? 0.48 : isCrit ? 1.18 : 1.0;
+
+      // Ease-out knockback impulse respecting boss/elite knockback resistance
       if (knockbackDir && knockbackForce > 0) {
         const effForce = knockbackForce * (1 - record.knockbackResist);
         if (effForce > 0.05) {
@@ -268,8 +415,21 @@ export class EnemyManager implements IEnemyManager {
           const lenSq = TMP_DIR.lengthSq();
           if (lenSq > 0.0001) {
             TMP_DIR.divideScalar(Math.sqrt(lenSq));
-            enemy.knockback.x += TMP_DIR.x * effForce;
-            enemy.knockback.z += TMP_DIR.z * effForce;
+            const maxKb = 19.0 * (1 - record.knockbackResist);
+            const curX = enemy.knockback.x + TMP_DIR.x * effForce;
+            const curZ = enemy.knockback.z + TMP_DIR.z * effForce;
+            const mag = Math.hypot(curX, curZ);
+            if (mag > maxKb && mag > 0.001) {
+              const s = maxKb / mag;
+              record.kbVelX = curX * s;
+              record.kbVelZ = curZ * s;
+            } else {
+              record.kbVelX = curX;
+              record.kbVelZ = curZ;
+            }
+            record.kbTimer = 0;
+            record.kbDuration = enemy.isBoss ? 0.14 : 0.21;
+            enemy.knockback.set(record.kbVelX, 0, record.kbVelZ);
           }
         }
       }
@@ -279,10 +439,26 @@ export class EnemyManager implements IEnemyManager {
     if (enemy.hp <= 0) {
       enemy.hp = 0;
       enemy.alive = false;
+      this.aliveCount = Math.max(0, this.aliveCount - 1);
       killed = true;
-      if (record) {
-        this.spawnDeathPuff(hitPos, record.deathColor, enemy.isBoss ? 2.4 : enemy.isElite ? 1.35 : 1.0);
-        this.removeRecord(record);
+      if (record && !record.dying) {
+        // Begin death anticipation phase (~0.095-0.12s swell/squash-up + bright flash recoil -> pop!)
+        record.dying = true;
+        record.deathTimer = 0;
+        record.deathDuration = enemy.isBoss ? 0.12 : 0.10;
+        enemy.hitFlash = 0.16;
+        this.setHitFlash(record.rig, true);
+        if (record.slamRingMesh) record.slamRingMesh.visible = false;
+        if (record.laserBeamMesh) record.laserBeamMesh.visible = false;
+        if (record.laserReticleMesh) record.laserReticleMesh.visible = false;
+        // Guarantee crisp slight recoil on death even if hit had minimal knockback
+        const curKb = Math.hypot(record.kbVelX, record.kbVelZ);
+        if (curKb < 2.2 && !enemy.isBoss) {
+          record.kbVelX = -Math.sin(record.facingAngle) * 3.8;
+          record.kbVelZ = -Math.cos(record.facingAngle) * 3.8;
+          record.kbTimer = 0;
+          record.kbDuration = 0.14;
+        }
       }
     }
 
@@ -303,10 +479,13 @@ export class EnemyManager implements IEnemyManager {
     isCrit = false,
   ): EnemyHitResult[] {
     const results: EnemyHitResult[] = [];
-    // Snapshot list because killing removes from this.records
-    const snapshot = this.records.slice();
-    for (let i = 0; i < snapshot.length; i++) {
-      const rec = snapshot[i];
+    // Reuse pre-allocated snapshot array (zero per-call slice allocation)
+    this.damageSnapshot.length = 0;
+    for (let i = 0; i < this.records.length; i++) {
+      this.damageSnapshot.push(this.records[i]);
+    }
+    for (let i = 0; i < this.damageSnapshot.length; i++) {
+      const rec = this.damageSnapshot[i];
       const e = rec.instance;
       if (!e.alive) continue;
       const dx = e.pos.x - center.x;
@@ -317,6 +496,7 @@ export class EnemyManager implements IEnemyManager {
         results.push(this.damageEnemy(e, amount, TMP_VEC, knockbackForce, isCrit));
       }
     }
+    this.damageSnapshot.length = 0;
     return results;
   }
 
@@ -327,18 +507,24 @@ export class EnemyManager implements IEnemyManager {
     this.records.length = 0;
     this.recordById.clear();
     this.instancesView.length = 0;
+    this.aliveCount = 0;
 
     for (const p of this.projectiles) {
       this.scene.remove(p.mesh);
     }
     this.projectiles.length = 0;
 
-    for (const puff of this.deathPuffs) {
-      this.scene.remove(puff.group);
-      puff.mat.dispose();
-      puff.ringMat.dispose();
+    for (let i = 0; i < this.deathPuffPool.length; i++) {
+      const puff = this.deathPuffPool[i];
+      puff.active = false;
+      puff.group.visible = false;
     }
-    this.deathPuffs.length = 0;
+
+    for (let i = 0; i < this.jellyDropPool.length; i++) {
+      const drop = this.jellyDropPool[i];
+      drop.active = false;
+      drop.mesh.visible = false;
+    }
 
     for (const sw of this.shockwaves) {
       this.scene.remove(sw.mesh);
@@ -357,25 +543,81 @@ export class EnemyManager implements IEnemyManager {
   ): void {
     const clampedDt = Math.min(dt, 0.05);
 
-    // 1. Rebuild spatial hash grid for O(N) enemy separation
+    // 1. Rebuild spatial hash grid for O(N) enemy separation using pooled bucket arrays
     this.spatialGrid.clear();
+    this.spatialBucketUsed = 0;
     for (let i = 0; i < this.records.length; i++) {
       const rec = this.records[i];
+      if (!rec.instance.alive) continue;
       const cx = Math.floor(rec.instance.pos.x / CELL_SIZE);
       const cz = Math.floor(rec.instance.pos.z / CELL_SIZE);
       const key = ((cx + 32768) << 16) ^ (cz + 32768);
       let bucket = this.spatialGrid.get(key);
       if (!bucket) {
-        bucket = [];
+        if (this.spatialBucketUsed < this.spatialBucketPool.length) {
+          bucket = this.spatialBucketPool[this.spatialBucketUsed++];
+          bucket.length = 0;
+        } else {
+          bucket = [];
+          this.spatialBucketPool.push(bucket);
+          this.spatialBucketUsed++;
+        }
         this.spatialGrid.set(key, bucket);
       }
       bucket.push(rec);
     }
 
-    // 2. Update every active enemy
-    for (let i = 0; i < this.records.length; i++) {
+    const obstacles = this.getObstacles ? this.getObstacles() : null;
+
+    // 2. Update every active & dying enemy (iterate backwards so popping dying enemies is swap-pop safe)
+    for (let i = this.records.length - 1; i >= 0; i--) {
       const rec = this.records[i];
       const e = rec.instance;
+
+      // Death anticipation (~0.10-0.12s swell/squash-up + bright flash recoil) -> POP -> particles + puff ring + Chuchu jelly splat
+      if (rec.dying) {
+        rec.deathTimer += clampedDt;
+        const p = Math.min(1, rec.deathTimer / Math.max(0.01, rec.deathDuration));
+
+        // Gentle recoil slide during anticipation
+        if (rec.kbTimer < rec.kbDuration) {
+          rec.kbTimer += clampedDt;
+          const u = Math.min(1, rec.kbTimer / Math.max(0.01, rec.kbDuration));
+          const rem = 1 - u;
+          const easeOut = rem * rem * (0.35 + 0.65 * rem);
+          e.pos.x += rec.kbVelX * easeOut * clampedDt;
+          e.pos.z += rec.kbVelZ * easeOut * clampedDt;
+          e.pos.y = this.getGroundHeight(e.pos.x, e.pos.z);
+          rec.rig.root.position.set(e.pos.x, e.pos.y, e.pos.z);
+        }
+
+        // Crisp squash-down recoil (0..0.42) -> explosive swell-up right before popping (0.42..1.0)
+        let sy: number;
+        let sxz: number;
+        if (p < 0.42) {
+          const q = p / 0.42;
+          sy = 1.0 - 0.24 * q;
+          sxz = 1.0 + 0.22 * q;
+        } else {
+          const q = (p - 0.42) / 0.58;
+          sy = 0.76 + 0.64 * q;
+          sxz = 1.22 + 0.16 * q;
+          rec.rig.bodyGroup.position.y += q * 0.18 * clampedDt * 8.0;
+        }
+        rec.rig.visualRoot.scale.set(rec.baseScale * sxz, rec.baseScale * sy, rec.baseScale * sxz);
+        this.setHitFlash(rec.rig, true);
+
+        if (rec.deathTimer >= rec.deathDuration) {
+          TMP_VEC.set(e.pos.x, e.pos.y + Math.max(0.55, e.radius * 0.9), e.pos.z);
+          this.spawnDeathPuff(TMP_VEC, rec.deathColor, e.isBoss ? 2.4 : e.isElite ? 1.35 : 1.0, e.kind);
+          if (e.kind === 'chuchuBlue' || e.kind === 'chuchuFire' || e.kind === 'chuchuElectric') {
+            this.spawnChuchuJellySplat(e.pos, e.kind, e.isElite ? 1.22 : 1.0);
+          }
+          this.removeRecord(rec);
+        }
+        continue;
+      }
+
       if (!e.alive) continue;
 
       // Hit-flash countdown
@@ -454,19 +696,44 @@ export class EnemyManager implements IEnemyManager {
         }
       }
 
-      // Integrate velocity + damped knockback
+      // Ease-out knockback velocity curve (snappy initial pop -> smooth deceleration)
+      if (rec.kbTimer < rec.kbDuration) {
+        rec.kbTimer += clampedDt;
+        const u = Math.min(1, rec.kbTimer / Math.max(0.01, rec.kbDuration));
+        const rem = 1 - u;
+        const easeOut = rem * rem * (0.35 + 0.65 * rem);
+        e.knockback.x = rec.kbVelX * easeOut;
+        e.knockback.z = rec.kbVelZ * easeOut;
+      } else {
+        e.knockback.x = 0;
+        e.knockback.z = 0;
+        rec.kbVelX = 0;
+        rec.kbVelZ = 0;
+      }
+
+      // Integrate velocity + eased knockback
       const vx = moveX * e.speed * moveScale + sepX + e.knockback.x;
       const vz = moveZ * e.speed * moveScale + sepZ + e.knockback.z;
       e.vel.set(vx, 0, vz);
       e.pos.x += vx * clampedDt;
       e.pos.z += vz * clampedDt;
 
-      // Exponential knockback decay
-      const kbDecay = Math.exp(-9.5 * clampedDt);
-      e.knockback.x *= kbDecay;
-      e.knockback.z *= kbDecay;
-      if (Math.abs(e.knockback.x) < 0.02) e.knockback.x = 0;
-      if (Math.abs(e.knockback.z) < 0.02) e.knockback.z = 0;
+      // Resolve world obstacle separation (keeps Hinox & swarm from clipping through stone archway pillars)
+      if (obstacles) {
+        for (let oi = 0; oi < obstacles.length; oi++) {
+          const obs = obstacles[oi];
+          const ox = e.pos.x - obs.x;
+          const oz = e.pos.z - obs.z;
+          const minDist = obs.radius + e.radius * 0.92;
+          const oDistSq = ox * ox + oz * oz;
+          if (oDistSq < minDist * minDist && oDistSq > 1e-6) {
+            const oDist = Math.sqrt(oDistSq);
+            const push = minDist - oDist;
+            e.pos.x += (ox / oDist) * push;
+            e.pos.z += (oz / oDist) * push;
+          }
+        }
+      }
 
       // Clamp to terrain height
       const groundY = this.getGroundHeight(e.pos.x, e.pos.z);
@@ -480,6 +747,24 @@ export class EnemyManager implements IEnemyManager {
       while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
       rec.facingAngle += angleDiff * Math.min(1, clampedDt * (e.isBoss ? 4.5 : 9.0));
       rec.rig.visualRoot.rotation.y = rec.facingAngle;
+
+      // Elastic impact squash-and-stretch (scaleY ~0.72, scaleXZ ~1.22 -> easeOutBack spring over 0.16s)
+      if (rec.squashTimer >= 0) {
+        rec.squashTimer += clampedDt;
+        const u = Math.min(1, rec.squashTimer / Math.max(0.01, rec.squashDuration));
+        const c1 = 1.70158;
+        const c3 = c1 + 1;
+        const um1 = u - 1;
+        const easeOutBack = 1 + c3 * um1 * um1 * um1 + c1 * um1 * um1;
+        const remain = 1 - easeOutBack;
+        const sy = 1 - 0.28 * rec.squashIntensity * remain;
+        const sxz = 1 + 0.22 * rec.squashIntensity * remain;
+        rec.rig.visualRoot.scale.set(rec.baseScale * sxz, rec.baseScale * sy, rec.baseScale * sxz);
+        if (u >= 1) {
+          rec.squashTimer = -1;
+          rec.rig.visualRoot.scale.setScalar(rec.baseScale);
+        }
+      }
 
       // Animate character rig with personality!
       this.animateRig(rec, clampedDt, elapsed, playerPos);
@@ -1043,67 +1328,94 @@ export class EnemyManager implements IEnemyManager {
     }
   }
 
-  private spawnDeathPuff(pos: THREE.Vector3, colorHex: number, scale: number): void {
-    // Cap concurrent puffs tightly so rapid multi-kills never bury Link in opaque blobs
-    if (this.deathPuffs.length > 22) {
-      const oldest = this.deathPuffs.shift();
-      if (oldest) {
-        this.scene.remove(oldest.group);
-        oldest.mat.dispose();
-        oldest.ringMat.dispose();
+  private spawnDeathPuff(pos: THREE.Vector3, colorHex: number, scale: number, kind: EnemyKind): void {
+    const slot = this.deathPuffPool[this.deathPuffCursor];
+    this.deathPuffCursor = (this.deathPuffCursor + 1) % this.deathPuffPool.length;
+
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = scale > 1.8 ? 0.56 : 0.42;
+    slot.scale = scale;
+    slot.group.visible = true;
+    const groundY = this.getGroundHeight(pos.x, pos.z);
+    slot.group.position.set(pos.x, groundY, pos.z);
+
+    // Painterly BotW smoke/malice tint (softened so puffs never read as harsh opaque blobs)
+    const isChuchu = kind === 'chuchuBlue' || kind === 'chuchuFire' || kind === 'chuchuElectric';
+    TMP_COLOR.setHex(colorHex);
+    if (!isChuchu && kind !== 'stalknight' && kind !== 'guardian') {
+      TMP_COLOR.lerp(COLOR_WARM_SMOKE, 0.34);
+    }
+    slot.puffMat.color.copy(TMP_COLOR);
+    slot.puffMat.opacity = 0.72;
+
+    slot.ringMat.color.setHex(colorHex);
+    slot.ringMat.opacity = 0.78;
+    slot.ring.position.y = 0.14;
+    slot.ring.scale.set(0.35 * scale, 1, 0.35 * scale);
+
+    const count = scale > 1.8 ? DEATH_PUFF_MAX_PARTICLES : 6;
+    const localStartY = Math.max(0.35, pos.y - groundY);
+    for (let i = 0; i < slot.particles.length; i++) {
+      const pt = slot.particles[i];
+      if (i < count) {
+        pt.active = true;
+        pt.sprite.visible = true;
+        const a = (i / count) * Math.PI * 2 + (rng() - 0.5) * 0.55;
+        const speed = (1.8 + rng() * 2.1) * scale;
+        pt.baseScale = (0.58 + rng() * 0.34) * scale;
+        pt.sprite.position.set(Math.cos(a) * 0.18 * scale, localStartY, Math.sin(a) * 0.18 * scale);
+        pt.sprite.scale.set(pt.baseScale * 0.65, pt.baseScale * 0.65, 1);
+        pt.vel.set(Math.cos(a) * speed, (1.9 + rng() * 1.9) * scale, Math.sin(a) * speed);
+      } else {
+        pt.active = false;
+        pt.sprite.visible = false;
       }
     }
+  }
 
-    const group = new THREE.Group();
-    group.position.copy(pos);
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.62,
-      depthWrite: false,
-    });
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.52,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
+  private spawnChuchuJellySplat(
+    pos: THREE.Vector3,
+    kind: 'chuchuBlue' | 'chuchuFire' | 'chuchuElectric',
+    scale: number,
+  ): void {
+    const jellyMat =
+      kind === 'chuchuFire'
+        ? this.res.mats.chuchuFireJelly
+        : kind === 'chuchuElectric'
+          ? this.res.mats.chuchuElecJelly
+          : this.res.mats.chuchuBlueJelly;
 
-    const particles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; baseScale: number }> = [];
-    const count = scale > 1.8 ? 6 : 4;
-    for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2 + rng() * 0.5;
-      const speed = (2.1 + rng() * 2.2) * scale;
-      const mesh = new THREE.Mesh(this.res.geos.lowSphere, mat);
-      const baseScale = (0.14 + rng() * 0.09) * scale;
-      mesh.scale.setScalar(baseScale);
-      group.add(mesh);
-      particles.push({
-        mesh,
-        vel: new THREE.Vector3(
-          Math.cos(a) * speed,
-          (2.0 + rng() * 2.2) * scale,
-          Math.sin(a) * speed,
-        ),
-        baseScale,
-      });
+    // 5 to 8 bouncing glossy translucent jelly drops arcing outward
+    const dropCount = 5 + Math.floor(rng() * 4);
+    for (let i = 0; i < dropCount; i++) {
+      const drop = this.jellyDropPool[this.jellyDropCursor];
+      this.jellyDropCursor = (this.jellyDropCursor + 1) % this.jellyDropPool.length;
+
+      const angle = (i / dropCount) * Math.PI * 2 + (rng() - 0.5) * 0.65;
+      const horizSpeed = (2.4 + rng() * 2.8) * scale;
+      const upSpeed = (3.8 + rng() * 2.5) * scale;
+
+      drop.active = true;
+      drop.bounced = false;
+      drop.settled = false;
+      drop.squashTimer = -1;
+      drop.age = 0;
+      drop.maxAge = 0.68 + rng() * 0.24;
+      drop.baseScale = (0.72 + rng() * 0.48) * scale;
+
+      drop.pos.set(
+        pos.x + Math.cos(angle) * 0.22 * scale,
+        pos.y + 0.48 * scale,
+        pos.z + Math.sin(angle) * 0.22 * scale,
+      );
+      drop.vel.set(Math.cos(angle) * horizSpeed, upSpeed, Math.sin(angle) * horizSpeed);
+
+      drop.mesh.material = jellyMat;
+      drop.mesh.position.copy(drop.pos);
+      drop.mesh.scale.setScalar(drop.baseScale);
+      drop.mesh.visible = true;
     }
-
-    const ring = new THREE.Mesh(this.res.geos.ringThin, ringMat);
-    ring.scale.set(0.35 * scale, 1, 0.35 * scale);
-    group.add(ring);
-
-    this.scene.add(group);
-    this.deathPuffs.push({
-      group,
-      particles,
-      ring,
-      mat,
-      ringMat,
-      age: 0,
-      maxAge: 0.34,
-    });
   }
 
   private spawnShockwave(center: THREE.Vector3, maxRadius: number, colorHex: number): void {
@@ -1137,31 +1449,103 @@ export class EnemyManager implements IEnemyManager {
   }
 
   private updateVfx(dt: number): void {
-    for (let i = this.deathPuffs.length - 1; i >= 0; i--) {
-      const puff = this.deathPuffs[i];
+    // Update pooled feathered radial death puff rings & smoke clouds
+    const drag = Math.exp(-3.6 * dt);
+    for (let i = 0; i < this.deathPuffPool.length; i++) {
+      const puff = this.deathPuffPool[i];
+      if (!puff.active) continue;
       puff.age += dt;
       const t = puff.age / puff.maxAge;
       if (t >= 1) {
-        this.scene.remove(puff.group);
-        puff.mat.dispose();
-        puff.ringMat.dispose();
-        this.deathPuffs.splice(i, 1);
+        puff.active = false;
+        puff.group.visible = false;
         continue;
       }
 
-      const easeOut = 1 - (1 - t) * (1 - t);
-      puff.mat.opacity = (1 - t) * 0.62;
-      puff.ringMat.opacity = (1 - t) * 0.52;
-      const ringS = 0.35 + easeOut * 1.45;
+      const invT = 1 - t;
+      const easeOutCubic = 1 - invT * invT * invT;
+      puff.puffMat.opacity = 0.72 * invT * Math.sqrt(invT);
+      puff.ringMat.opacity = 0.78 * invT * invT;
+      const ringS = (0.35 + easeOutCubic * 1.55) * puff.scale;
       puff.ring.scale.set(ringS, 1, ringS);
 
       for (let j = 0; j < puff.particles.length; j++) {
         const pt = puff.particles[j];
-        pt.mesh.position.addScaledVector(pt.vel, dt);
-        pt.vel.y -= 7.2 * dt;
-        const s = pt.baseScale * (1 - t * 0.82);
-        pt.mesh.scale.setScalar(Math.max(0.015, s));
+        if (!pt.active) continue;
+        pt.sprite.position.addScaledVector(pt.vel, dt);
+        pt.vel.x *= drag;
+        pt.vel.z *= drag;
+        pt.vel.y = pt.vel.y * drag + 0.65 * dt; // soft billowing lift
+        // Swell smoothly in first 35%, then softly taper as smoke fades
+        const billow = t < 0.35 ? 0.65 + (t / 0.35) * 0.6 : 1.25 - ((t - 0.35) / 0.65) * 0.45;
+        const s = Math.max(0.05, pt.baseScale * billow);
+        pt.sprite.scale.set(s, s, 1);
       }
+    }
+
+    // Update pooled bouncing glossy Chuchu jelly splat drops
+    for (let i = 0; i < this.jellyDropPool.length; i++) {
+      const drop = this.jellyDropPool[i];
+      if (!drop.active) continue;
+      drop.age += dt;
+      if (drop.age >= drop.maxAge) {
+        drop.active = false;
+        drop.mesh.visible = false;
+        continue;
+      }
+
+      const lifeT = drop.age / drop.maxAge;
+      const shrink = lifeT > 0.62 ? Math.max(0.02, 1 - (lifeT - 0.62) / 0.38) : 1.0;
+
+      if (!drop.settled) {
+        drop.vel.y -= 15.8 * dt;
+        drop.pos.x += drop.vel.x * dt;
+        drop.pos.y += drop.vel.y * dt;
+        drop.pos.z += drop.vel.z * dt;
+
+        const dropRadius = 0.16 * drop.baseScale;
+        const groundY = this.getGroundHeight(drop.pos.x, drop.pos.z) + dropRadius;
+        if (drop.pos.y <= groundY) {
+          drop.pos.y = groundY;
+          if (!drop.bounced) {
+            // Bounce cleanly once with glossy splat squash!
+            drop.bounced = true;
+            drop.vel.y = Math.max(1.8, Math.abs(drop.vel.y) * 0.44);
+            drop.vel.x *= 0.62;
+            drop.vel.z *= 0.62;
+            drop.squashTimer = 0;
+          } else {
+            // Settle into a glossy puddle drop before shrinking away
+            drop.settled = true;
+            drop.vel.set(0, 0, 0);
+            drop.squashTimer = 0;
+          }
+        }
+      }
+
+      drop.mesh.position.copy(drop.pos);
+
+      let sy = 1.0;
+      let sxz = 1.0;
+      if (drop.settled) {
+        sy = 0.48;
+        sxz = 1.34;
+      } else if (drop.squashTimer >= 0) {
+        drop.squashTimer += dt;
+        const sqT = Math.min(1, drop.squashTimer / 0.14);
+        const rem = 1 - sqT;
+        sy = 1.0 - 0.48 * rem;
+        sxz = 1.0 + 0.44 * rem;
+        if (sqT >= 1) drop.squashTimer = -1;
+      } else {
+        // Subtle airborne velocity stretch
+        const stretch = Math.min(0.32, Math.abs(drop.vel.y) * 0.045);
+        sy = 1.0 + stretch;
+        sxz = 1.0 - stretch * 0.42;
+      }
+
+      const s = drop.baseScale * shrink;
+      drop.mesh.scale.set(s * sxz, s * sy, s * sxz);
     }
 
     for (let i = this.shockwaves.length - 1; i >= 0; i--) {
@@ -1257,6 +1641,19 @@ export class EnemyManager implements IEnemyManager {
 
   public dispose(): void {
     this.clearAll();
+    for (let i = 0; i < this.deathPuffPool.length; i++) {
+      const puff = this.deathPuffPool[i];
+      this.scene.remove(puff.group);
+      puff.puffMat.dispose();
+      puff.ringMat.dispose();
+    }
+    this.deathPuffPool.length = 0;
+
+    for (let i = 0; i < this.jellyDropPool.length; i++) {
+      this.scene.remove(this.jellyDropPool[i].mesh);
+    }
+    this.jellyDropPool.length = 0;
+
     this.projectileGeo.dispose();
     this.projectileMat.dispose();
     this.projectileHaloMat.dispose();

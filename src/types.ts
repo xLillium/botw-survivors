@@ -503,6 +503,8 @@ export interface IWeaponManager {
 export interface IAudioManager {
   unlock(): void;
   playSfx(event: SfxEvent, pitchVariance?: number): void;
+  playXpChain?(chainStep: number): void;
+  setLowHpHeartbeat?(active: boolean, hpRatio?: number): void;
   setPhaseMusic(phase: GamePhase, biome: BiomePhase): void;
   setMusicIntensity?(intensity: number): void;
   setMuted(muted: boolean): void;

@@ -8,6 +8,8 @@ import * as THREE from 'three';
 export interface SharedEnemyResources {
   toonGradient: THREE.DataTexture;
   shadowTexture: THREE.DataTexture;
+  softPuffTexture: THREE.DataTexture;
+  puffRingTexture: THREE.DataTexture;
   chuchuEyeTexture: THREE.DataTexture;
   hinoxEyeTexture: THREE.DataTexture;
   hitFlashMat: THREE.Material;
@@ -92,6 +94,11 @@ export interface SharedEnemyResources {
     firePuff: THREE.MeshBasicMaterial;
     elecPuff: THREE.MeshBasicMaterial;
     bonePuff: THREE.MeshBasicMaterial;
+
+    // Glossy translucent Chuchu jelly splat drops
+    chuchuBlueJelly: THREE.MeshToonMaterial;
+    chuchuFireJelly: THREE.MeshToonMaterial;
+    chuchuElecJelly: THREE.MeshToonMaterial;
   };
 
   // Reusable geometries
@@ -103,6 +110,8 @@ export interface SharedEnemyResources {
     unitCone: THREE.ConeGeometry;
     shadowDisc: THREE.CircleGeometry;
     ringThin: THREE.RingGeometry;
+    puffPlane: THREE.PlaneGeometry;
+    jellyDrop: THREE.SphereGeometry;
     chuchuDome: THREE.LatheGeometry;
     eyeSphere: THREE.SphereGeometry;
     pupilSphere: THREE.SphereGeometry;
@@ -297,15 +306,15 @@ const HIT_FLASH_FRAG = /* glsl */ `
     vec3 v = vLen > 1e-4 ? vViewDir / vLen : vec3( 0.0, 0.0, 1.0 );
     float ndotv = clamp( dot( n, v ), 0.0, 1.0 );
 
-    // Soft warm parchment-cream cel flash (peak <= 0.84 linear so it NEVER blooms or hides Link's golden hair)
-    float lit = smoothstep( -0.25, 0.45, dot( n, normalize( vec3( 0.4, 0.75, 0.5 ) ) ) );
-    vec3 creamBase = mix( vec3( 0.58, 0.46, 0.36 ), vec3( 0.84, 0.73, 0.56 ), lit );
+    // Crisp bright white-parchment cel hit flash (peak <= 0.96 linear so it pops clearly without blooming into a white smudge)
+    float lit = smoothstep( -0.25, 0.48, dot( n, normalize( vec3( 0.4, 0.75, 0.5 ) ) ) );
+    vec3 creamBase = mix( vec3( 0.76, 0.70, 0.60 ), vec3( 0.96, 0.93, 0.84 ), lit );
 
-    // Preserve dark umber silhouette contour so adjacent flashing enemies stay distinct
-    float contour = 1.0 - smoothstep( 0.14, 0.36, ndotv );
-    vec3 col = mix( creamBase, vec3( 0.12, 0.06, 0.05 ), contour * 0.86 );
+    // Preserve dark umber silhouette contour so adjacent flashing enemies never merge into a smudge
+    float contour = 1.0 - smoothstep( 0.16, 0.38, ndotv );
+    vec3 col = mix( creamBase, vec3( 0.10, 0.06, 0.05 ), contour * 0.90 );
 
-    gl_FragColor = vec4( clamp( col, vec3( 0.0 ), vec3( 0.90 ) ), 1.0 );
+    gl_FragColor = vec4( clamp( col, vec3( 0.0 ), vec3( 0.96 ) ), 1.0 );
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -350,6 +359,76 @@ function createContactShadowTexture(): THREE.DataTexture {
       // Firm dark core up to r=0.45, smooth painterly feather to r=1.0
       const t = Math.max(0, Math.min(1, (1.0 - r) / 0.58));
       const alpha = r >= 1.0 ? 0 : t * t * (3 - 2 * t);
+      const idx = (y * size + x) * 4;
+      data[idx] = 255;
+      data[idx + 1] = 255;
+      data[idx + 2] = 255;
+      data[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Feathered radial smoke/malice cloud puff DataTexture:
+ * organic softly scalloped cloud silhouette fading smoothly to alpha 0 at the edge
+ * (eliminates harsh flat opaque polygonal death spheres).
+ */
+function createSoftPuffTexture(): THREE.DataTexture {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = ((x + 0.5) / size) * 2 - 1;
+      const ny = ((y + 0.5) / size) * 2 - 1;
+      const r = Math.hypot(nx, ny);
+      const angle = Math.atan2(ny, nx);
+      const lobe = 1.0 + 0.11 * Math.sin(angle * 3.0 + 0.5) + 0.07 * Math.cos(angle * 5.0 - 0.9);
+      const adjR = r / lobe;
+      const feather = Math.max(0, Math.min(1, 1.0 - adjR));
+      const smooth = feather * feather * (3.0 - 2.0 * feather);
+      const alpha = adjR >= 1.0 ? 0 : Math.pow(smooth, 1.25);
+      // Painterly cel-soft inner highlight tapering to richer tinted edge
+      const shade = Math.round((0.76 + 0.24 * Math.max(0, 1.0 - r * 0.9)) * 255);
+      const idx = (y * size + x) * 4;
+      data[idx] = shade;
+      data[idx + 1] = shade;
+      data[idx + 2] = shade;
+      data[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Feathered expanding death puff ring DataTexture:
+ * crisp soft-edged radial ring crest with delicate inner wisp and zero hard polygon rim.
+ */
+function createPuffRingTexture(): THREE.DataTexture {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = ((x + 0.5) / size) * 2 - 1;
+      const ny = ((y + 0.5) / size) * 2 - 1;
+      const r = Math.hypot(nx, ny);
+      const angle = Math.atan2(ny, nx);
+      const rimDist = Math.abs(r - 0.72);
+      const ringBand = Math.exp(-(rimDist * rimDist) / (2.0 * 0.11 * 0.11));
+      const wispMod = 0.86 + 0.14 * Math.sin(angle * 6.0 + 0.4);
+      const outerClip = r >= 0.98 ? 0 : Math.max(0, Math.min(1, (0.98 - r) / 0.14));
+      const innerWash = Math.max(0, 1.0 - Math.abs(r - 0.52) / 0.34) * 0.22;
+      const alpha = Math.min(1, (ringBand * wispMod + innerWash) * outerClip);
       const idx = (y * size + x) * 4;
       data[idx] = 255;
       data[idx + 1] = 255;
@@ -719,6 +798,8 @@ export function createDangerTelegraphMaterial(opts?: {
 export function createSharedEnemyResources(): SharedEnemyResources {
   const toonGradient = createToonGradientTexture();
   const shadowTexture = createContactShadowTexture();
+  const softPuffTexture = createSoftPuffTexture();
+  const puffRingTexture = createPuffRingTexture();
   const chuchuEyeTexture = createChuchuEyeTexture();
   const hinoxEyeTexture = createHinoxEyeTexture();
   const bloodMoonUniform = { value: 0 };
@@ -1128,6 +1209,44 @@ export function createSharedEnemyResources(): SharedEnemyResources {
       transparent: true,
       opacity: 0.9,
     }),
+
+    // Glossy translucent Chuchu jelly splat drops (matched to element colors)
+    chuchuBlueJelly: toon(0x2cd4e2, {
+      emissive: 0x0d5c68,
+      emissiveIntensity: 0.42,
+      transparent: true,
+      opacity: 0.86,
+      outlineColor: 0x0a2c36,
+      outlineStrength: 0.65,
+      outlineWidth: 0.30,
+      rimColor: 0x9cfcff,
+      rimStrength: 0.62,
+      glossStrength: 1.0,
+    }),
+    chuchuFireJelly: toon(0xff6424, {
+      emissive: 0x9e2800,
+      emissiveIntensity: 0.55,
+      transparent: true,
+      opacity: 0.88,
+      outlineColor: 0x361006,
+      outlineStrength: 0.65,
+      outlineWidth: 0.30,
+      rimColor: 0xffd275,
+      rimStrength: 0.64,
+      glossStrength: 1.0,
+    }),
+    chuchuElecJelly: toon(0xffdd2e, {
+      emissive: 0x8f7200,
+      emissiveIntensity: 0.52,
+      transparent: true,
+      opacity: 0.88,
+      outlineColor: 0x2e2408,
+      outlineStrength: 0.65,
+      outlineWidth: 0.30,
+      rimColor: 0xfffcc2,
+      rimStrength: 0.66,
+      glossStrength: 1.0,
+    }),
   };
 
   const geos = {
@@ -1138,6 +1257,8 @@ export function createSharedEnemyResources(): SharedEnemyResources {
     unitCone: new THREE.ConeGeometry(1, 1, 10),
     shadowDisc: new THREE.CircleGeometry(1, 16),
     ringThin: new THREE.RingGeometry(0.82, 1.0, 24),
+    puffPlane: new THREE.PlaneGeometry(2, 2),
+    jellyDrop: new THREE.SphereGeometry(0.2, 10, 8),
     chuchuDome: createChuchuDomeGeometry(),
     eyeSphere: new THREE.SphereGeometry(0.14, 12, 10),
     pupilSphere: new THREE.SphereGeometry(0.068, 8, 6),
@@ -1146,6 +1267,7 @@ export function createSharedEnemyResources(): SharedEnemyResources {
 
   geos.shadowDisc.rotateX(-Math.PI / 2);
   geos.ringThin.rotateX(-Math.PI / 2);
+  geos.puffPlane.rotateX(-Math.PI / 2);
 
   // Pre-allocated daylight vs Blood Moon HDR eye colors for zero-allocation intensity updates
   const eyeGoldDay = new THREE.Color(0.95, 0.72, 0.06);
@@ -1178,6 +1300,8 @@ export function createSharedEnemyResources(): SharedEnemyResources {
   const dispose = () => {
     toonGradient.dispose();
     shadowTexture.dispose();
+    softPuffTexture.dispose();
+    puffRingTexture.dispose();
     chuchuEyeTexture.dispose();
     hinoxEyeTexture.dispose();
     hitFlashMat.dispose();
@@ -1191,6 +1315,8 @@ export function createSharedEnemyResources(): SharedEnemyResources {
   return {
     toonGradient,
     shadowTexture,
+    softPuffTexture,
+    puffRingTexture,
     chuchuEyeTexture,
     hinoxEyeTexture,
     hitFlashMat,

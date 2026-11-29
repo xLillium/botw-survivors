@@ -617,9 +617,14 @@
   top: 0;
   left: 0;
   font-weight: 800;
-  font-size: 15px;
+  font-size: 16px;
   color: #ffffff;
-  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9), 0 0 2px rgba(0, 0, 0, 0.95);
+  text-shadow:
+    -1px -1px 0 rgba(14, 16, 22, 0.96),
+    1px -1px 0 rgba(14, 16, 22, 0.96),
+    -1px 1px 0 rgba(14, 16, 22, 0.96),
+    1px 1px 0 rgba(14, 16, 22, 0.96),
+    0 2px 5px rgba(0, 0, 0, 0.92);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   will-change: transform, opacity;
@@ -627,16 +632,73 @@
   pointer-events: none;
 }
 
+.botw-dmg-text {
+  display: inline-block;
+  transform-origin: 50% 65%;
+  will-change: transform;
+}
+
+.botw-dmg-text.is-pop-a {
+  animation: botw-dmg-pop-a 210ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.botw-dmg-text.is-pop-b {
+  animation: botw-dmg-pop-b 210ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
 .botw-dmg-num.is-crit {
-  font-size: 21px;
-  color: #fde047;
-  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95), 0 0 12px rgba(250, 204, 21, 0.65);
+  font-size: 25px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  color: #ffe14d;
+  text-shadow:
+    -1.5px -1.5px 0 #1e1102,
+    1.5px -1.5px 0 #1e1102,
+    -1.5px 1.5px 0 #1e1102,
+    1.5px 1.5px 0 #1e1102,
+    0 3px 6px rgba(0, 0, 0, 0.96),
+    0 0 14px rgba(255, 204, 32, 0.82);
+}
+
+.botw-dmg-num.is-crit .botw-dmg-text.is-pop-a {
+  animation: botw-dmg-pop-crit-a 240ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.botw-dmg-num.is-crit .botw-dmg-text.is-pop-b {
+  animation: botw-dmg-pop-crit-b 240ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
 
 .botw-dmg-num.is-heal {
-  font-size: 17px;
+  font-size: 18px;
+  font-weight: 800;
   color: #4ade80;
-  text-shadow: 0 2px 5px rgba(0, 0, 0, 0.9), 0 0 10px rgba(74, 222, 128, 0.65);
+  text-shadow:
+    -1px -1px 0 #072214,
+    1px -1px 0 #072214,
+    -1px 1px 0 #072214,
+    1px 1px 0 #072214,
+    0 2px 5px rgba(0, 0, 0, 0.9),
+    0 0 10px rgba(74, 222, 128, 0.68);
+}
+
+@keyframes botw-dmg-pop-a {
+  0% { transform: translate(-50%, -50%) scale(0.34); }
+  100% { transform: translate(-50%, -50%) scale(1); }
+}
+
+@keyframes botw-dmg-pop-b {
+  0% { transform: translate(-50%, -50%) scale(0.34); }
+  100% { transform: translate(-50%, -50%) scale(1); }
+}
+
+@keyframes botw-dmg-pop-crit-a {
+  0% { transform: translate(-50%, -50%) scale(0.42); }
+  100% { transform: translate(-50%, -50%) scale(1.12); }
+}
+
+@keyframes botw-dmg-pop-crit-b {
+  0% { transform: translate(-50%, -50%) scale(0.42); }
+  100% { transform: translate(-50%, -50%) scale(1.12); }
 }
 
 /* ---------- Buttons ---------- */

@@ -73,8 +73,10 @@ export class CameraController {
     enemyCount = 0,
   ): void {
     const clampedDt = Math.min(dt, 0.05);
-    this.shakeTime += clampedDt * 38;
-    this.shakeTrauma = Math.max(0, this.shakeTrauma - clampedDt * 2.4);
+    this.shakeTime += clampedDt * 58;
+    // Fast exponential trauma decay (~90% decayed within ~0.18s for a crisp tactile punch)
+    this.shakeTrauma *= Math.exp(-clampedDt * 12.5);
+    if (this.shakeTrauma < 0.004) this.shakeTrauma = 0;
     this.fovPulse *= Math.exp(-clampedDt * 6.5);
     this.zoomPulse *= Math.exp(-clampedDt * 5.5);
 
@@ -184,15 +186,19 @@ export class CameraController {
       this.currentFov += (this.targetFov - this.currentFov) * (1 - Math.exp(-clampedDt * 7.5));
     }
 
-    // Apply decaying smooth micro-screen-shake
-    const shakeMag = this.shakeTrauma * this.shakeTrauma * 0.55;
+    // Calibrated crisp small camera-only punch (~5-7 px screen-equivalent at 1080p, 7.6 px hard cap)
+    // Applied strictly to the 3D camera transform — DOM HUD never shakes
+    const isGameplayShake = phase === 'playing';
+    const shakeMag = isGameplayShake
+      ? Math.pow(this.shakeTrauma, 1.45) * 0.082 * this.swarmZoom
+      : 0;
     const shakeX =
-      shakeMag > 0.001
-        ? (Math.sin(this.shakeTime * 1.7) * 0.6 + Math.cos(this.shakeTime * 2.9) * 0.4) * shakeMag
+      shakeMag > 0.0005
+        ? (Math.sin(this.shakeTime * 1.7) * 0.62 + Math.cos(this.shakeTime * 2.9) * 0.38) * shakeMag
         : 0;
     const shakeY =
-      shakeMag > 0.001
-        ? (Math.cos(this.shakeTime * 2.1) * 0.6 + Math.sin(this.shakeTime * 3.3) * 0.4) * shakeMag
+      shakeMag > 0.0005
+        ? (Math.cos(this.shakeTime * 2.1) * 0.62 + Math.sin(this.shakeTime * 3.3) * 0.38) * shakeMag
         : 0;
 
     this.camera.position.set(
@@ -201,8 +207,8 @@ export class CameraController {
       this.currentPos.z,
     );
     this.camera.lookAt(
-      this.currentLookAt.x + shakeX * 0.4,
-      this.currentLookAt.y + shakeY * 0.4,
+      this.currentLookAt.x + shakeX,
+      this.currentLookAt.y + shakeY,
       this.currentLookAt.z,
     );
 

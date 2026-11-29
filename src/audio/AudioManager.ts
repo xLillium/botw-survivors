@@ -5,7 +5,8 @@ import { SfxSynth } from './SfxSynth';
 /**
  * Procedural Web Audio Manager implementing IAudioManager.
  * Safely unlocks on first user gesture, provides master/music/sfx gain staging,
- * adaptive BotW-style music, and tactile synthesized SFX with zero external files.
+ * adaptive wave-responsive BotW music, pitch-rising XP chime chains,
+ * low-HP heartbeat feedback, and tactile layered synthesized SFX.
  */
 export class AudioManager implements IAudioManager {
   private ctx: AudioContext | null = null;
@@ -17,6 +18,7 @@ export class AudioManager implements IAudioManager {
   private music: MusicEngine | null = null;
   private sfx: SfxSynth | null = null;
 
+  private disposed = false;
   private muted = false;
   private masterVolume = 0.82;
   private musicVolume = 0.62;
@@ -24,9 +26,15 @@ export class AudioManager implements IAudioManager {
 
   private phase: GamePhase = 'title';
   private biome: BiomePhase = 'morning';
-  private intensity = 0.1;
+  private targetIntensity = 0.1;
+  private smoothedIntensity = 0.1;
   private bossActive = false;
   private bossTimer = 0;
+
+  // Low-HP heartbeat state (driven inside update(dt))
+  private lowHpActive = false;
+  private lowHpRatio = 0.25;
+  private heartbeatTimer = 0;
 
   private gestureBound = false;
   private readonly onFirstGesture = () => {
@@ -55,7 +63,8 @@ export class AudioManager implements IAudioManager {
   }
 
   private ensureContext(): boolean {
-    if (this.ctx) return true;
+    if (this.disposed) return false;
+    if (this.ctx) return this.ctx.state !== 'closed';
     if (typeof window === 'undefined') return false;
 
     const AudioCtx =
@@ -104,25 +113,31 @@ export class AudioManager implements IAudioManager {
   }
 
   public unlock(): void {
+    if (this.disposed) return;
     if (!this.ensureContext() || !this.ctx) return;
 
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().then(() => {
-        this.applyMusicState();
-      }).catch(() => {
-        // Ignore browser autoplay policy rejections until next gesture
-      });
-    } else {
+      void this.ctx
+        .resume()
+        .then(() => {
+          if (!this.disposed) {
+            this.applyMusicState();
+          }
+        })
+        .catch(() => {
+          // Ignore browser autoplay policy rejections until next gesture
+        });
+    } else if (this.ctx.state === 'running') {
       this.applyMusicState();
     }
   }
 
   public playSfx(event: SfxEvent, pitchVariance = 0.05): void {
-    if (this.muted) return;
+    if (this.disposed || this.muted) return;
     if (!this.ctx) {
       this.ensureContext();
     }
-    if (!this.ctx || !this.sfx) return;
+    if (!this.ctx || !this.sfx || this.ctx.state === 'closed') return;
 
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
@@ -135,6 +150,9 @@ export class AudioManager implements IAudioManager {
     } else if (event === 'gameover' || event === 'victory') {
       this.bossActive = false;
       this.bossTimer = 0;
+      this.lowHpActive = false;
+      this.heartbeatTimer = 0;
+      this.sfx.stopLowHpHeartbeat();
     }
 
     if (this.ctx.state === 'running') {
@@ -142,13 +160,53 @@ export class AudioManager implements IAudioManager {
     }
   }
 
+  public playXpChain(chainStep: number): void {
+    if (this.disposed || this.muted) return;
+    if (!this.ctx) {
+      this.ensureContext();
+    }
+    if (!this.ctx || !this.sfx || this.ctx.state === 'closed') return;
+
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+
+    if (this.ctx.state === 'running') {
+      this.sfx.playXpChain(chainStep);
+    }
+  }
+
+  public setLowHpHeartbeat(active: boolean, hpRatio = 0.25): void {
+    if (this.disposed) return;
+    const clampedRatio = Number.isFinite(hpRatio) ? Math.max(0, Math.min(1, hpRatio)) : 0.25;
+    const wasActive = this.lowHpActive;
+    this.lowHpActive = Boolean(active);
+    this.lowHpRatio = clampedRatio;
+
+    if (!this.lowHpActive) {
+      this.heartbeatTimer = 0;
+      this.sfx?.stopLowHpHeartbeat();
+    } else if (!wasActive) {
+      // Trigger the first beat promptly after dropping to low HP
+      this.heartbeatTimer = 0.04;
+    }
+  }
+
   public setPhaseMusic(phase: GamePhase, biome: BiomePhase): void {
+    if (this.disposed) return;
     const changed = this.phase !== phase || this.biome !== biome;
     this.phase = phase;
     this.biome = biome;
     if (phase === 'title' || phase === 'gameover' || phase === 'victory' || phase === 'showcase') {
       this.bossActive = false;
       this.bossTimer = 0;
+      this.lowHpActive = false;
+      this.heartbeatTimer = 0;
+      this.sfx?.stopLowHpHeartbeat();
+    } else if (phase !== 'playing') {
+      this.sfx?.stopLowHpHeartbeat();
+    } else if (this.lowHpActive) {
+      this.heartbeatTimer = Math.max(this.heartbeatTimer, 0.08);
     }
     if (changed) {
       this.applyMusicState();
@@ -156,20 +214,19 @@ export class AudioManager implements IAudioManager {
   }
 
   public setMusicIntensity(intensity: number): void {
-    this.intensity = Math.max(0, Math.min(1, intensity));
-    if (this.music) {
-      this.music.setMood(this.biome, this.effectiveIntensity(), this.bossActive);
-    }
+    if (this.disposed) return;
+    const clamped = Number.isFinite(intensity) ? Math.max(0, Math.min(1, intensity)) : 0;
+    this.targetIntensity = clamped;
   }
 
-  private effectiveIntensity(): number {
+  private effectiveTargetIntensity(): number {
     if (this.phase === 'title' || this.phase === 'showcase') return 0.04;
     if (this.phase === 'gameover' || this.phase === 'victory') return 0.0;
-    return this.intensity;
+    return this.targetIntensity;
   }
 
   private applyMusicState(): void {
-    if (!this.music || !this.ctx) return;
+    if (this.disposed || !this.music || !this.ctx || this.ctx.state === 'closed') return;
 
     const shouldDuck =
       this.phase === 'paused' ||
@@ -180,7 +237,11 @@ export class AudioManager implements IAudioManager {
     const musicBiome: BiomePhase =
       this.phase === 'title' || this.phase === 'showcase' ? 'morning' : this.biome;
 
-    this.music.setMood(musicBiome, this.effectiveIntensity(), this.bossActive && this.phase === 'playing');
+    this.music.setMood(
+      musicBiome,
+      this.smoothedIntensity,
+      this.bossActive && this.phase === 'playing',
+    );
     this.music.setDucked(shouldDuck);
 
     if (this.ctx.state === 'running' && !this.muted) {
@@ -190,12 +251,19 @@ export class AudioManager implements IAudioManager {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
-    if (this.masterGain && this.ctx) {
-      const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(muted ? 0.0001 : this.masterVolume, now, 0.04);
+    if (muted) {
+      this.sfx?.stopLowHpHeartbeat();
     }
-    if (!muted) {
+    if (this.masterGain && this.ctx && this.ctx.state !== 'closed') {
+      try {
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setTargetAtTime(muted ? 0.0001 : this.masterVolume, now, 0.04);
+      } catch {
+        // Ignore if context is closing
+      }
+    }
+    if (!muted && !this.disposed) {
       this.unlock();
     }
   }
@@ -213,18 +281,62 @@ export class AudioManager implements IAudioManager {
   }
 
   public update(dt: number): void {
+    if (this.disposed) return;
+    const safeDt = Math.max(0, Math.min(0.1, Number.isFinite(dt) ? dt : 0));
+
+    // 1. Boss music timer decay
     if (this.bossTimer > 0 && this.phase === 'playing') {
-      this.bossTimer = Math.max(0, this.bossTimer - dt);
+      this.bossTimer = Math.max(0, this.bossTimer - safeDt);
       if (this.bossTimer === 0 && this.bossActive) {
         this.bossActive = false;
         this.applyMusicState();
       }
     }
+
+    // 2. Smoothly ramp music intensity (faster escalation, musical cooldown)
+    const target = this.effectiveTargetIntensity();
+    const diff = target - this.smoothedIntensity;
+    if (Math.abs(diff) > 0.0015) {
+      const rate = diff > 0 ? 2.2 : 1.1;
+      const alpha = 1 - Math.exp(-rate * safeDt);
+      this.smoothedIntensity += diff * alpha;
+      if (Math.abs(target - this.smoothedIntensity) < 0.002) {
+        this.smoothedIntensity = target;
+      }
+      this.music?.setIntensity(this.smoothedIntensity);
+    }
+
+    // 3. Low-HP heartbeat cadence (speeding up from 1.05s at 30% HP -> 0.68s at 10% HP)
+    const canBeat =
+      this.lowHpActive &&
+      !this.muted &&
+      this.phase === 'playing' &&
+      this.ctx !== null &&
+      this.ctx.state === 'running' &&
+      this.sfx !== null;
+
+    if (canBeat) {
+      this.heartbeatTimer -= safeDt;
+      if (this.heartbeatTimer <= 0) {
+        const urgency = Math.max(0, Math.min(1, (0.3 - this.lowHpRatio) / 0.2));
+        const interval = 1.05 - urgency * (1.05 - 0.68);
+        this.sfx!.playLowHpHeartbeat(urgency);
+        this.heartbeatTimer = interval;
+      }
+    } else {
+      this.sfx?.stopLowHpHeartbeat();
+    }
   }
 
   public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.lowHpActive = false;
+    this.heartbeatTimer = 0;
+
     this.unbindGestureUnlock();
-    this.music?.stop();
+    this.music?.dispose();
+    this.sfx?.dispose();
     this.music = null;
     this.sfx = null;
     this.compressor = null;
@@ -232,7 +344,9 @@ export class AudioManager implements IAudioManager {
     this.musicGain = null;
     this.sfxGain = null;
     if (this.ctx) {
-      void this.ctx.close().catch(() => {});
+      if (this.ctx.state !== 'closed') {
+        void this.ctx.close().catch(() => {});
+      }
       this.ctx = null;
     }
   }

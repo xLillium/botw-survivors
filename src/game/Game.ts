@@ -116,6 +116,9 @@ export class Game {
   private lastFrameTime = 0;
   private rafId = 0;
   private hitStopTimer = 0;
+  private hitStopCooldown = 0;
+  private xpChainCount = 0;
+  private xpChainTimer = 0;
   private dashTimer = 0;
   private staminaRegenDelay = 0;
   private hurtFlash = 0;
@@ -135,6 +138,7 @@ export class Game {
   private readonly moveInput = new THREE.Vector2();
   private readonly dashDir = new THREE.Vector3(0, 0, 1);
   private readonly tempVec3 = new THREE.Vector3();
+  private readonly tempDmgPos = new THREE.Vector3();
 
   private readonly onResizeBound: () => void;
 
@@ -186,7 +190,8 @@ export class Game {
     }
     this.hero = new HeroController(this.scene);
     const getGroundHeight = (x: number, z: number) => this.world.getGroundHeight(x, z);
-    this.enemies = new EnemyManager(this.scene, getGroundHeight);
+    const getObstacles = () => this.world.getObstacles();
+    this.enemies = new EnemyManager(this.scene, getGroundHeight, getObstacles);
     this.weapons = new WeaponManager(this.scene, getGroundHeight);
     this.pickups = new PickupManager(this.scene, getGroundHeight);
     this.waveDirector = new WaveDirector();
@@ -320,6 +325,10 @@ export class Game {
     }
     this.phase = 'title';
     this.runTimeSec = 0;
+    this.hitStopTimer = 0;
+    this.hitStopCooldown = 0;
+    this.xpChainCount = 0;
+    this.xpChainTimer = 0;
     this.activeBossMeta = null;
     this.activeBanner = null;
     this.currentChoices = [];
@@ -365,6 +374,9 @@ export class Game {
     this.phase = 'playing';
     this.runTimeSec = 0;
     this.hitStopTimer = 0;
+    this.hitStopCooldown = 0;
+    this.xpChainCount = 0;
+    this.xpChainTimer = 0;
     this.dashTimer = 0;
     this.staminaRegenDelay = 0;
     this.hurtFlash = 0;
@@ -511,8 +523,10 @@ export class Game {
     }
 
     if (healed > 0) {
+      this.tempDmgPos.copy(this.player.pos);
+      this.tempDmgPos.y += 1.9;
       this.emitDamageNumber({
-        worldPos: this.player.pos.clone().add(new THREE.Vector3(0, 1.9, 0)),
+        worldPos: this.tempDmgPos,
         amount: Math.round(healed),
         isCrit: false,
         isHeal: true,
@@ -566,6 +580,14 @@ export class Game {
     }
   }
 
+  private triggerHitStop(durationSec: number, bypassCooldown = false): void {
+    if (!bypassCooldown && this.hitStopCooldown > 0) return;
+    // 3-5 frames at 60fps (0.050-0.083 s), gated by 0.22 s re-trigger cooldown so swarms stay snappy
+    const clamped = Math.max(0.05, Math.min(0.083, durationSec));
+    this.hitStopTimer = Math.max(this.hitStopTimer, clamped);
+    this.hitStopCooldown = 0.22;
+  }
+
   private handleEnemyKilled(enemy: EnemyInstance): void {
     this.player.kills += 1;
     this.pickups.spawnXpForEnemy(enemy.pos, enemy.xpValue);
@@ -574,23 +596,16 @@ export class Game {
       enemy.kind === 'chuchuBlue' ||
       enemy.kind === 'chuchuFire' ||
       enemy.kind === 'chuchuElectric';
-    const poofColor =
-      enemy.kind === 'chuchuFire'
-        ? 0xff6b35
-        : enemy.kind === 'chuchuElectric'
-          ? 0xffe04b
-          : enemy.kind === 'chuchuBlue'
-            ? 0x38d9ff
-            : enemy.isBoss
-              ? 0xffd966
-              : 0xd8f3dc;
 
-    this.world.spawnDeathPoof?.(enemy.pos, poofColor);
+    // Hit-stop on kills (3-5 frames) + crisp calibrated camera punch
+    this.triggerHitStop(enemy.isBoss ? 0.082 : enemy.isElite ? 0.068 : 0.054, enemy.isBoss);
+    this.cameraController.addShake(enemy.isBoss ? 0.92 : enemy.isElite ? 0.62 : 0.34);
+
+    // EnemyManager owns anticipation -> pop -> feathered radial puff ring + Chuchu jelly splat
     this.audio.playSfx(isChuchu ? 'chuchuPop' : 'enemyDeath', 0.14);
 
     if (enemy.isElite || enemy.isBoss) {
       this.pickups.spawnPickup('chest', enemy.pos, 0, 0);
-      this.cameraController.addShake(enemy.isBoss ? 0.55 : 0.25);
       if (enemy.isBoss) {
         this.activeBossMeta = null;
         this.showBanner('ANCIENT FOE VANQUISHED!', 'Claim the Shrine Treasure Chest!', '#ffd966', 2.2);
@@ -845,7 +860,19 @@ export class Game {
         false,
       );
     } else if (this.phase === 'playing') {
-      // Micro hit-stop freeze for impactful crits & kills
+      // Tick hit-stop re-trigger cooldown and XP pickup chain timeout in real time
+      if (this.hitStopCooldown > 0) {
+        this.hitStopCooldown = Math.max(0, this.hitStopCooldown - rawDt);
+      }
+      if (this.xpChainTimer > 0) {
+        this.xpChainTimer -= rawDt;
+        if (this.xpChainTimer <= 0) {
+          this.xpChainTimer = 0;
+          this.xpChainCount = 0;
+        }
+      }
+
+      // Micro hit-stop freeze for impactful crits & kills (3-5 frames)
       if (this.hitStopTimer > 0) {
         this.hitStopTimer = Math.max(0, this.hitStopTimer - rawDt);
         this.cameraController.update(
@@ -901,11 +928,15 @@ export class Game {
             },
           );
 
-          // Adaptive music intensity based on horde density & boss presence
+          // Adaptive music intensity based on enemy count, wave time, Blood Moon & active boss
           const activeCount = this.enemies.getActiveCount();
           const hasBoss = this.enemies.getActiveBoss() !== null;
+          const isBloodMoon =
+            this.waveDirector.isBloodMoonActive() || this.world.getBiomePhase() === 'bloodmoon';
+          const swarmPressure = THREE.MathUtils.clamp(activeCount / 55, 0, 0.65);
+          const timePressure = THREE.MathUtils.clamp(this.runTimeSec / 360, 0, 0.25);
           const intensity = THREE.MathUtils.clamp(
-            activeCount / 55 + (hasBoss ? 0.35 : 0) + (this.waveDirector.isBloodMoonActive() ? 0.25 : 0),
+            swarmPressure + timePressure + (hasBoss ? 0.35 : 0) + (isBloodMoon ? 0.28 : 0),
             0,
             1,
           );
@@ -913,7 +944,14 @@ export class Game {
 
           // Auto-weapons update
           this.weapons.update(rawDt, this.elapsedTotal, this.player, this.enemies, {
-            onDamageNumber: (evt) => this.emitDamageNumber(evt),
+            onDamageNumber: (evt) => {
+              // Hit-stop strictly on crits (and kills via handleEnemyKilled) — never on ordinary non-crit hits
+              if (evt.isCrit && !evt.isHeal) {
+                this.triggerHitStop(0.056);
+                this.cameraController.addShake(0.42);
+              }
+              this.emitDamageNumber(evt);
+            },
             onHeroAction: (action, duration) => {
               this.hero.triggerAction(action, duration);
               if (action === 'spinAttack') {
@@ -939,7 +977,7 @@ export class Game {
             onWeaponSfx: (sfx) => this.audio.playSfx(sfx, 0.08),
             onCameraShake: (shake) => this.cameraController.addShake(shake),
             onHitStop: (dur) => {
-              this.hitStopTimer = Math.max(this.hitStopTimer, Math.min(dur, 0.045));
+              this.triggerHitStop(dur);
             },
             onEnemyKilled: (enemy) => this.handleEnemyKilled(enemy),
             onPropAreaHit: (center, radius) => {
@@ -966,11 +1004,13 @@ export class Game {
               this.player.invulnTimer = 0.72;
               this.hurtFlash = 1.0;
               this.hero.triggerAction('hurt', 0.38);
-              this.cameraController.addShake(0.36);
+              this.cameraController.addShake(0.68);
               this.ui.triggerScreenFlash('#ff3b5c', 0.28, 0.25);
               this.audio.playSfx('heroHurt');
+              this.tempDmgPos.copy(this.player.pos);
+              this.tempDmgPos.y += 1.85;
               this.emitDamageNumber({
-                worldPos: this.player.pos.clone().add(new THREE.Vector3(0, 1.85, 0)),
+                worldPos: this.tempDmgPos,
                 amount: Math.round(damage),
                 isCrit: false,
                 color: '#ff4d6d',
@@ -998,7 +1038,18 @@ export class Game {
               onXpCollected: (xp, rupees) => {
                 this.player.xp += xp;
                 this.player.rupees += rupees;
-                this.audio.playSfx(rupees >= 10 ? 'rupeePickup' : 'xpPickup', 0.08);
+                // Pitch-rising XP pickup chain (0..12 across D5 pentatonic; increments within 0.60s, resets when gap > 0.60s)
+                if (this.xpChainTimer > 0) {
+                  this.xpChainCount = Math.min(12, this.xpChainCount + 1);
+                } else {
+                  this.xpChainCount = 0;
+                }
+                this.xpChainTimer = 0.6;
+                if (this.audio.playXpChain) {
+                  this.audio.playXpChain(this.xpChainCount);
+                } else {
+                  this.audio.playSfx(rupees >= 10 ? 'rupeePickup' : 'xpPickup', 0.08);
+                }
                 if (this.phase === 'playing' && this.player.xp >= this.player.xpToNext) {
                   this.player.xp -= this.player.xpToNext;
                   this.triggerLevelUpFlow();
@@ -1007,8 +1058,10 @@ export class Game {
               onHealCollected: (amount, worldPos) => {
                 this.player.hp = Math.min(this.player.maxHp, this.player.hp + amount);
                 this.audio.playSfx('heal');
+                this.tempDmgPos.copy(worldPos);
+                this.tempDmgPos.y += 1.2;
                 this.emitDamageNumber({
-                  worldPos: worldPos.clone().add(new THREE.Vector3(0, 1.2, 0)),
+                  worldPos: this.tempDmgPos,
                   amount: Math.round(amount),
                   isCrit: false,
                   isHeal: true,
@@ -1076,6 +1129,11 @@ export class Game {
     this.enemies.setBloodMoonIntensity?.(this.bloodMoonIntensity);
     this.hero.setBloodMoonIntensity?.(this.bloodMoonIntensity);
     this.postProcessing.update(rawDt, activeBiome, this.bloodMoonIntensity);
+
+    // Low-HP audio heartbeat state (active strictly when hp/maxHp <= 0.30 during active gameplay)
+    const hpRatio = this.player.maxHp > 0 ? this.player.hp / this.player.maxHp : 1;
+    const lowHpActive = this.phase === 'playing' && this.player.hp > 0 && hpRatio <= 0.3;
+    this.audio.setLowHpHeartbeat?.(lowHpActive, hpRatio);
 
     this.audio.update(rawDt);
     this.ui.update(this.buildHudSnapshot(), rawDt);
