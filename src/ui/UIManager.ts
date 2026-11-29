@@ -1,0 +1,1044 @@
+import './styles.css';
+import {
+  HERO_ANIM_STATES,
+  type BiomePhase,
+  type DamageNumberEvent,
+  type GamePhase,
+  type HeroAnimState,
+  type HudSnapshot,
+  type IUIManager,
+  type UICallbacks,
+  type UpgradeChoice,
+} from '../types';
+import {
+  CHEST_EMBLEM_SVG,
+  getUpgradeIcon,
+  heartSvg,
+  PAUSE_ICON,
+  RUPEE_ICON,
+  SHEIKAH_CORNERS,
+  SKULL_ICON,
+  SOUND_OFF_ICON,
+  SOUND_ON_ICON,
+  TITLE_EMBLEM_SVG,
+} from './icons';
+
+interface PooledDamageNumber {
+  el: HTMLSpanElement;
+  active: boolean;
+  age: number;
+  duration: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  isCrit: boolean;
+  isHeal: boolean;
+}
+
+const BIOME_LABELS: Record<BiomePhase, string> = {
+  morning: 'Morning Meadow',
+  noon: 'Sunlit Noon',
+  dusk: 'Hyrule Dusk',
+  bloodmoon: 'Blood Moon',
+};
+
+const ANIM_LABELS: Record<HeroAnimState, string> = {
+  idle: 'Idle',
+  run: 'Run',
+  sprint: 'Sprint',
+  dash: 'Dash',
+  slash1: 'Slash 1',
+  slash2: 'Slash 2',
+  spinAttack: 'Spin Attack',
+  bowShot: 'Bow Shot',
+  hurt: 'Hurt',
+  levelUp: 'Level Up',
+};
+
+const SHOWCASE_ANGLES: ReadonlyArray<{ label: string; deg: number }> = [
+  { label: 'Front 3/4', deg: 28 },
+  { label: 'Front', deg: 0 },
+  { label: 'Side Profile', deg: 90 },
+  { label: 'Back 3/4', deg: 150 },
+];
+
+const STAMINA_CIRCUMFERENCE = 2 * Math.PI * 16; // r=16 in 44x44 viewBox
+const DAMAGE_POOL_SIZE = 48;
+
+function esc(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatTime(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function formatNumber(n: number): string {
+  return Math.round(n).toLocaleString('en-US');
+}
+
+export class UIManager implements IUIManager {
+  private container: HTMLElement;
+  private callbacks: UICallbacks;
+
+  private root: HTMLDivElement;
+  private bloodVignette: HTMLDivElement;
+  private screenFlashEl: HTMLDivElement;
+  private xpTrackEl: HTMLDivElement;
+  private xpFillEl: HTMLDivElement;
+
+  // Gameplay HUD elements
+  private hudEl: HTMLDivElement;
+  private levelNumEl: HTMLSpanElement;
+  private heartsRowEl: HTMLDivElement;
+  private hpCaptionEl: HTMLDivElement;
+  private timerEl: HTMLSpanElement;
+  private biomeBadgeEl: HTMLSpanElement;
+  private killsValEl: HTMLSpanElement;
+  private rupeesValEl: HTMLSpanElement;
+  private bossBarEl: HTMLDivElement;
+  private bossNameEl: HTMLSpanElement;
+  private bossSubEl: HTMLSpanElement;
+  private bossHpTextEl: HTMLSpanElement;
+  private bossFillEl: HTMLDivElement;
+  private weaponsRowEl: HTMLDivElement;
+  private relicsRowEl: HTMLDivElement;
+
+  // World-anchored stamina wheel
+  private staminaEl: HTMLDivElement;
+  private staminaFillCircle: SVGCircleElement;
+
+  // Top-right persistent controls
+  private topRightEl: HTMLDivElement;
+  private muteBtn: HTMLButtonElement;
+  private pauseBtn: HTMLButtonElement;
+
+  // Banner
+  private bannerEl: HTMLDivElement;
+  private bannerTitleEl: HTMLDivElement;
+  private bannerSubEl: HTMLDivElement;
+
+  // Floating damage number pool
+  private dmgLayerEl: HTMLDivElement;
+  private dmgPool: PooledDamageNumber[] = [];
+
+  // Screens & modals
+  private titleEl: HTMLDivElement;
+  private levelUpBackdrop: HTMLDivElement;
+  private levelUpKickerEl: HTMLDivElement;
+  private levelUpGridEl: HTMLDivElement;
+  private chestBackdrop: HTMLDivElement;
+  private chestListEl: HTMLDivElement;
+  private chestRupeesEl: HTMLDivElement;
+  private pauseBackdrop: HTMLDivElement;
+  private pauseMouseBtn: HTMLButtonElement;
+  private pauseMuteBtn: HTMLButtonElement;
+  private summaryBackdrop: HTMLDivElement;
+  private summaryKickerEl: HTMLDivElement;
+  private summaryTitleEl: HTMLHeadingElement;
+  private summaryStatsEl: HTMLDivElement;
+  private summaryBreakdownEl: HTMLDivElement;
+  private showcaseOverlay: HTMLDivElement;
+  private showcaseStateBtns = new Map<HeroAnimState, HTMLButtonElement>();
+  private showcaseAngleBtns = new Map<number, HTMLButtonElement>();
+  private showcaseCycleBtn: HTMLButtonElement;
+
+  // Diff-check caches to avoid redundant DOM writes
+  private lastPhase: GamePhase | null = null;
+  private lastBiome: BiomePhase | null = null;
+  private lastLevel = -1;
+  private lastHeartSig = '__init__';
+  private lastWeaponsSig = '__init__';
+  private lastRelicsSig = '__init__';
+  private lastTimeText = '';
+  private lastKills = -1;
+  private lastRupees = -1;
+  private lastMuted: boolean | null = null;
+  private lastMouseFollow: boolean | null = null;
+  private lastSummaryPhase: GamePhase | null = null;
+  private lastShowcaseState: HeroAnimState | undefined;
+  private lastShowcaseCycle: boolean | undefined;
+  private lastShowcaseAngle: number | undefined;
+
+  // Timed banner & flash states
+  private manualBannerTimer = 0;
+  private lastSnapshotBannerKey = '';
+  private flashDuration = 0;
+  private flashAge = 0;
+  private flashMaxOpacity = 0;
+  private staminaHoldTimer = 0;
+
+  constructor(container: HTMLElement, callbacks: UICallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+
+    this.root = document.createElement('div');
+    this.root.className = 'botw-ui-root';
+
+    // Blood Moon vignette
+    this.bloodVignette = document.createElement('div');
+    this.bloodVignette.className = 'botw-bloodmoon-vignette';
+    this.root.appendChild(this.bloodVignette);
+
+    // Screen flash overlay
+    this.screenFlashEl = document.createElement('div');
+    this.screenFlashEl.className = 'botw-screen-flash';
+    this.root.appendChild(this.screenFlashEl);
+
+    // Top Spirit XP bar
+    this.xpTrackEl = document.createElement('div');
+    this.xpTrackEl.className = 'botw-xp-track botw-hidden';
+    this.xpFillEl = document.createElement('div');
+    this.xpFillEl.className = 'botw-xp-fill';
+    this.xpTrackEl.appendChild(this.xpFillEl);
+    this.root.appendChild(this.xpTrackEl);
+
+    // Floating Damage Number Layer (pre-allocated pool)
+    this.dmgLayerEl = document.createElement('div');
+    this.dmgLayerEl.className = 'botw-dmg-layer';
+    for (let i = 0; i < DAMAGE_POOL_SIZE; i++) {
+      const span = document.createElement('span');
+      span.className = 'botw-dmg-num';
+      this.dmgLayerEl.appendChild(span);
+      this.dmgPool.push({
+        el: span,
+        active: false,
+        age: 0,
+        duration: 0.75,
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: -55,
+        isCrit: false,
+        isHeal: false,
+      });
+    }
+    this.root.appendChild(this.dmgLayerEl);
+
+    // Gameplay HUD
+    this.hudEl = document.createElement('div');
+    this.hudEl.className = 'botw-hud botw-hidden';
+    this.hudEl.innerHTML = `
+      <div class="botw-hud-tl">
+        <div class="botw-level-medallion">
+          <span class="botw-level-label">LV</span>
+          <span class="botw-level-num" data-el="level">1</span>
+        </div>
+        <div class="botw-hearts-wrap">
+          <div class="botw-hearts-row" data-el="hearts"></div>
+          <div class="botw-hp-caption" data-el="hpCaption">100 / 100</div>
+        </div>
+      </div>
+
+      <div class="botw-hud-tc">
+        <div class="botw-top-pill">
+          <span class="botw-timer" data-el="timer">00:00</span>
+          <span class="botw-divider"></span>
+          <span class="botw-biome-badge is-morning" data-el="biome">Morning Meadow</span>
+          <span class="botw-divider"></span>
+          <span class="botw-stat-chip">${SKULL_ICON}<span data-el="kills">0</span></span>
+          <span class="botw-stat-chip">${RUPEE_ICON}<span data-el="rupees">0</span></span>
+        </div>
+        <div class="botw-boss-bar botw-hidden" data-el="bossBar">
+          <div class="botw-boss-header">
+            <div>
+              <span class="botw-boss-name" data-el="bossName">BOSS</span>
+              <span class="botw-boss-sub" data-el="bossSub"></span>
+            </div>
+            <span class="botw-boss-hp-text" data-el="bossHpText">0 / 0</span>
+          </div>
+          <div class="botw-boss-track">
+            <div class="botw-boss-fill" data-el="bossFill"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="botw-hud-bl">
+        <div class="botw-slot-row" data-el="weaponsRow"></div>
+        <div class="botw-slot-row" data-el="relicsRow"></div>
+      </div>
+    `;
+    this.levelNumEl = this.hudEl.querySelector('[data-el="level"]') as HTMLSpanElement;
+    this.heartsRowEl = this.hudEl.querySelector('[data-el="hearts"]') as HTMLDivElement;
+    this.hpCaptionEl = this.hudEl.querySelector('[data-el="hpCaption"]') as HTMLDivElement;
+    this.timerEl = this.hudEl.querySelector('[data-el="timer"]') as HTMLSpanElement;
+    this.biomeBadgeEl = this.hudEl.querySelector('[data-el="biome"]') as HTMLSpanElement;
+    this.killsValEl = this.hudEl.querySelector('[data-el="kills"]') as HTMLSpanElement;
+    this.rupeesValEl = this.hudEl.querySelector('[data-el="rupees"]') as HTMLSpanElement;
+    this.bossBarEl = this.hudEl.querySelector('[data-el="bossBar"]') as HTMLDivElement;
+    this.bossNameEl = this.hudEl.querySelector('[data-el="bossName"]') as HTMLSpanElement;
+    this.bossSubEl = this.hudEl.querySelector('[data-el="bossSub"]') as HTMLSpanElement;
+    this.bossHpTextEl = this.hudEl.querySelector('[data-el="bossHpText"]') as HTMLSpanElement;
+    this.bossFillEl = this.hudEl.querySelector('[data-el="bossFill"]') as HTMLDivElement;
+    this.weaponsRowEl = this.hudEl.querySelector('[data-el="weaponsRow"]') as HTMLDivElement;
+    this.relicsRowEl = this.hudEl.querySelector('[data-el="relicsRow"]') as HTMLDivElement;
+    this.root.appendChild(this.hudEl);
+
+    // World-Anchored Stamina Wheel
+    this.staminaEl = document.createElement('div');
+    this.staminaEl.className = 'botw-stamina-wheel';
+    this.staminaEl.innerHTML = `
+      <svg viewBox="0 0 44 44" width="44" height="44">
+        <circle class="botw-stamina-ring-bg" cx="22" cy="22" r="16"></circle>
+        <circle class="botw-stamina-ring-fill" cx="22" cy="22" r="16"
+          stroke-dasharray="${STAMINA_CIRCUMFERENCE.toFixed(2)}"
+          stroke-dashoffset="0"></circle>
+      </svg>
+    `;
+    this.staminaFillCircle = this.staminaEl.querySelector('.botw-stamina-ring-fill') as SVGCircleElement;
+    this.root.appendChild(this.staminaEl);
+
+    // Dramatic Event Banner
+    this.bannerEl = document.createElement('div');
+    this.bannerEl.className = 'botw-banner';
+    this.bannerEl.innerHTML = `
+      <div class="botw-banner-title" data-el="bannerTitle"></div>
+      <div class="botw-banner-sub" data-el="bannerSub"></div>
+    `;
+    this.bannerTitleEl = this.bannerEl.querySelector('[data-el="bannerTitle"]') as HTMLDivElement;
+    this.bannerSubEl = this.bannerEl.querySelector('[data-el="bannerSub"]') as HTMLDivElement;
+    this.root.appendChild(this.bannerEl);
+
+    // Persistent Top-Right Audio & Pause Controls
+    this.topRightEl = document.createElement('div');
+    this.topRightEl.className = 'botw-hud-tr';
+    this.muteBtn = document.createElement('button');
+    this.muteBtn.type = 'button';
+    this.muteBtn.className = 'botw-icon-btn';
+    this.muteBtn.title = 'Toggle Audio';
+    this.muteBtn.innerHTML = SOUND_ON_ICON;
+    this.muteBtn.addEventListener('click', () => this.callbacks.onToggleMute());
+
+    this.pauseBtn = document.createElement('button');
+    this.pauseBtn.type = 'button';
+    this.pauseBtn.className = 'botw-icon-btn botw-hidden';
+    this.pauseBtn.title = 'Pause (Esc)';
+    this.pauseBtn.innerHTML = PAUSE_ICON;
+    this.pauseBtn.addEventListener('click', () => {
+      if (this.lastPhase === 'paused') {
+        this.callbacks.onResume();
+      } else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape' }));
+        window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape' }));
+      }
+    });
+
+    this.topRightEl.appendChild(this.muteBtn);
+    this.topRightEl.appendChild(this.pauseBtn);
+    this.root.appendChild(this.topRightEl);
+
+    // Title Screen
+    this.titleEl = document.createElement('div');
+    this.titleEl.className = 'botw-title-screen';
+    this.titleEl.innerHTML = `
+      <div class="botw-title-header">
+        ${TITLE_EMBLEM_SVG}
+        <h1 class="botw-title-main">HYRULE SURVIVORS</h1>
+        <p class="botw-title-sub">Echoes of the Wild</p>
+      </div>
+      <div class="botw-title-footer">
+        <div class="botw-title-actions">
+          <button type="button" class="botw-btn botw-btn-primary" data-act="start">Begin Journey</button>
+          <button type="button" class="botw-btn botw-btn-cyan" data-act="showcase">Hero Showcase</button>
+        </div>
+        <div class="botw-controls-legend">
+          <span><span class="botw-keycap">WASD / Arrows</span>Move</span>
+          <span><span class="botw-keycap">Space / Shift</span>Wind Dash</span>
+          <span><span class="botw-keycap">Esc</span>Pause</span>
+          <span>Auto-Weapons Active</span>
+        </div>
+      </div>
+    `;
+    (this.titleEl.querySelector('[data-act="start"]') as HTMLButtonElement).addEventListener('click', () => {
+      this.callbacks.onStartGame();
+    });
+    (this.titleEl.querySelector('[data-act="showcase"]') as HTMLButtonElement).addEventListener('click', () => {
+      this.callbacks.onOpenShowcase();
+    });
+    this.root.appendChild(this.titleEl);
+
+    // Level-Up Modal
+    this.levelUpBackdrop = document.createElement('div');
+    this.levelUpBackdrop.className = 'botw-modal-backdrop botw-hidden';
+    this.levelUpBackdrop.innerHTML = `
+      <div class="botw-panel botw-levelup-box">
+        ${SHEIKAH_CORNERS}
+        <div class="botw-modal-kicker" data-el="luKicker">SPIRIT AWAKENING • LEVEL 2</div>
+        <h2 class="botw-modal-title">Choose Your Blessing</h2>
+        <div class="botw-cards-grid" data-el="luGrid"></div>
+      </div>
+    `;
+    this.levelUpKickerEl = this.levelUpBackdrop.querySelector('[data-el="luKicker"]') as HTMLDivElement;
+    this.levelUpGridEl = this.levelUpBackdrop.querySelector('[data-el="luGrid"]') as HTMLDivElement;
+    this.root.appendChild(this.levelUpBackdrop);
+
+    // Shrine Treasure Chest Modal
+    this.chestBackdrop = document.createElement('div');
+    this.chestBackdrop.className = 'botw-modal-backdrop botw-hidden';
+    this.chestBackdrop.innerHTML = `
+      <div class="botw-panel botw-chest-box">
+        ${SHEIKAH_CORNERS}
+        ${CHEST_EMBLEM_SVG}
+        <div class="botw-modal-kicker">ANCIENT SHRINE TREASURE</div>
+        <h2 class="botw-modal-title">Relic Discovered</h2>
+        <div class="botw-chest-rupees botw-hidden" data-el="chestRupees"></div>
+        <div class="botw-chest-list" data-el="chestList"></div>
+        <button type="button" class="botw-btn botw-btn-primary" data-act="closeChest">Claim Treasure</button>
+      </div>
+    `;
+    this.chestListEl = this.chestBackdrop.querySelector('[data-el="chestList"]') as HTMLDivElement;
+    this.chestRupeesEl = this.chestBackdrop.querySelector('[data-el="chestRupees"]') as HTMLDivElement;
+    (this.chestBackdrop.querySelector('[data-act="closeChest"]') as HTMLButtonElement).addEventListener('click', () => {
+      this.callbacks.onCloseChest();
+    });
+    this.root.appendChild(this.chestBackdrop);
+
+    // Pause Modal
+    this.pauseBackdrop = document.createElement('div');
+    this.pauseBackdrop.className = 'botw-modal-backdrop botw-hidden';
+    this.pauseBackdrop.innerHTML = `
+      <div class="botw-panel botw-pause-box">
+        ${SHEIKAH_CORNERS}
+        <div class="botw-modal-kicker">SHEIKAH SLATE</div>
+        <h2 class="botw-modal-title">Journey Paused</h2>
+        <div class="botw-stack-actions">
+          <button type="button" class="botw-btn botw-btn-primary" data-act="resume">Resume</button>
+          <button type="button" class="botw-btn" data-act="mouseFollow">Mouse Follow: Off</button>
+          <button type="button" class="botw-btn" data-act="mute">Audio: On</button>
+          <button type="button" class="botw-btn botw-btn-cyan" data-act="showcase">Hero Showcase</button>
+          <button type="button" class="botw-btn" data-act="restart">Restart Run</button>
+          <button type="button" class="botw-btn" data-act="title">Return to Title</button>
+        </div>
+      </div>
+    `;
+    (this.pauseBackdrop.querySelector('[data-act="resume"]') as HTMLButtonElement).addEventListener('click', () => {
+      this.callbacks.onResume();
+    });
+    this.pauseMouseBtn = this.pauseBackdrop.querySelector('[data-act="mouseFollow"]') as HTMLButtonElement;
+    this.pauseMouseBtn.addEventListener('click', () => this.callbacks.onToggleMouseFollow());
+    this.pauseMuteBtn = this.pauseBackdrop.querySelector('[data-act="mute"]') as HTMLButtonElement;
+    this.pauseMuteBtn.addEventListener('click', () => this.callbacks.onToggleMute());
+    (this.pauseBackdrop.querySelector('[data-act="showcase"]') as HTMLButtonElement).addEventListener('click', () => {
+      this.callbacks.onOpenShowcase();
+    });
+    (this.pauseBackdrop.querySelector('[data-act="restart"]') as HTMLButtonElement).addEventListener('click', () => {
+      this.callbacks.onRestart();
+    });
+    (this.pauseBackdrop.querySelector('[data-act="title"]') as HTMLButtonElement).addEventListener('click', () => {
+      this.callbacks.onReturnTitle();
+    });
+    this.root.appendChild(this.pauseBackdrop);
+
+    // Victory / Game Over Summary Modal
+    this.summaryBackdrop = document.createElement('div');
+    this.summaryBackdrop.className = 'botw-modal-backdrop botw-hidden';
+    this.summaryBackdrop.innerHTML = `
+      <div class="botw-panel botw-summary-box">
+        ${SHEIKAH_CORNERS}
+        <div class="botw-modal-kicker" data-el="sumKicker">CHRONICLE OF HYRULE</div>
+        <h2 class="botw-modal-title" data-el="sumTitle">Fallen in the Wild</h2>
+        <div class="botw-summary-stats" data-el="sumStats"></div>
+        <div class="botw-dmg-breakdown" data-el="sumBreakdown"></div>
+        <div class="botw-title-actions">
+          <button type="button" class="botw-btn botw-btn-primary" data-act="playAgain">Play Again</button>
+          <button type="button" class="botw-btn" data-act="returnTitle">Title Screen</button>
+        </div>
+      </div>
+    `;
+    this.summaryKickerEl = this.summaryBackdrop.querySelector('[data-el="sumKicker"]') as HTMLDivElement;
+    this.summaryTitleEl = this.summaryBackdrop.querySelector('[data-el="sumTitle"]') as HTMLHeadingElement;
+    this.summaryStatsEl = this.summaryBackdrop.querySelector('[data-el="sumStats"]') as HTMLDivElement;
+    this.summaryBreakdownEl = this.summaryBackdrop.querySelector('[data-el="sumBreakdown"]') as HTMLDivElement;
+    (this.summaryBackdrop.querySelector('[data-act="playAgain"]') as HTMLButtonElement).addEventListener('click', () => {
+      this.callbacks.onRestart();
+    });
+    (this.summaryBackdrop.querySelector('[data-act="returnTitle"]') as HTMLButtonElement).addEventListener('click', () => {
+      this.callbacks.onReturnTitle();
+    });
+    this.root.appendChild(this.summaryBackdrop);
+
+    // Showcase Mode Studio Overlay
+    this.showcaseOverlay = document.createElement('div');
+    this.showcaseOverlay.className = 'botw-showcase-overlay botw-hidden';
+    this.showcaseOverlay.innerHTML = `
+      <div class="botw-panel botw-showcase-badge">
+        ${SHEIKAH_CORNERS}
+        <span class="botw-showcase-badge-kicker">HERO RIG &amp; ANIMATION STUDIO</span>
+        <span class="botw-showcase-badge-title">Champion Inspection Deck</span>
+      </div>
+      <div class="botw-panel botw-showcase-bar">
+        ${SHEIKAH_CORNERS}
+        <div class="botw-showcase-row" data-el="stateRow"></div>
+        <div class="botw-showcase-row" data-el="cameraRow"></div>
+      </div>
+    `;
+    const stateRow = this.showcaseOverlay.querySelector('[data-el="stateRow"]') as HTMLDivElement;
+    for (const st of HERO_ANIM_STATES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'botw-pill-btn';
+      btn.textContent = ANIM_LABELS[st];
+      btn.addEventListener('click', () => this.callbacks.onShowcaseSetState?.(st));
+      stateRow.appendChild(btn);
+      this.showcaseStateBtns.set(st, btn);
+    }
+
+    const cameraRow = this.showcaseOverlay.querySelector('[data-el="cameraRow"]') as HTMLDivElement;
+    for (const preset of SHOWCASE_ANGLES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'botw-pill-btn';
+      btn.textContent = preset.label;
+      btn.addEventListener('click', () => this.callbacks.onShowcaseSetAngle?.(preset.deg));
+      cameraRow.appendChild(btn);
+      this.showcaseAngleBtns.set(preset.deg, btn);
+    }
+
+    const sep = document.createElement('span');
+    sep.className = 'botw-showcase-sep';
+    cameraRow.appendChild(sep);
+
+    this.showcaseCycleBtn = document.createElement('button');
+    this.showcaseCycleBtn.type = 'button';
+    this.showcaseCycleBtn.className = 'botw-pill-btn';
+    this.showcaseCycleBtn.textContent = 'Auto-Cycle: Off';
+    this.showcaseCycleBtn.addEventListener('click', () => this.callbacks.onShowcaseToggleCycle?.());
+    cameraRow.appendChild(this.showcaseCycleBtn);
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'botw-pill-btn is-gold-active';
+    playBtn.textContent = 'Play Game';
+    playBtn.addEventListener('click', () => this.callbacks.onStartGame());
+    cameraRow.appendChild(playBtn);
+
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'botw-pill-btn';
+    backBtn.textContent = 'Title';
+    backBtn.addEventListener('click', () => this.callbacks.onExitShowcase());
+    cameraRow.appendChild(backBtn);
+
+    this.root.appendChild(this.showcaseOverlay);
+    this.container.appendChild(this.root);
+  }
+
+  public update(snapshot: HudSnapshot, dt: number): void {
+    const safeDt = Math.min(0.1, Math.max(0, dt));
+
+    this.updatePhaseVisibility(snapshot);
+    this.updateControlsState(snapshot);
+    this.updateBloodMoonAndFlash(snapshot, safeDt);
+    this.updateBanner(snapshot, safeDt);
+    this.updateDamageNumbers(safeDt);
+
+    if (
+      snapshot.phase === 'playing' ||
+      snapshot.phase === 'levelup' ||
+      snapshot.phase === 'chest' ||
+      snapshot.phase === 'paused'
+    ) {
+      this.updateCombatHud(snapshot, safeDt);
+    } else {
+      this.staminaEl.classList.remove('is-visible');
+    }
+
+    if (snapshot.phase === 'showcase') {
+      this.updateShowcaseOverlay(snapshot);
+    }
+
+    if (snapshot.phase === 'gameover' || snapshot.phase === 'victory') {
+      if (this.lastSummaryPhase !== snapshot.phase) {
+        this.lastSummaryPhase = snapshot.phase;
+        this.renderSummary(snapshot);
+      }
+    } else {
+      this.lastSummaryPhase = null;
+    }
+  }
+
+  private updatePhaseVisibility(snapshot: HudSnapshot): void {
+    const phase = snapshot.phase;
+    if (phase === this.lastPhase) return;
+    this.lastPhase = phase;
+
+    const inRun =
+      phase === 'playing' ||
+      phase === 'levelup' ||
+      phase === 'chest' ||
+      phase === 'paused';
+
+    this.titleEl.classList.toggle('botw-hidden', phase !== 'title');
+    this.hudEl.classList.toggle('botw-hidden', !inRun);
+    this.xpTrackEl.classList.toggle('botw-hidden', !inRun);
+    this.pauseBtn.classList.toggle('botw-hidden', phase !== 'playing' && phase !== 'paused');
+    this.pauseBackdrop.classList.toggle('botw-hidden', phase !== 'paused');
+    this.summaryBackdrop.classList.toggle(
+      'botw-hidden',
+      phase !== 'gameover' && phase !== 'victory',
+    );
+    this.showcaseOverlay.classList.toggle('botw-hidden', phase !== 'showcase');
+
+    if (phase !== 'levelup') {
+      this.levelUpBackdrop.classList.add('botw-hidden');
+    }
+    if (phase !== 'chest') {
+      this.chestBackdrop.classList.add('botw-hidden');
+    }
+  }
+
+  private updateControlsState(snapshot: HudSnapshot): void {
+    if (this.lastMuted !== snapshot.muted) {
+      this.lastMuted = snapshot.muted;
+      this.muteBtn.innerHTML = snapshot.muted ? SOUND_OFF_ICON : SOUND_ON_ICON;
+      this.muteBtn.classList.toggle('is-muted', snapshot.muted);
+      this.pauseMuteBtn.textContent = snapshot.muted ? 'Audio: Muted' : 'Audio: On';
+    }
+    if (this.lastMouseFollow !== snapshot.mouseFollow) {
+      this.lastMouseFollow = snapshot.mouseFollow;
+      this.pauseMouseBtn.textContent = snapshot.mouseFollow
+        ? 'Mouse Follow: On'
+        : 'Mouse Follow: Off';
+    }
+  }
+
+  private updateBloodMoonAndFlash(snapshot: HudSnapshot, dt: number): void {
+    const isBlood =
+      snapshot.bloodMoonActive &&
+      snapshot.phase !== 'title' &&
+      snapshot.phase !== 'showcase';
+    this.bloodVignette.classList.toggle('is-active', isBlood);
+
+    if (this.flashDuration > 0) {
+      this.flashAge += dt;
+      const progress = Math.min(1, this.flashAge / this.flashDuration);
+      const opacity = this.flashMaxOpacity * (1 - progress) * (1 - progress);
+      this.screenFlashEl.style.opacity = opacity.toFixed(3);
+      if (progress >= 1) {
+        this.flashDuration = 0;
+        this.screenFlashEl.style.opacity = '0';
+      }
+    }
+  }
+
+  private updateCombatHud(snapshot: HudSnapshot, dt: number): void {
+    const p = snapshot.player;
+
+    // XP Bar
+    const xpPct = p.xpToNext > 0 ? Math.max(0, Math.min(100, (p.xp / p.xpToNext) * 100)) : 0;
+    this.xpFillEl.style.width = `${xpPct.toFixed(1)}%`;
+
+    // Level medallion
+    if (this.lastLevel !== p.level) {
+      this.lastLevel = p.level;
+      this.levelNumEl.textContent = String(p.level);
+    }
+
+    // Heart Containers (each heart = 20 HP, capped nicely at 15 hearts)
+    const hpPerHeart = 20;
+    const totalHearts = Math.max(3, Math.min(15, Math.ceil(p.maxHp / hpPerHeart)));
+    const scaledHp = (Math.max(0, p.hp) / Math.max(1, p.maxHp)) * totalHearts;
+    const halfUnits = Math.round(scaledHp * 2);
+    const lowHp = p.hp / Math.max(1, p.maxHp) <= 0.3;
+    const heartSig = `${totalHearts}:${halfUnits}:${lowHp ? 1 : 0}:${Math.ceil(p.hp)}:${Math.ceil(p.maxHp)}`;
+
+    if (heartSig !== this.lastHeartSig) {
+      this.lastHeartSig = heartSig;
+      let html = '';
+      for (let i = 0; i < totalHearts; i++) {
+        const rem = halfUnits - i * 2;
+        if (rem >= 2) html += heartSvg('full');
+        else if (rem === 1) html += heartSvg('half');
+        else html += heartSvg('empty');
+      }
+      this.heartsRowEl.innerHTML = html;
+      this.heartsRowEl.classList.toggle('is-low-hp', lowHp);
+      this.hpCaptionEl.textContent = `${Math.max(0, Math.ceil(p.hp))} / ${Math.ceil(p.maxHp)} HP`;
+    }
+
+    // Survival timer
+    const timeText = formatTime(snapshot.timeSec);
+    if (timeText !== this.lastTimeText) {
+      this.lastTimeText = timeText;
+      this.timerEl.textContent = timeText;
+    }
+
+    // Biome pill
+    if (snapshot.biome !== this.lastBiome) {
+      this.lastBiome = snapshot.biome;
+      this.biomeBadgeEl.textContent = BIOME_LABELS[snapshot.biome];
+      this.biomeBadgeEl.className = `botw-biome-badge is-${snapshot.biome}`;
+    }
+
+    // Kills & Rupees
+    if (this.lastKills !== p.kills) {
+      this.lastKills = p.kills;
+      this.killsValEl.textContent = formatNumber(p.kills);
+    }
+    if (this.lastRupees !== p.rupees) {
+      this.lastRupees = p.rupees;
+      this.rupeesValEl.textContent = formatNumber(p.rupees);
+    }
+
+    // Boss Health Bar
+    if (snapshot.activeBoss && snapshot.activeBoss.hp > 0) {
+      const b = snapshot.activeBoss;
+      this.bossBarEl.classList.remove('botw-hidden');
+      this.bossNameEl.textContent = b.name;
+      this.bossSubEl.textContent = b.subtitle ?? '';
+      this.bossHpTextEl.textContent = `${formatNumber(Math.max(0, b.hp))} / ${formatNumber(b.maxHp)}`;
+      const pct = Math.max(0, Math.min(100, (b.hp / Math.max(1, b.maxHp)) * 100));
+      this.bossFillEl.style.width = `${pct.toFixed(1)}%`;
+    } else {
+      this.bossBarEl.classList.add('botw-hidden');
+    }
+
+    // Active Weapons (6 slots)
+    const weaponsSig = snapshot.weapons
+      .map((w) => `${w.id}:${w.level}:${w.evolved ? 1 : 0}:${Math.round(w.cooldownRatio * 20)}`)
+      .join('|');
+    if (weaponsSig !== this.lastWeaponsSig) {
+      this.lastWeaponsSig = weaponsSig;
+      let html = '<span class="botw-slot-tag">Arms</span>';
+      for (let i = 0; i < 6; i++) {
+        const w = snapshot.weapons[i];
+        if (!w) {
+          html += '<div class="botw-slot"></div>';
+        } else {
+          const cdPct = Math.max(0, Math.min(1, w.cooldownRatio));
+          const cdStyle = cdPct > 0.04 ? `transform:scaleY(${cdPct.toFixed(2)})` : 'transform:scaleY(0)';
+          html += `
+            <div class="botw-slot is-filled ${w.evolved ? 'is-evolved' : ''}" title="${esc(w.evolved && w.evolvedName ? w.evolvedName : w.name)}">
+              <div class="botw-slot-icon">${getUpgradeIcon(w.id)}</div>
+              <div class="botw-slot-cd" style="${cdStyle}"></div>
+              <span class="botw-slot-lvl">${w.evolved ? '★' : `L${w.level}`}</span>
+            </div>
+          `;
+        }
+      }
+      this.weaponsRowEl.innerHTML = html;
+    }
+
+    // Active Relics (6 slots)
+    const relicsSig = snapshot.relics.map((r) => `${r.id}:${r.level}`).join('|');
+    if (relicsSig !== this.lastRelicsSig) {
+      this.lastRelicsSig = relicsSig;
+      let html = '<span class="botw-slot-tag">Relics</span>';
+      for (let i = 0; i < 6; i++) {
+        const r = snapshot.relics[i];
+        if (!r) {
+          html += '<div class="botw-slot"></div>';
+        } else {
+          html += `
+            <div class="botw-slot is-filled" title="${esc(r.name)}">
+              <div class="botw-slot-icon">${getUpgradeIcon(undefined, r.id)}</div>
+              <span class="botw-slot-lvl">L${r.level}</span>
+            </div>
+          `;
+        }
+      }
+      this.relicsRowEl.innerHTML = html;
+    }
+
+    // World-Anchored Circular Stamina Wheel
+    const ratio = p.maxStamina > 0 ? Math.max(0, Math.min(1, p.stamina / p.maxStamina)) : 1;
+    const activeUse = ratio < 0.995 || p.isDashing;
+    if (activeUse) {
+      this.staminaHoldTimer = 0.55;
+    } else if (this.staminaHoldTimer > 0) {
+      this.staminaHoldTimer = Math.max(0, this.staminaHoldTimer - dt);
+    }
+
+    const showWheel =
+      snapshot.phase === 'playing' &&
+      snapshot.heroScreenPos.visible &&
+      (activeUse || this.staminaHoldTimer > 0);
+
+    this.staminaEl.classList.toggle('is-visible', showWheel);
+    this.staminaEl.classList.toggle('is-exhausted', ratio < 0.25);
+
+    if (showWheel) {
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 720;
+      const sx = Math.max(24, Math.min(vw - 68, snapshot.heroScreenPos.x + 34));
+      const sy = Math.max(24, Math.min(vh - 68, snapshot.heroScreenPos.y - 44));
+      this.staminaEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`;
+      const offset = STAMINA_CIRCUMFERENCE * (1 - ratio);
+      this.staminaFillCircle.setAttribute('stroke-dashoffset', offset.toFixed(2));
+    }
+  }
+
+  private updateBanner(snapshot: HudSnapshot, dt: number): void {
+    const bossVisible = Boolean(snapshot.activeBoss && snapshot.activeBoss.hp > 0);
+    this.bannerEl.classList.toggle('has-boss', bossVisible);
+
+    if (this.manualBannerTimer > 0) {
+      this.manualBannerTimer = Math.max(0, this.manualBannerTimer - dt);
+      if (this.manualBannerTimer === 0 && !snapshot.waveBanner) {
+        this.bannerEl.classList.remove('is-visible');
+      }
+      return;
+    }
+
+    const wb = snapshot.waveBanner;
+    if (wb && snapshot.phase === 'playing') {
+      const key = `${wb.title}|${wb.subtitle ?? ''}|${wb.accent ?? ''}`;
+      if (key !== this.lastSnapshotBannerKey) {
+        this.lastSnapshotBannerKey = key;
+        this.applyBannerContent(wb.title, wb.subtitle, wb.accent);
+      }
+      this.bannerEl.classList.add('is-visible');
+    } else {
+      this.lastSnapshotBannerKey = '';
+      this.bannerEl.classList.remove('is-visible');
+    }
+  }
+
+  private applyBannerContent(title: string, subtitle?: string, accent?: string): void {
+    this.bannerTitleEl.textContent = title;
+    this.bannerSubEl.textContent = subtitle ?? '';
+    this.bannerSubEl.classList.toggle('botw-hidden', !subtitle);
+    const isBlood =
+      /blood\s*moon/i.test(title) ||
+      (accent !== undefined && /#ff|#e1|#dc|#b9|crimson|red/i.test(accent));
+    this.bannerEl.classList.toggle('is-bloodmoon', isBlood);
+  }
+
+  private updateShowcaseOverlay(snapshot: HudSnapshot): void {
+    if (snapshot.showcaseState !== this.lastShowcaseState) {
+      this.lastShowcaseState = snapshot.showcaseState;
+      for (const [st, btn] of this.showcaseStateBtns) {
+        btn.classList.toggle('is-active', st === snapshot.showcaseState);
+      }
+    }
+
+    if (snapshot.showcaseAutoCycle !== this.lastShowcaseCycle) {
+      this.lastShowcaseCycle = snapshot.showcaseAutoCycle;
+      const on = Boolean(snapshot.showcaseAutoCycle);
+      this.showcaseCycleBtn.textContent = on ? 'Auto-Cycle: On' : 'Auto-Cycle: Off';
+      this.showcaseCycleBtn.classList.toggle('is-active', on);
+    }
+
+    if (snapshot.showcaseAngleDeg !== this.lastShowcaseAngle) {
+      this.lastShowcaseAngle = snapshot.showcaseAngleDeg;
+      for (const [deg, btn] of this.showcaseAngleBtns) {
+        const match =
+          snapshot.showcaseAngleDeg !== undefined &&
+          Math.abs(((snapshot.showcaseAngleDeg - deg + 540) % 360) - 180) < 12;
+        btn.classList.toggle('is-active', match);
+      }
+    }
+  }
+
+  private renderSummary(snapshot: HudSnapshot): void {
+    const isVictory = snapshot.phase === 'victory';
+    this.summaryKickerEl.textContent = isVictory
+      ? 'DAWN BREAKS OVER HYRULE'
+      : 'CHRONICLE OF THE WILD';
+    this.summaryTitleEl.textContent = isVictory ? 'Victory Achieved' : 'Fallen in the Wild';
+
+    const p = snapshot.player;
+    this.summaryStatsEl.innerHTML = `
+      <div class="botw-summary-cell">
+        <div class="botw-summary-label">Survived</div>
+        <div class="botw-summary-value">${formatTime(snapshot.timeSec)}</div>
+      </div>
+      <div class="botw-summary-cell">
+        <div class="botw-summary-label">Level</div>
+        <div class="botw-summary-value">${p.level}</div>
+      </div>
+      <div class="botw-summary-cell">
+        <div class="botw-summary-label">Foes Felled</div>
+        <div class="botw-summary-value">${formatNumber(p.kills)}</div>
+      </div>
+      <div class="botw-summary-cell">
+        <div class="botw-summary-label">Rupees</div>
+        <div class="botw-summary-value">${formatNumber(p.rupees)}</div>
+      </div>
+    `;
+
+    const stats = [...snapshot.weaponDamageStats].sort((a, b) => b.totalDamage - a.totalDamage);
+    const maxDmg = Math.max(1, ...stats.map((s) => s.totalDamage));
+
+    if (stats.length === 0) {
+      this.summaryBreakdownEl.innerHTML = '';
+      return;
+    }
+
+    let html = '<div class="botw-dmg-breakdown-title">Damage Breakdown by Weapon</div>';
+    for (const s of stats) {
+      const pct = Math.max(4, Math.min(100, (s.totalDamage / maxDmg) * 100));
+      const barBg = s.evolved
+        ? 'linear-gradient(90deg, #f59e0b, #fde047)'
+        : `linear-gradient(90deg, #0ea5e9, ${esc(s.accentColor || '#38e8ff')})`;
+      html += `
+        <div class="botw-dmg-row">
+          <span>${s.evolved ? '★ ' : ''}${esc(s.name)}</span>
+          <div class="botw-dmg-bar-track">
+            <div class="botw-dmg-bar-fill" style="width:${pct.toFixed(1)}%;background:${barBg};"></div>
+          </div>
+          <span class="botw-dmg-val">${formatNumber(s.totalDamage)} <small>(${formatNumber(s.dps)}/s)</small></span>
+        </div>
+      `;
+    }
+    this.summaryBreakdownEl.innerHTML = html;
+  }
+
+  public showLevelUp(choices: UpgradeChoice[], level: number): void {
+    this.levelUpKickerEl.textContent = `SPIRIT AWAKENING • LEVEL ${level}`;
+    this.levelUpGridEl.innerHTML = '';
+
+    choices.forEach((choice, idx) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `botw-upgrade-card${choice.isEvolution ? ' is-evolution' : ''}`;
+
+      const badgeClass = choice.isEvolution
+        ? 'is-evolution'
+        : choice.isNew
+          ? 'is-new'
+          : '';
+      const badgeLabel = choice.isEvolution
+        ? 'EVOLUTION!'
+        : choice.isNew
+          ? 'NEW!'
+          : `LV ${Math.max(1, choice.nextLevel - 1)} → ${choice.nextLevel}`;
+
+      card.innerHTML = `
+        <span class="botw-card-key">${idx + 1}</span>
+        <span class="botw-card-badge ${badgeClass}">${badgeLabel}</span>
+        <div class="botw-card-icon-wrap" style="border-color:${esc(choice.accentColor || '#e9c46a')}">
+          ${getUpgradeIcon(choice.weaponId, choice.relicId)}
+        </div>
+        <div class="botw-card-name">${esc(choice.name)}</div>
+        <div class="botw-card-sub">${esc(choice.subtitle)}</div>
+        <p class="botw-card-desc">${esc(choice.description)}</p>
+      `;
+
+      card.addEventListener('click', () => {
+        this.callbacks.onSelectUpgrade(choice);
+      });
+      this.levelUpGridEl.appendChild(card);
+    });
+
+    this.levelUpBackdrop.classList.remove('botw-hidden');
+  }
+
+  public hideLevelUp(): void {
+    this.levelUpBackdrop.classList.add('botw-hidden');
+  }
+
+  public showChest(reward: UpgradeChoice, bonusRupees: number): void {
+    if (bonusRupees > 0) {
+      this.chestRupeesEl.innerHTML = `${RUPEE_ICON} +${formatNumber(bonusRupees)} Rupees`;
+      this.chestRupeesEl.classList.remove('botw-hidden');
+    } else {
+      this.chestRupeesEl.classList.add('botw-hidden');
+    }
+
+    const badge = reward.isEvolution
+      ? 'EVOLUTION!'
+      : reward.isNew
+        ? 'NEW!'
+        : `LV ${reward.nextLevel}`;
+
+    this.chestListEl.innerHTML = `
+      <div class="botw-chest-item">
+        <div class="botw-chest-item-icon">${getUpgradeIcon(reward.weaponId, reward.relicId)}</div>
+        <div>
+          <div class="botw-card-name">${esc(reward.name)} <span style="color:#fde047;font-size:12px;">(${badge})</span></div>
+          <div class="botw-card-desc">${esc(reward.description)}</div>
+        </div>
+      </div>
+    `;
+
+    this.chestBackdrop.classList.remove('botw-hidden');
+  }
+
+  public hideChest(): void {
+    this.chestBackdrop.classList.add('botw-hidden');
+  }
+
+  public spawnDamageNumber(evt: DamageNumberEvent, screenPos: { x: number; y: number }): void {
+    // Find an inactive slot or recycle the oldest active one
+    let slot = this.dmgPool.find((d) => !d.active);
+    if (!slot) {
+      slot = this.dmgPool.reduce((oldest, curr) => (curr.age > oldest.age ? curr : oldest), this.dmgPool[0]);
+    }
+
+    slot.active = true;
+    slot.age = 0;
+    slot.duration = evt.isCrit ? 0.92 : evt.isHeal ? 0.9 : 0.72;
+    slot.x = screenPos.x + (Math.random() * 24 - 12);
+    slot.y = screenPos.y - 10 + (Math.random() * 10 - 5);
+    slot.vx = (Math.random() - 0.5) * 32;
+    slot.vy = evt.isCrit ? -78 : -58;
+    slot.isCrit = evt.isCrit;
+    slot.isHeal = Boolean(evt.isHeal);
+
+    const amountText = Math.max(1, Math.round(evt.amount));
+    slot.el.textContent = slot.isHeal ? `+${amountText}` : evt.isCrit ? `${amountText}!` : String(amountText);
+    slot.el.className = `botw-dmg-num${evt.isCrit ? ' is-crit' : ''}${slot.isHeal ? ' is-heal' : ''}`;
+    slot.el.style.color = evt.color ?? '';
+    slot.el.style.opacity = '1';
+    slot.el.style.transform = `translate3d(${slot.x.toFixed(1)}px, ${slot.y.toFixed(1)}px, 0) scale(1.15)`;
+  }
+
+  private updateDamageNumbers(dt: number): void {
+    for (let i = 0; i < this.dmgPool.length; i++) {
+      const d = this.dmgPool[i];
+      if (!d.active) continue;
+
+      d.age += dt;
+      if (d.age >= d.duration) {
+        d.active = false;
+        d.el.style.opacity = '0';
+        continue;
+      }
+
+      const t = d.age / d.duration;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.vy *= Math.max(0.5, 1 - dt * 2.4);
+
+      const scale =
+        d.isCrit
+          ? t < 0.16
+            ? 1.45 - t * 1.4
+            : 1.22 - t * 0.22
+          : t < 0.14
+            ? 1.15 - t * 0.9
+            : 1.02 - t * 0.12;
+      const opacity = t > 0.65 ? Math.max(0, 1 - (t - 0.65) / 0.35) : 1;
+
+      d.el.style.opacity = opacity.toFixed(3);
+      d.el.style.transform = `translate3d(${d.x.toFixed(1)}px, ${d.y.toFixed(1)}px, 0) scale(${scale.toFixed(2)})`;
+    }
+  }
+
+  public showBanner(title: string, subtitle?: string, accent?: string, duration = 3.2): void {
+    this.applyBannerContent(title, subtitle, accent);
+    this.manualBannerTimer = Math.max(0.5, duration);
+    this.bannerEl.classList.add('is-visible');
+  }
+
+  public triggerScreenFlash(color: string, opacity = 0.38, duration = 0.32): void {
+    this.screenFlashEl.style.background = color;
+    this.flashMaxOpacity = Math.max(0, Math.min(0.85, opacity));
+    this.flashDuration = Math.max(0.05, duration);
+    this.flashAge = 0;
+    this.screenFlashEl.style.opacity = this.flashMaxOpacity.toFixed(3);
+  }
+
+  public dispose(): void {
+    this.root.remove();
+  }
+}

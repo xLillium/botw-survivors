@@ -1,0 +1,793 @@
+import * as THREE from 'three';
+import type { EnemyKind } from '../types';
+import type { SharedEnemyResources } from './EnemyMaterials';
+
+export interface EnemyBaseStats {
+  name: string;
+  subtitle?: string;
+  radius: number;
+  hp: number;
+  speed: number;
+  damage: number;
+  xpValue: number;
+  hoverHeight: number;
+  knockbackResist: number;
+  deathColor: number;
+  isBossDefault?: boolean;
+}
+
+export const ENEMY_BASE_STATS: Record<EnemyKind, EnemyBaseStats> = {
+  chuchuBlue: {
+    name: 'Blue Chuchu',
+    radius: 0.62,
+    hp: 34,
+    speed: 3.1,
+    damage: 9,
+    xpValue: 5,
+    hoverHeight: 0,
+    knockbackResist: 0.0,
+    deathColor: 0x38c9ff,
+  },
+  chuchuFire: {
+    name: 'Fire Chuchu',
+    radius: 0.66,
+    hp: 52,
+    speed: 3.6,
+    damage: 14,
+    xpValue: 8,
+    hoverHeight: 0,
+    knockbackResist: 0.1,
+    deathColor: 0xff5e24,
+  },
+  chuchuElectric: {
+    name: 'Electric Chuchu',
+    radius: 0.66,
+    hp: 58,
+    speed: 4.1,
+    damage: 15,
+    xpValue: 9,
+    hoverHeight: 0,
+    knockbackResist: 0.1,
+    deathColor: 0xffe33b,
+  },
+  boko: {
+    name: 'Boko Raider',
+    radius: 0.72,
+    hp: 68,
+    speed: 4.2,
+    damage: 14,
+    xpValue: 10,
+    hoverHeight: 0,
+    knockbackResist: 0.18,
+    deathColor: 0xab327e,
+  },
+  keese: {
+    name: 'Keese',
+    radius: 0.52,
+    hp: 26,
+    speed: 5.5,
+    damage: 10,
+    xpValue: 6,
+    hoverHeight: 1.35,
+    knockbackResist: 0.0,
+    deathColor: 0x8038c4,
+  },
+  stalknight: {
+    name: 'Stal-Knight',
+    radius: 0.75,
+    hp: 95,
+    speed: 3.7,
+    damage: 17,
+    xpValue: 14,
+    hoverHeight: 0,
+    knockbackResist: 0.25,
+    deathColor: 0xeee5cd,
+  },
+  wizzrobe: {
+    name: 'Wizzrobe Caster',
+    radius: 0.72,
+    hp: 115,
+    speed: 3.4,
+    damage: 16,
+    xpValue: 18,
+    hoverHeight: 0.65,
+    knockbackResist: 0.2,
+    deathColor: 0xd147ff,
+  },
+  hinox: {
+    name: 'Hinox Brute',
+    subtitle: 'Cyclops of Hyrule Field',
+    radius: 1.85,
+    hp: 1350,
+    speed: 2.7,
+    damage: 28,
+    xpValue: 120,
+    hoverHeight: 0,
+    knockbackResist: 0.85,
+    deathColor: 0xaa2e78,
+    isBossDefault: true,
+  },
+  guardian: {
+    name: 'Ancient Stalker Guardian',
+    subtitle: 'Relic of the Calamity',
+    radius: 2.05,
+    hp: 2100,
+    speed: 2.85,
+    damage: 32,
+    xpValue: 200,
+    hoverHeight: 0,
+    knockbackResist: 0.92,
+    deathColor: 0x2be8ff,
+    isBossDefault: true,
+  },
+};
+
+export interface GuardianLegJoints {
+  hip: THREE.Group;
+  upper: THREE.Group;
+  lower: THREE.Group;
+  baseAngle: number;
+  phaseOffset: number;
+}
+
+export interface FlashMeshRef {
+  mesh: THREE.Mesh;
+  baseMaterial: THREE.Material | THREE.Material[];
+}
+
+export interface EnemyRig {
+  root: THREE.Group;
+  visualRoot: THREE.Group;
+  shadow: THREE.Mesh;
+  ring?: THREE.Mesh;
+  bodyGroup: THREE.Group;
+  head?: THREE.Group;
+  leftArm?: THREE.Group;
+  rightArm?: THREE.Group;
+  leftLeg?: THREE.Group;
+  rightLeg?: THREE.Group;
+  leftWing?: THREE.Group;
+  rightWing?: THREE.Group;
+  orbitDecor?: THREE.Group;
+  staffOrb?: THREE.Mesh;
+  guardianHead?: THREE.Group;
+  guardianEye?: THREE.Mesh;
+  guardianLegs?: GuardianLegJoints[];
+  guardianGlowMat?: THREE.MeshBasicMaterial;
+  flashMeshes: FlashMeshRef[];
+  ownedMaterials: THREE.Material[];
+  ownedGeometries: THREE.BufferGeometry[];
+  isFlashing: boolean;
+}
+
+function addMesh(
+  parent: THREE.Object3D,
+  geo: THREE.BufferGeometry,
+  mat: THREE.Material,
+  pos: [number, number, number],
+  scale: [number, number, number] = [1, 1, 1],
+  rot: [number, number, number] = [0, 0, 0],
+  flashMeshes?: FlashMeshRef[],
+): THREE.Mesh {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(pos[0], pos[1], pos[2]);
+  m.scale.set(scale[0], scale[1], scale[2]);
+  m.rotation.set(rot[0], rot[1], rot[2]);
+  parent.add(m);
+  if (flashMeshes) {
+    flashMeshes.push({ mesh: m, baseMaterial: mat });
+  }
+  return m;
+}
+
+export function createEnemyRig(
+  kind: EnemyKind,
+  res: SharedEnemyResources,
+  options: { isElite?: boolean; isBoss?: boolean } = {},
+): EnemyRig {
+  const stats = ENEMY_BASE_STATS[kind];
+  const isBoss = Boolean(options.isBoss || stats.isBossDefault);
+  const isElite = Boolean(options.isElite && !isBoss);
+
+  const root = new THREE.Group();
+  const visualRoot = new THREE.Group();
+  root.add(visualRoot);
+
+  const bodyGroup = new THREE.Group();
+  visualRoot.add(bodyGroup);
+
+  const flashMeshes: FlashMeshRef[] = [];
+  const ownedMaterials: THREE.Material[] = [];
+  const ownedGeometries: THREE.BufferGeometry[] = [];
+
+  // Ground-anchored drop shadow disc
+  const shadow = new THREE.Mesh(res.geos.shadowDisc, res.shadowMat);
+  const shadowRadius = stats.radius * (isElite ? 1.2 : 1.05);
+  shadow.scale.set(shadowRadius, 1, shadowRadius);
+  shadow.position.y = 0.04;
+  root.add(shadow);
+
+  let ring: THREE.Mesh | undefined;
+  if (isElite || isBoss) {
+    ring = new THREE.Mesh(
+      res.geos.ringThin,
+      isBoss ? res.bossRingMat : res.eliteRingMat,
+    );
+    const ringRadius = stats.radius * (isBoss ? 1.25 : 1.32);
+    ring.scale.set(ringRadius, 1, ringRadius);
+    ring.position.y = 0.06;
+    root.add(ring);
+  }
+
+  const rig: EnemyRig = {
+    root,
+    visualRoot,
+    shadow,
+    ring,
+    bodyGroup,
+    flashMeshes,
+    ownedMaterials,
+    ownedGeometries,
+    isFlashing: false,
+  };
+
+  switch (kind) {
+    case 'chuchuBlue':
+    case 'chuchuFire':
+    case 'chuchuElectric':
+      buildChuchu(rig, kind, res);
+      break;
+    case 'boko':
+      buildBoko(rig, res, isElite);
+      break;
+    case 'keese':
+      buildKeese(rig, res);
+      break;
+    case 'stalknight':
+      buildStalKnight(rig, res);
+      break;
+    case 'wizzrobe':
+      buildWizzrobe(rig, res);
+      break;
+    case 'hinox':
+      buildHinox(rig, res);
+      break;
+    case 'guardian':
+      buildGuardian(rig, res);
+      break;
+  }
+
+  if (isElite) {
+    visualRoot.scale.multiplyScalar(1.24);
+  }
+
+  return rig;
+}
+
+function buildChuchu(
+  rig: EnemyRig,
+  kind: 'chuchuBlue' | 'chuchuFire' | 'chuchuElectric',
+  res: SharedEnemyResources,
+): void {
+  const { bodyGroup, flashMeshes } = rig;
+  const bodyMat =
+    kind === 'chuchuBlue'
+      ? res.mats.chuchuBlueBody
+      : kind === 'chuchuFire'
+        ? res.mats.chuchuFireBody
+        : res.mats.chuchuElecBody;
+  const coreMat =
+    kind === 'chuchuBlue'
+      ? res.mats.chuchuBlueCore
+      : kind === 'chuchuFire'
+        ? res.mats.chuchuFireCore
+        : res.mats.chuchuElecCore;
+
+  // Plump glossy tear-drop jelly dome
+  const dome = addMesh(
+    bodyGroup,
+    res.geos.chuchuDome,
+    bodyMat,
+    [0, 0, 0],
+    [1.08, 1.05, 1.08],
+    [0, 0, 0],
+    flashMeshes,
+  );
+  dome.renderOrder = 2;
+
+  // Inner luminous translucent core blob
+  addMesh(bodyGroup, res.geos.lowSphere, coreMat, [0, 0.38, 0], [0.34, 0.3, 0.34]);
+
+  // Glossy specular bubble highlight on upper-left cheek
+  addMesh(bodyGroup, res.geos.lowSphere, res.mats.eyeWhite, [-0.2, 0.72, 0.24], [0.09, 0.13, 0.06], [0.2, -0.3, 0.3]);
+
+  // Big expressive round white eyes + dark pupils (facing +Z)
+  for (const side of [-1, 1]) {
+    addMesh(bodyGroup, res.geos.eyeSphere, res.mats.eyeWhite, [side * 0.22, 0.45, 0.5], [1.15, 1.25, 0.75]);
+    addMesh(bodyGroup, res.geos.pupilSphere, res.mats.eyePupil, [side * 0.21, 0.45, 0.59], [1.0, 1.15, 0.7]);
+    // Tiny eye catchlight sparkle
+    addMesh(bodyGroup, res.geos.pupilSphere, res.mats.eyeWhite, [side * 0.24, 0.49, 0.63], [0.32, 0.32, 0.32]);
+  }
+
+  // Elemental personality accents
+  if (kind === 'chuchuFire') {
+    // Cheeky fierce eyebrows + orbiting glowing embers
+    for (const side of [-1, 1]) {
+      addMesh(
+        bodyGroup,
+        res.geos.unitBox,
+        res.mats.chuchuFireCore,
+        [side * 0.22, 0.62, 0.51],
+        [0.24, 0.055, 0.06],
+        [0, 0, -side * 0.35],
+      );
+    }
+    const orbit = new THREE.Group();
+    orbit.position.y = 0.58;
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      addMesh(
+        orbit,
+        res.geos.octahedron,
+        res.mats.chuchuFireEmber,
+        [Math.cos(a) * 0.72, (i % 2) * 0.26, Math.sin(a) * 0.72],
+        [0.09, 0.14, 0.09],
+      );
+    }
+    bodyGroup.add(orbit);
+    rig.orbitDecor = orbit;
+  } else if (kind === 'chuchuElectric') {
+    // Crackling lightning ear-sparks / orbiting electric shards
+    const orbit = new THREE.Group();
+    orbit.position.y = 0.56;
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      addMesh(
+        orbit,
+        res.geos.octahedron,
+        res.mats.chuchuElecSpark,
+        [Math.cos(a) * 0.74, (i % 2 === 0 ? 0.18 : -0.05), Math.sin(a) * 0.74],
+        [0.07, 0.18, 0.07],
+        [0.2, a, 0.5],
+      );
+    }
+    bodyGroup.add(orbit);
+    rig.orbitDecor = orbit;
+  }
+}
+
+function buildBoko(rig: EnemyRig, res: SharedEnemyResources, isElite: boolean): void {
+  const { bodyGroup, flashMeshes } = rig;
+  const skinMat = isElite ? res.mats.bokoEliteSkin : res.mats.bokoSkin;
+
+  // Plump stylized goblin torso
+  addMesh(bodyGroup, res.geos.unitSphere, skinMat, [0, 0.76, 0], [0.42, 0.44, 0.36], [0, 0, 0], flashMeshes);
+  // Warm cream belly patch
+  addMesh(bodyGroup, res.geos.lowSphere, res.mats.bokoBelly, [0, 0.72, 0.22], [0.27, 0.29, 0.2], [0, 0, 0], flashMeshes);
+  // Ragged cloth loincloth wrap
+  addMesh(bodyGroup, res.geos.unitCylinder, res.mats.bokoCloth, [0, 0.45, 0], [0.43, 0.24, 0.37], [0, 0, 0], flashMeshes);
+
+  // Head group
+  const head = new THREE.Group();
+  head.position.set(0, 1.24, 0.06);
+  bodyGroup.add(head);
+  rig.head = head;
+
+  // Cranium
+  addMesh(head, res.geos.unitSphere, skinMat, [0, 0, 0], [0.34, 0.3, 0.32], [0, 0, 0], flashMeshes);
+  // Wide goblin snout
+  addMesh(head, res.geos.unitSphere, res.mats.bokoBelly, [0, -0.06, 0.28], [0.24, 0.15, 0.18], [0, 0, 0], flashMeshes);
+  // Cute fierce tusks
+  for (const side of [-1, 1]) {
+    addMesh(head, res.geos.unitCone, res.mats.bokoHorn, [side * 0.13, 0.02, 0.36], [0.045, 0.14, 0.045], [0.35, 0, -side * 0.2]);
+  }
+  // Single iconic curved horn on forehead
+  addMesh(head, res.geos.unitCone, res.mats.bokoHorn, [0, 0.32, 0.06], [0.09, 0.32, 0.09], [0.35, 0, 0]);
+  // Big floppy pointed ears!
+  for (const side of [-1, 1]) {
+    addMesh(
+      head,
+      res.geos.unitCone,
+      skinMat,
+      [side * 0.44, 0.05, -0.02],
+      [0.12, 0.42, 0.08],
+      [0, 0, -side * 1.25],
+      flashMeshes,
+    );
+  }
+  // Expressive goblin eyes
+  for (const side of [-1, 1]) {
+    addMesh(head, res.geos.eyeSphere, res.mats.eyeGold, [side * 0.14, 0.06, 0.28], [0.78, 0.78, 0.55]);
+    addMesh(head, res.geos.pupilSphere, res.mats.eyePupil, [side * 0.14, 0.06, 0.34], [0.75, 0.85, 0.5]);
+  }
+
+  // Articulated arms
+  const leftArm = new THREE.Group();
+  leftArm.position.set(-0.46, 0.95, 0);
+  bodyGroup.add(leftArm);
+  addMesh(leftArm, res.geos.unitCylinder, skinMat, [0, -0.22, 0.04], [0.11, 0.46, 0.11], [0.2, 0, 0.18], flashMeshes);
+  addMesh(leftArm, res.geos.lowSphere, skinMat, [-0.04, -0.44, 0.08], [0.12, 0.12, 0.12], [0, 0, 0], flashMeshes);
+  rig.leftArm = leftArm;
+
+  const rightArm = new THREE.Group();
+  rightArm.position.set(0.46, 0.95, 0);
+  bodyGroup.add(rightArm);
+  addMesh(rightArm, res.geos.unitCylinder, skinMat, [0, -0.22, 0.08], [0.11, 0.46, 0.11], [-0.45, 0, -0.18], flashMeshes);
+  // Spiked Boko wooden club!
+  const club = new THREE.Group();
+  club.position.set(0.06, -0.38, 0.24);
+  club.rotation.set(0.65, 0, -0.1);
+  rightArm.add(club);
+  addMesh(club, res.geos.unitCylinder, res.mats.bokoWood, [0, 0.25, 0], [0.06, 0.5, 0.06]);
+  addMesh(club, res.geos.unitSphere, res.mats.bokoWood, [0, 0.54, 0], [0.16, 0.22, 0.16]);
+  // Bone spikes on club head
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2;
+    addMesh(
+      club,
+      res.geos.unitCone,
+      res.mats.bokoSpike,
+      [Math.cos(a) * 0.17, 0.56, Math.sin(a) * 0.17],
+      [0.045, 0.15, 0.045],
+      [Math.sin(a) * 1.4, 0, -Math.cos(a) * 1.4],
+    );
+  }
+  rig.rightArm = rightArm;
+
+  // Stubby energetic legs
+  const leftLeg = new THREE.Group();
+  leftLeg.position.set(-0.2, 0.38, 0);
+  bodyGroup.add(leftLeg);
+  addMesh(leftLeg, res.geos.unitCylinder, skinMat, [0, -0.18, 0], [0.12, 0.36, 0.12], [0, 0, 0], flashMeshes);
+  rig.leftLeg = leftLeg;
+
+  const rightLeg = new THREE.Group();
+  rightLeg.position.set(0.2, 0.38, 0);
+  bodyGroup.add(rightLeg);
+  addMesh(rightLeg, res.geos.unitCylinder, skinMat, [0, -0.18, 0], [0.12, 0.36, 0.12], [0, 0, 0], flashMeshes);
+  rig.rightLeg = rightLeg;
+}
+
+function buildKeese(rig: EnemyRig, res: SharedEnemyResources): void {
+  const { bodyGroup, flashMeshes } = rig;
+
+  // Cute-spooky plump violet bat body
+  addMesh(bodyGroup, res.geos.unitSphere, res.mats.keeseBody, [0, 0, 0], [0.3, 0.32, 0.32], [0, 0, 0], flashMeshes);
+  // Tufted pointy bat ears
+  for (const side of [-1, 1]) {
+    addMesh(bodyGroup, res.geos.unitCone, res.mats.keeseBody, [side * 0.18, 0.31, -0.02], [0.09, 0.24, 0.07], [0, 0, -side * 0.35], flashMeshes);
+  }
+  // Iconic single HUGE glowing golden-amber eye with vertical slit pupil!
+  addMesh(bodyGroup, res.geos.eyeSphere, res.mats.eyeGold, [0, 0.03, 0.27], [1.45, 1.45, 0.72]);
+  addMesh(bodyGroup, res.geos.unitBox, res.mats.eyePupil, [0, 0.03, 0.37], [0.06, 0.22, 0.04]);
+  // Tiny fangs under eye
+  for (const side of [-1, 1]) {
+    addMesh(bodyGroup, res.geos.unitCone, res.mats.eyeWhite, [side * 0.08, -0.18, 0.26], [0.03, 0.09, 0.03], [Math.PI, 0, 0]);
+  }
+
+  // Articulated flapping bat wings (left & right)
+  const makeWing = (side: -1 | 1): THREE.Group => {
+    const wing = new THREE.Group();
+    wing.position.set(side * 0.24, 0.06, -0.02);
+    // Inner wing membrane panel
+    addMesh(wing, res.geos.unitBox, res.mats.keeseWing, [side * 0.32, 0.06, -0.02], [0.58, 0.36, 0.035], [0, 0, side * 0.12], flashMeshes);
+    // Outer pointed wing tip
+    addMesh(wing, res.geos.unitCone, res.mats.keeseWingInner, [side * 0.76, 0.14, -0.02], [0.22, 0.44, 0.035], [0, 0, -side * 1.38], flashMeshes);
+    // Wing top bone ridge
+    addMesh(wing, res.geos.unitBox, res.mats.keeseBody, [side * 0.36, 0.24, 0], [0.68, 0.06, 0.06], [0, 0, side * 0.16]);
+    bodyGroup.add(wing);
+    return wing;
+  };
+
+  rig.leftWing = makeWing(-1);
+  rig.rightWing = makeWing(1);
+}
+
+function buildStalKnight(rig: EnemyRig, res: SharedEnemyResources): void {
+  const { bodyGroup, flashMeshes } = rig;
+  const bone = res.mats.boneIvory;
+
+  // Spine + pelvis
+  addMesh(bodyGroup, res.geos.unitCylinder, bone, [0, 0.85, 0], [0.08, 0.62, 0.08], [0, 0, 0], flashMeshes);
+  addMesh(bodyGroup, res.geos.unitBox, bone, [0, 0.56, 0], [0.34, 0.14, 0.2], [0, 0, 0], flashMeshes);
+
+  // Ribcage bars (3 clean iconic horizontal bone arcs)
+  for (let i = 0; i < 3; i++) {
+    const y = 0.78 + i * 0.13;
+    const w = 0.38 - i * 0.02;
+    addMesh(bodyGroup, res.geos.unitBox, bone, [0, y, 0.04], [w, 0.055, 0.24], [0, 0, 0], flashMeshes);
+  }
+  // Collarbone shoulders
+  addMesh(bodyGroup, res.geos.unitBox, bone, [0, 1.14, 0], [0.56, 0.07, 0.12], [0, 0, 0], flashMeshes);
+
+  // Expressive Ivory Skull Head
+  const head = new THREE.Group();
+  head.position.set(0, 1.4, 0.02);
+  bodyGroup.add(head);
+  rig.head = head;
+
+  addMesh(head, res.geos.unitSphere, bone, [0, 0.05, 0], [0.27, 0.26, 0.26], [0, 0, 0], flashMeshes);
+  // Clacky jawbone
+  addMesh(head, res.geos.unitBox, bone, [0, -0.15, 0.08], [0.22, 0.13, 0.2], [0, 0, 0], flashMeshes);
+  // Dark recessed sockets + glowing cyan-violet eye flames
+  for (const side of [-1, 1]) {
+    addMesh(head, res.geos.lowSphere, res.mats.darkShadow, [side * 0.1, 0.05, 0.21], [0.085, 0.085, 0.06]);
+    addMesh(head, res.geos.pupilSphere, res.mats.eyeCyanGlow, [side * 0.1, 0.05, 0.26], [0.75, 0.75, 0.65]);
+  }
+  // Nose notch
+  addMesh(head, res.geos.unitCone, res.mats.darkShadow, [0, -0.04, 0.24], [0.04, 0.08, 0.04]);
+
+  // Left arm + Buckler shield
+  const leftArm = new THREE.Group();
+  leftArm.position.set(-0.34, 1.12, 0);
+  bodyGroup.add(leftArm);
+  addMesh(leftArm, res.geos.unitCylinder, bone, [0, -0.24, 0.06], [0.055, 0.48, 0.055], [-0.45, 0, 0.15], flashMeshes);
+  // Round wooden/iron buckler shield
+  const shield = new THREE.Group();
+  shield.position.set(-0.14, -0.34, 0.22);
+  shield.rotation.set(0.15, -0.45, 0);
+  leftArm.add(shield);
+  addMesh(shield, res.geos.unitCylinder, res.mats.shieldWood, [0, 0, 0], [0.34, 0.06, 0.34], [Math.PI / 2, 0, 0]);
+  addMesh(shield, res.geos.unitSphere, res.mats.shieldRim, [0, 0, 0.05], [0.1, 0.1, 0.06]);
+  rig.leftArm = leftArm;
+
+  // Right arm + Rusty broadsword
+  const rightArm = new THREE.Group();
+  rightArm.position.set(0.34, 1.12, 0);
+  bodyGroup.add(rightArm);
+  addMesh(rightArm, res.geos.unitCylinder, bone, [0, -0.24, 0.08], [0.055, 0.48, 0.055], [-0.55, 0, -0.15], flashMeshes);
+  const sword = new THREE.Group();
+  sword.position.set(0.06, -0.38, 0.26);
+  sword.rotation.set(0.75, 0, -0.08);
+  rightArm.add(sword);
+  addMesh(sword, res.geos.unitBox, res.mats.shieldRim, [0, 0.04, 0], [0.22, 0.05, 0.05]);
+  addMesh(sword, res.geos.unitBox, res.mats.rustIron, [0, 0.44, 0], [0.09, 0.72, 0.03]);
+  addMesh(sword, res.geos.unitCone, res.mats.rustIron, [0, 0.86, 0], [0.065, 0.14, 0.03]);
+  rig.rightArm = rightArm;
+
+  // Bone legs
+  const leftLeg = new THREE.Group();
+  leftLeg.position.set(-0.14, 0.52, 0);
+  bodyGroup.add(leftLeg);
+  addMesh(leftLeg, res.geos.unitCylinder, bone, [0, -0.26, 0], [0.06, 0.52, 0.06], [0, 0, 0], flashMeshes);
+  rig.leftLeg = leftLeg;
+
+  const rightLeg = new THREE.Group();
+  rightLeg.position.set(0.14, 0.52, 0);
+  bodyGroup.add(rightLeg);
+  addMesh(rightLeg, res.geos.unitCylinder, bone, [0, -0.26, 0], [0.06, 0.52, 0.06], [0, 0, 0], flashMeshes);
+  rig.rightLeg = rightLeg;
+}
+
+function buildWizzrobe(rig: EnemyRig, res: SharedEnemyResources): void {
+  const { bodyGroup, flashMeshes } = rig;
+
+  // Flowing draped mage robe
+  addMesh(bodyGroup, res.geos.unitCone, res.mats.wizzRobe, [0, 0.62, 0], [0.54, 1.24, 0.54], [0, 0, 0], flashMeshes);
+  // Bright gold hem trim ring
+  addMesh(bodyGroup, res.geos.unitCylinder, res.mats.wizzTrim, [0, 0.07, 0], [0.54, 0.11, 0.54], [0, 0, 0], flashMeshes);
+  // Golden shoulder mantle
+  addMesh(bodyGroup, res.geos.unitCone, res.mats.wizzTrim, [0, 1.05, 0], [0.42, 0.34, 0.42], [0, 0, 0], flashMeshes);
+
+  // Hooded whimsical head
+  const head = new THREE.Group();
+  head.position.set(0, 1.32, 0.02);
+  bodyGroup.add(head);
+  rig.head = head;
+
+  // Pointed curved wizard hood
+  addMesh(head, res.geos.unitCone, res.mats.wizzRobe, [0, 0.2, -0.05], [0.36, 0.64, 0.38], [-0.24, 0, 0], flashMeshes);
+  // Shadowed hood face opening
+  addMesh(head, res.geos.lowSphere, res.mats.darkShadow, [0, 0.02, 0.13], [0.22, 0.22, 0.18]);
+  // Two mischievous glowing golden-amber eyes peering from shadow
+  for (const side of [-1, 1]) {
+    addMesh(head, res.geos.pupilSphere, res.mats.eyeAmberGlow, [side * 0.09, 0.04, 0.29], [0.95, 0.72, 0.6]);
+  }
+
+  // Wide flowing left sleeve
+  const leftArm = new THREE.Group();
+  leftArm.position.set(-0.34, 0.96, 0.04);
+  bodyGroup.add(leftArm);
+  addMesh(leftArm, res.geos.unitCone, res.mats.wizzRobe, [-0.14, -0.18, 0.1], [0.18, 0.5, 0.18], [0.5, 0, 0.45], flashMeshes);
+  rig.leftArm = leftArm;
+
+  // Right sleeve + glowing Rune Staff!
+  const rightArm = new THREE.Group();
+  rightArm.position.set(0.34, 0.96, 0.04);
+  bodyGroup.add(rightArm);
+  addMesh(rightArm, res.geos.unitCone, res.mats.wizzRobe, [0.14, -0.18, 0.1], [0.18, 0.5, 0.18], [0.5, 0, -0.45], flashMeshes);
+
+  // Staff shaft & spinning glowing arcane orb
+  const staff = new THREE.Group();
+  staff.position.set(0.24, -0.14, 0.26);
+  staff.rotation.set(0.22, 0, -0.12);
+  rightArm.add(staff);
+  addMesh(staff, res.geos.unitCylinder, res.mats.wizzStaff, [0, 0.1, 0], [0.045, 1.45, 0.045]);
+  addMesh(staff, res.geos.unitCylinder, res.mats.wizzTrim, [0, 0.82, 0], [0.12, 0.1, 0.12]);
+  const orb = addMesh(staff, res.geos.octahedron, res.mats.wizzOrb, [0, 1.0, 0], [0.18, 0.22, 0.18]);
+  rig.staffOrb = orb;
+  rig.rightArm = rightArm;
+}
+
+function buildHinox(rig: EnemyRig, res: SharedEnemyResources): void {
+  const { bodyGroup, flashMeshes } = rig;
+  const skin = res.mats.hinoxSkin;
+
+  // Massive towering rotund cyclops torso
+  addMesh(bodyGroup, res.geos.unitSphere, skin, [0, 1.72, 0], [1.18, 1.24, 1.02], [0, 0, 0], flashMeshes);
+  // Warm tan giant belly
+  addMesh(bodyGroup, res.geos.unitSphere, res.mats.hinoxBelly, [0, 1.54, 0.56], [0.84, 0.88, 0.58], [0, 0, 0], flashMeshes);
+  // Ragged giant loincloth
+  addMesh(bodyGroup, res.geos.unitCylinder, res.mats.hinoxLoincloth, [0, 0.96, 0], [1.14, 0.55, 0.98], [0, 0, 0], flashMeshes);
+
+  // Iconic BotW Hinox Loot Necklace across chest!
+  const necklace = new THREE.Group();
+  necklace.position.set(0, 2.38, 0.72);
+  bodyGroup.add(necklace);
+  addMesh(necklace, res.geos.unitCylinder, res.mats.bokoCloth, [0, 0.16, -0.1], [0.85, 0.07, 0.55]);
+  // Hanging mini golden blade
+  addMesh(necklace, res.geos.unitBox, res.mats.hinoxGoldLoot, [-0.46, -0.18, 0.12], [0.12, 0.54, 0.06], [0, 0, 0.25]);
+  // Hanging blue shield charm
+  addMesh(necklace, res.geos.unitBox, res.mats.hinoxBlueLoot, [0.46, -0.16, 0.12], [0.32, 0.38, 0.08], [0, 0, -0.22]);
+  // Center glowing ruby amulet
+  addMesh(necklace, res.geos.octahedron, res.mats.hinoxRubyLoot, [0, -0.22, 0.24], [0.18, 0.24, 0.14]);
+
+  // Cyclops Head + Horned Brow + Single Huge Expressive Eye
+  const head = new THREE.Group();
+  head.position.set(0, 2.86, 0.14);
+  bodyGroup.add(head);
+  rig.head = head;
+
+  addMesh(head, res.geos.unitSphere, skin, [0, 0, 0], [0.72, 0.64, 0.68], [0, 0, 0], flashMeshes);
+  // Heavy furrowed brow ridge
+  addMesh(head, res.geos.unitBox, skin, [0, 0.34, 0.5], [0.88, 0.18, 0.32], [0.12, 0, 0], flashMeshes);
+  // Single curved cyclops horn + twin side brow horns
+  addMesh(head, res.geos.unitCone, res.mats.hinoxHorn, [0, 0.68, 0.16], [0.22, 0.56, 0.22], [0.25, 0, 0]);
+  for (const side of [-1, 1]) {
+    addMesh(head, res.geos.unitCone, res.mats.hinoxHorn, [side * 0.52, 0.42, 0.24], [0.13, 0.34, 0.13], [0.2, 0, -side * 0.65]);
+    // Big floppy giant ears
+    addMesh(head, res.geos.unitCone, skin, [side * 0.82, 0.04, -0.04], [0.2, 0.56, 0.14], [0, 0, -side * 1.3], flashMeshes);
+  }
+  // HUGE Single Expressive Cyclops Eye!
+  addMesh(head, res.geos.unitSphere, res.mats.eyeWhite, [0, 0.08, 0.56], [0.34, 0.3, 0.2]);
+  addMesh(head, res.geos.unitSphere, res.mats.eyeAmberGlow, [0, 0.08, 0.72], [0.19, 0.19, 0.1]);
+  addMesh(head, res.geos.unitSphere, res.mats.eyePupil, [0, 0.08, 0.79], [0.1, 0.1, 0.06]);
+  // Big lower jaw with tusk fangs
+  addMesh(head, res.geos.unitBox, res.mats.hinoxBelly, [0, -0.34, 0.4], [0.56, 0.22, 0.32], [0, 0, 0], flashMeshes);
+  for (const side of [-1, 1]) {
+    addMesh(head, res.geos.unitCone, res.mats.hinoxHorn, [side * 0.22, -0.18, 0.54], [0.075, 0.2, 0.075], [0.2, 0, 0]);
+  }
+
+  // Massive muscular left arm
+  const leftArm = new THREE.Group();
+  leftArm.position.set(-1.26, 2.24, 0);
+  bodyGroup.add(leftArm);
+  addMesh(leftArm, res.geos.unitCylinder, skin, [0, -0.62, 0.08], [0.34, 1.32, 0.34], [0.18, 0, 0.18], flashMeshes);
+  addMesh(leftArm, res.geos.unitSphere, skin, [-0.14, -1.26, 0.2], [0.38, 0.36, 0.38], [0, 0, 0], flashMeshes);
+  rig.leftArm = leftArm;
+
+  // Massive right arm gripping a GIANT Tree-Trunk Club!
+  const rightArm = new THREE.Group();
+  rightArm.position.set(1.26, 2.24, 0);
+  bodyGroup.add(rightArm);
+  addMesh(rightArm, res.geos.unitCylinder, skin, [0, -0.62, 0.18], [0.34, 1.32, 0.34], [-0.4, 0, -0.18], flashMeshes);
+  addMesh(rightArm, res.geos.unitSphere, skin, [0.14, -1.22, 0.44], [0.38, 0.36, 0.38], [0, 0, 0], flashMeshes);
+
+  const treeClub = new THREE.Group();
+  treeClub.position.set(0.18, -1.18, 0.56);
+  treeClub.rotation.set(0.88, 0, -0.12);
+  rightArm.add(treeClub);
+  // Gnarled tree trunk
+  addMesh(treeClub, res.geos.unitCylinder, res.mats.bokoWood, [0, 0.9, 0], [0.26, 2.4, 0.26]);
+  // Wider trunk knot + side branch
+  addMesh(treeClub, res.geos.unitCylinder, res.mats.bokoWood, [0.22, 1.55, 0], [0.12, 0.72, 0.12], [0, 0, -0.7]);
+  // Lush emerald leaf clusters at top of tree club!
+  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [0, 2.22, 0], [0.56, 0.46, 0.56]);
+  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [0.42, 1.92, 0.1], [0.34, 0.3, 0.34]);
+  rig.rightArm = rightArm;
+
+  // Heavy stomping legs
+  const leftLeg = new THREE.Group();
+  leftLeg.position.set(-0.56, 0.88, 0);
+  bodyGroup.add(leftLeg);
+  addMesh(leftLeg, res.geos.unitCylinder, skin, [0, -0.44, 0], [0.36, 0.92, 0.36], [0, 0, 0], flashMeshes);
+  addMesh(leftLeg, res.geos.unitBox, skin, [0, -0.84, 0.14], [0.46, 0.22, 0.62], [0, 0, 0], flashMeshes);
+  rig.leftLeg = leftLeg;
+
+  const rightLeg = new THREE.Group();
+  rightLeg.position.set(0.56, 0.88, 0);
+  bodyGroup.add(rightLeg);
+  addMesh(rightLeg, res.geos.unitCylinder, skin, [0, -0.44, 0], [0.36, 0.92, 0.36], [0, 0, 0], flashMeshes);
+  addMesh(rightLeg, res.geos.unitBox, skin, [0, -0.84, 0.14], [0.46, 0.22, 0.62], [0, 0, 0], flashMeshes);
+  rig.rightLeg = rightLeg;
+}
+
+function buildGuardian(rig: EnemyRig, res: SharedEnemyResources): void {
+  const { bodyGroup, flashMeshes, ownedMaterials } = rig;
+
+  // Dedicated glow material per Guardian so its runes & eye shift cyan -> crimson during laser lock-on!
+  const guardianGlowMat = new THREE.MeshBasicMaterial({ color: 0x2be8ff });
+  ownedMaterials.push(guardianGlowMat);
+  rig.guardianGlowMat = guardianGlowMat;
+
+  // Iconic BotW octagonal tapered ancient temple-stone chassis (hovering on 6 mechanical legs)
+  const hull = new THREE.Group();
+  hull.position.y = 1.45;
+  bodyGroup.add(hull);
+
+  // Lower tapered urn base
+  addMesh(hull, res.geos.unitCylinder, res.mats.guardianStone, [0, -0.34, 0], [1.05, 0.72, 1.05], [0, 0, 0], flashMeshes);
+  // Upper sloped stone body
+  addMesh(hull, res.geos.unitCylinder, res.mats.guardianStone, [0, 0.34, 0], [0.84, 0.72, 0.84], [0, 0, 0], flashMeshes);
+  // Ornate ancient bronze shoulder & waist trim rings
+  addMesh(hull, res.geos.unitCylinder, res.mats.guardianBronze, [0, 0.02, 0], [1.14, 0.16, 1.14]);
+  addMesh(hull, res.geos.unitCylinder, res.mats.guardianBronze, [0, 0.66, 0], [0.92, 0.12, 0.92]);
+  // Glowing carved ancient conduit rings
+  addMesh(hull, res.geos.unitCylinder, guardianGlowMat, [0, -0.1, 0], [1.1, 0.07, 1.1]);
+  addMesh(hull, res.geos.unitCylinder, guardianGlowMat, [0, 0.42, 0], [0.9, 0.06, 0.9]);
+
+  // Carved stone ribs around body
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    addMesh(
+      hull,
+      res.geos.unitBox,
+      res.mats.guardianStoneDark,
+      [Math.cos(a) * 0.96, 0.05, Math.sin(a) * 0.96],
+      [0.2, 1.1, 0.18],
+      [0, -a, 0],
+    );
+  }
+
+  // Rotating Domed Head with Iconic Targeting Eye!
+  const guardianHead = new THREE.Group();
+  guardianHead.position.set(0, 0.92, 0);
+  hull.add(guardianHead);
+  rig.guardianHead = guardianHead;
+
+  addMesh(guardianHead, res.geos.unitSphere, res.mats.guardianStone, [0, 0.05, 0], [0.76, 0.62, 0.76], [0, 0, 0], flashMeshes);
+  // Ornate top crown finial (ancient temple spire motif)
+  addMesh(guardianHead, res.geos.unitCone, res.mats.guardianBronze, [0, 0.76, 0], [0.28, 0.46, 0.28]);
+  addMesh(guardianHead, res.geos.unitCylinder, guardianGlowMat, [0, 0.52, 0], [0.42, 0.07, 0.42]);
+  // Recessed dark eye visor slot facing +Z
+  addMesh(guardianHead, res.geos.unitBox, res.mats.darkShadow, [0, 0.08, 0.64], [0.56, 0.34, 0.24]);
+  // Iconic glowing targeting eye lens!
+  const eye = addMesh(guardianHead, res.geos.unitSphere, guardianGlowMat, [0, 0.08, 0.74], [0.22, 0.22, 0.14]);
+  rig.guardianEye = eye;
+
+  // 6 Articulated Multi-Jointed Mechanical Spider Legs!
+  const legs: GuardianLegJoints[] = [];
+  for (let i = 0; i < 6; i++) {
+    const baseAngle = (i / 6) * Math.PI * 2 + Math.PI / 6;
+    const hip = new THREE.Group();
+    hip.position.set(Math.cos(baseAngle) * 0.96, -0.26, Math.sin(baseAngle) * 0.96);
+    hip.rotation.y = -baseAngle;
+    hull.add(hip);
+
+    // Hip socket
+    addMesh(hip, res.geos.unitSphere, res.mats.guardianBronze, [0, 0, 0], [0.24, 0.24, 0.24]);
+
+    // Upper arched femur segment (extends along +X outward & slightly up)
+    const upper = new THREE.Group();
+    hip.add(upper);
+    addMesh(upper, res.geos.unitCylinder, res.mats.guardianLegJoint, [0.56, 0.28, 0], [0.14, 1.18, 0.14], [0, 0, -1.12], flashMeshes);
+    addMesh(upper, res.geos.unitSphere, guardianGlowMat, [0.56, 0.28, 0], [0.16, 0.16, 0.16]);
+
+    // Knee joint + lower downward tibia claw
+    const lower = new THREE.Group();
+    lower.position.set(1.08, 0.52, 0);
+    upper.add(lower);
+    addMesh(lower, res.geos.unitSphere, res.mats.guardianBronze, [0, 0, 0], [0.19, 0.19, 0.19]);
+    addMesh(lower, res.geos.unitCylinder, res.mats.guardianStoneDark, [0.34, -0.82, 0], [0.12, 1.78, 0.12], [0, 0, 0.36], flashMeshes);
+    addMesh(lower, res.geos.unitCone, res.mats.guardianBronze, [0.66, -1.66, 0], [0.14, 0.26, 0.14], [0, 0, Math.PI + 0.2]);
+
+    legs.push({
+      hip,
+      upper,
+      lower,
+      baseAngle,
+      phaseOffset: i % 2 === 0 ? 0 : Math.PI, // Alternating tripod spider gait!
+    });
+  }
+  rig.guardianLegs = legs;
+}
