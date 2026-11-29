@@ -8,6 +8,7 @@ import {
   type UpgradeChoice,
   type WeaponId,
 } from '../types';
+import { rngInt } from '../utils/rng';
 
 const ALL_WEAPONS: WeaponId[] = [
   'broadsword',
@@ -263,7 +264,7 @@ export class Progression {
   }
 
   public generateChestReward(): { choice: UpgradeChoice; bonusRupees: number } {
-    const bonusRupees = 25 + Math.floor(Math.random() * 35);
+    const bonusRupees = rngInt(25, 59);
     const evos = this.getAvailableEvolutions();
     if (evos.length > 0) {
       return { choice: evos[0], bonusRupees: bonusRupees + 50 };
@@ -389,7 +390,7 @@ export class Progression {
 
   private shuffle<T>(arr: T[]): void {
     for (let i = arr.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = rngInt(0, i);
       const tmp = arr[i];
       arr[i] = arr[j];
       arr[j] = tmp;

@@ -29,6 +29,7 @@ import { WaveDirector } from './WaveDirector';
 import { Progression } from './Progression';
 import { PickupManager } from './Pickups';
 import { ShowcaseMode } from '../showcase/ShowcaseMode';
+import { getSeed, resetSeed, setSeed } from '../utils/rng';
 
 export interface GameDebugAPI {
   startGame: () => void;
@@ -40,6 +41,7 @@ export interface GameDebugAPI {
   spawnWave: (kind: EnemyKind) => void;
   triggerBloodMoon: () => void;
   setPlayerInvulnerable: (enabled: boolean) => void;
+  setSeed: (seed: number) => void;
   getState: () => {
     phase: GamePhase;
     biome: BiomePhase;
@@ -62,6 +64,12 @@ export interface GameDebugAPI {
     weapons: { id: string; level: number; evolved: boolean }[];
     relics: { id: string; level: number }[];
     bloodMoonActive: boolean;
+    seed: number;
+    fps: number;
+    drawCalls: number;
+    triangles: number;
+    geometries: number;
+    textures: number;
   };
 }
 
@@ -107,6 +115,10 @@ export class Game {
   private staminaRegenDelay = 0;
   private hurtFlash = 0;
   private debugInvulnerable = false;
+  private fps = 60;
+  private fpsWindowMs = 0;
+  private fpsWindowFrames = 0;
+  private fpsHasWindow = false;
 
   private currentChoices: UpgradeChoice[] = [];
   private activeBossMeta: { name: string; subtitle?: string } | null = null;
@@ -122,6 +134,16 @@ export class Game {
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
     this.canvas = canvas;
     this.uiRoot = uiRoot;
+
+    // Optional `?seed=<n>` query param seeds PRNG before world initialization
+    const params = new URLSearchParams(window.location.search);
+    const seedParam = params.get('seed');
+    if (seedParam !== null && seedParam.trim() !== '') {
+      const parsedSeed = Number(seedParam);
+      if (Number.isFinite(parsedSeed)) {
+        setSeed(parsedSeed);
+      }
+    }
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
@@ -205,7 +227,6 @@ export class Game {
     this.installDebugApi();
 
     // Check URL query param for immediate Hero Showcase mode (`?showcase=1`)
-    const params = new URLSearchParams(window.location.search);
     if (params.get('showcase') === '1' || params.get('showcase') === 'true') {
       this.openShowcase();
     } else {
@@ -309,6 +330,8 @@ export class Game {
     if (this.showcase.isActive()) {
       this.showcase.exit();
     }
+
+    resetSeed();
 
     this.phase = 'playing';
     this.runTimeSec = 0;
@@ -706,9 +729,24 @@ export class Game {
   private loop(now: number): void {
     this.rafId = requestAnimationFrame((t) => this.loop(t));
 
-    const rawDt = Math.min((now - this.lastFrameTime) / 1000, 0.05);
+    const frameDeltaMs = now - this.lastFrameTime;
+    const rawDt = Math.min(frameDeltaMs / 1000, 0.05);
     this.lastFrameTime = now;
     this.elapsedTotal += rawDt;
+
+    if (frameDeltaMs > 0 && frameDeltaMs < 5000) {
+      this.fpsWindowFrames += 1;
+      this.fpsWindowMs += frameDeltaMs;
+      if (this.fpsWindowMs >= 500) {
+        const measured = (this.fpsWindowFrames * 1000) / this.fpsWindowMs;
+        this.fps = this.fpsHasWindow ? this.fps * 0.3 + measured * 0.7 : measured;
+        this.fpsHasWindow = true;
+        this.fpsWindowFrames = 0;
+        this.fpsWindowMs = 0;
+      } else if (!this.fpsHasWindow) {
+        this.fps = (this.fpsWindowFrames * 1000) / this.fpsWindowMs;
+      }
+    }
 
     // Active banner decay
     if (this.activeBanner) {
@@ -1028,6 +1066,9 @@ export class Game {
       setPlayerInvulnerable: (enabled: boolean) => {
         this.debugInvulnerable = enabled;
       },
+      setSeed: (seed: number) => {
+        setSeed(seed);
+      },
       getState: () => {
         const boss = this.enemies.getActiveBoss();
         return {
@@ -1065,6 +1106,12 @@ export class Game {
             level: r.level,
           })),
           bloodMoonActive: this.waveDirector.isBloodMoonActive(),
+          seed: getSeed(),
+          fps: +this.fps.toFixed(1),
+          drawCalls: this.renderer.info.render.calls,
+          triangles: this.renderer.info.render.triangles,
+          geometries: this.renderer.info.memory.geometries,
+          textures: this.renderer.info.memory.textures,
         };
       },
     };

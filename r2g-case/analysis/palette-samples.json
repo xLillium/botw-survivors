@@ -1,0 +1,454 @@
+{
+  "ref-001": [
+    {
+      "role": "sky_zenith_morning",
+      "hex": "#8cbcce",
+      "uv": [
+        0.25,
+        0.08
+      ],
+      "sample_radius_px": 6,
+      "source_sha256": "a5e57c372b17119ecfddbfe17cd950b5d276c0dc14e906d3fb620b7fa22b5666",
+      "reference_id": "ref-001",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "sky_horizon_warm",
+      "hex": "#f0e6c4",
+      "uv": [
+        0.72,
+        0.22
+      ],
+      "sample_radius_px": 6,
+      "source_sha256": "a5e57c372b17119ecfddbfe17cd950b5d276c0dc14e906d3fb620b7fa22b5666",
+      "reference_id": "ref-001",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "aerial_haze_blue_grey",
+      "hex": "#70a3aa",
+      "uv": [
+        0.45,
+        0.42
+      ],
+      "sample_radius_px": 8,
+      "source_sha256": "a5e57c372b17119ecfddbfe17cd950b5d276c0dc14e906d3fb620b7fa22b5666",
+      "reference_id": "ref-001",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "tree_foliage_canopy",
+      "hex": "#458557",
+      "uv": [
+        0.28,
+        0.72
+      ],
+      "sample_radius_px": 6,
+      "source_sha256": "a5e57c372b17119ecfddbfe17cd950b5d276c0dc14e906d3fb620b7fa22b5666",
+      "reference_id": "ref-001",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-002": [
+    {
+      "role": "meadow_grass_yellow_green",
+      "hex": "#aaa24b",
+      "uv": [
+        0.35,
+        0.45
+      ],
+      "sample_radius_px": 8,
+      "source_sha256": "92e8940d9f731d6e8c2e63fa9f1aec71e3b526c49c23c4486560a20ca78ebef4",
+      "reference_id": "ref-002",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "ochre_dirt_path",
+      "hex": "#987849",
+      "uv": [
+        0.18,
+        0.78
+      ],
+      "sample_radius_px": 8,
+      "source_sha256": "92e8940d9f731d6e8c2e63fa9f1aec71e3b526c49c23c4486560a20ca78ebef4",
+      "reference_id": "ref-002",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "ruin_stone_warm",
+      "hex": "#b77e37",
+      "uv": [
+        0.4,
+        0.8
+      ],
+      "sample_radius_px": 5,
+      "source_sha256": "92e8940d9f731d6e8c2e63fa9f1aec71e3b526c49c23c4486560a20ca78ebef4",
+      "reference_id": "ref-002",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-003": [
+    {
+      "role": "sky_zenith_noon",
+      "hex": "#9ec3cb",
+      "uv": [
+        0.82,
+        0.14
+      ],
+      "sample_radius_px": 8,
+      "source_sha256": "1c64dd31377ff3857da34a6ca70ce8047414cdab57aba6456ceef975488aedf2",
+      "reference_id": "ref-003",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "warm_sand_meadow",
+      "hex": "#e4d49a",
+      "uv": [
+        0.15,
+        0.86
+      ],
+      "sample_radius_px": 8,
+      "source_sha256": "1c64dd31377ff3857da34a6ca70ce8047414cdab57aba6456ceef975488aedf2",
+      "reference_id": "ref-003",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "mountain_haze_noon",
+      "hex": "#8298a3",
+      "uv": [
+        0.12,
+        0.5
+      ],
+      "sample_radius_px": 6,
+      "source_sha256": "1c64dd31377ff3857da34a6ca70ce8047414cdab57aba6456ceef975488aedf2",
+      "reference_id": "ref-003",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-004": [
+    {
+      "role": "sheikah_stone_dark_teal",
+      "hex": "#2c5b6d",
+      "uv": [
+        0.42,
+        0.56
+      ],
+      "sample_radius_px": 6,
+      "source_sha256": "83ada73090d8278c6c928fa3e68f1b01155b06fd838ce1180fc1498164d78f9b",
+      "reference_id": "ref-004",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "sheikah_cyan_lantern",
+      "hex": "#43fefb",
+      "uv": [
+        0.2,
+        0.62
+      ],
+      "sample_radius_px": 3,
+      "source_sha256": "83ada73090d8278c6c928fa3e68f1b01155b06fd838ce1180fc1498164d78f9b",
+      "reference_id": "ref-004",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-005": [
+    {
+      "role": "sheikah_orange_accent",
+      "hex": "#fea900",
+      "uv": [
+        0.04,
+        0.545
+      ],
+      "sample_radius_px": 2,
+      "source_sha256": "56f599d07e7b33de9b598ea6eacbf58a17a3e027c0121d9a1028a78c54752aa1",
+      "reference_id": "ref-005",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "sheikah_carved_stone",
+      "hex": "#606d5c",
+      "uv": [
+        0.63,
+        0.18
+      ],
+      "sample_radius_px": 5,
+      "source_sha256": "56f599d07e7b33de9b598ea6eacbf58a17a3e027c0121d9a1028a78c54752aa1",
+      "reference_id": "ref-005",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-006": [
+    {
+      "role": "sheikah_cyan_emissive",
+      "hex": "#5be1ff",
+      "uv": [
+        0.36,
+        0.72
+      ],
+      "sample_radius_px": 2,
+      "source_sha256": "0fb98078f35442f9668ddd70d0a68ee3cff864ad3b44603f39d008fb44b10548",
+      "reference_id": "ref-006",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "link_tunic_sunlit",
+      "hex": "#00b6f4",
+      "uv": [
+        0.35,
+        0.38
+      ],
+      "sample_radius_px": 2,
+      "source_sha256": "0fb98078f35442f9668ddd70d0a68ee3cff864ad3b44603f39d008fb44b10548",
+      "reference_id": "ref-006",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "heart_red",
+      "hex": "#ff3f3f",
+      "uv": [
+        0.052,
+        0.053
+      ],
+      "sample_radius_px": 2,
+      "source_sha256": "0fb98078f35442f9668ddd70d0a68ee3cff864ad3b44603f39d008fb44b10548",
+      "reference_id": "ref-006",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-007": [
+    {
+      "role": "bokoblin_red",
+      "hex": "#d05d30",
+      "uv": [
+        0.37,
+        0.52
+      ],
+      "sample_radius_px": 4,
+      "source_sha256": "c44f6409f20c1eafb6250e40bf9ce1b9d38265e30c478f3061695c7b0b2efcf6",
+      "reference_id": "ref-007",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "bokoblin_blue",
+      "hex": "#578c7f",
+      "uv": [
+        0.66,
+        0.48
+      ],
+      "sample_radius_px": 3,
+      "source_sha256": "c44f6409f20c1eafb6250e40bf9ce1b9d38265e30c478f3061695c7b0b2efcf6",
+      "reference_id": "ref-007",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-008": [
+    {
+      "role": "lizalfos_green",
+      "hex": "#3b5435",
+      "uv": [
+        0.79,
+        0.54
+      ],
+      "sample_radius_px": 5,
+      "source_sha256": "27a1829c91be2f8c74924c91582f474420957344f3ee830d1e70d780c30e791c",
+      "reference_id": "ref-008",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "danger_telegraph_orange_red",
+      "hex": "#fd7000",
+      "uv": [
+        0.677,
+        0.285
+      ],
+      "sample_radius_px": 2,
+      "source_sha256": "27a1829c91be2f8c74924c91582f474420957344f3ee830d1e70d780c30e791c",
+      "reference_id": "ref-008",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-009": [
+    {
+      "role": "danger_arrow_combat",
+      "hex": "#ff6e00",
+      "uv": [
+        0.34,
+        0.18
+      ],
+      "sample_radius_px": 2,
+      "source_sha256": "5573d079b4577406374438aa074d50ba4b41895cb54d543b1936f683c5157608",
+      "reference_id": "ref-009",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-010": [
+    {
+      "role": "link_tunic_cyan_blue",
+      "hex": "#209dd2",
+      "uv": [
+        0.38,
+        0.52
+      ],
+      "sample_radius_px": 3,
+      "source_sha256": "b1f318212585eb7014092c561432422cd7ff02e4843ea8fd91fea1b3b19319a7",
+      "reference_id": "ref-010",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "link_hair_gold",
+      "hex": "#765e1e",
+      "uv": [
+        0.32,
+        0.12
+      ],
+      "sample_radius_px": 5,
+      "source_sha256": "b1f318212585eb7014092c561432422cd7ff02e4843ea8fd91fea1b3b19319a7",
+      "reference_id": "ref-010",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-011": [
+    {
+      "role": "explosion_fire_orange",
+      "hex": "#ff873c",
+      "uv": [
+        0.86,
+        0.56
+      ],
+      "sample_radius_px": 3,
+      "source_sha256": "6a7da8eb890f7e92374ae61e07a443069b1cf0483c52ba897852daf114d0e2bf",
+      "reference_id": "ref-011",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "guardian_laser_cyan",
+      "hex": "#e4fffc",
+      "uv": [
+        0.75,
+        0.28
+      ],
+      "sample_radius_px": 2,
+      "source_sha256": "6a7da8eb890f7e92374ae61e07a443069b1cf0483c52ba897852daf114d0e2bf",
+      "reference_id": "ref-011",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-012": [
+    {
+      "role": "hinox_umber",
+      "hex": "#7f5a53",
+      "uv": [
+        0.64,
+        0.6
+      ],
+      "sample_radius_px": 5,
+      "source_sha256": "1ae6ac0083b656cc524d60f661d9dc0b3344a22ad0c57c97154fd56fbd2b68d4",
+      "reference_id": "ref-012",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "hinox_eye_gold",
+      "hex": "#c3be65",
+      "uv": [
+        0.54,
+        0.3
+      ],
+      "sample_radius_px": 3,
+      "source_sha256": "1ae6ac0083b656cc524d60f661d9dc0b3344a22ad0c57c97154fd56fbd2b68d4",
+      "reference_id": "ref-012",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-013": [
+    {
+      "role": "bloodmoon_sky_crimson",
+      "hex": "#6b3139",
+      "uv": [
+        0.2,
+        0.4
+      ],
+      "sample_radius_px": 10,
+      "source_sha256": "03137148a31a9c6465c7623159f4492c8c5c6a9552961f1b577cfa3fab348b9f",
+      "reference_id": "ref-013",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "bloodmoon_lunar_glow",
+      "hex": "#ff5100",
+      "uv": [
+        0.69,
+        0.29
+      ],
+      "sample_radius_px": 4,
+      "source_sha256": "03137148a31a9c6465c7623159f4492c8c5c6a9552961f1b577cfa3fab348b9f",
+      "reference_id": "ref-013",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-014": [
+    {
+      "role": "bloodmoon_fog_crimson",
+      "hex": "#aa2725",
+      "uv": [
+        0.25,
+        0.5
+      ],
+      "sample_radius_px": 10,
+      "source_sha256": "88fd1ad6d7ab5d3a982104876e688204aae234e738628bcb92ec1528239b1a90",
+      "reference_id": "ref-014",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-015": [
+    {
+      "role": "bloodmoon_rim_red",
+      "hex": "#d70012",
+      "uv": [
+        0.22,
+        0.64
+      ],
+      "sample_radius_px": 2,
+      "source_sha256": "5547223bd52b68eed279eaa5b978f6f4a4c502eaa253f77fce4190c702b36637",
+      "reference_id": "ref-015",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "bloodmoon_ambient_plum",
+      "hex": "#521a34",
+      "uv": [
+        0.12,
+        0.12
+      ],
+      "sample_radius_px": 8,
+      "source_sha256": "5547223bd52b68eed279eaa5b978f6f4a4c502eaa253f77fce4190c702b36637",
+      "reference_id": "ref-015",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ],
+  "ref-016": [
+    {
+      "role": "chuchu_cyan_blue",
+      "hex": "#22979a",
+      "uv": [
+        0.66,
+        0.35
+      ],
+      "sample_radius_px": 4,
+      "source_sha256": "394df2e8084a59151192745e4bfa42e0ebcc2f3efb828e4c4f54a548dee35f7e",
+      "reference_id": "ref-016",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    },
+    {
+      "role": "chuchu_eye_gold",
+      "hex": "#febe19",
+      "uv": [
+        0.53,
+        0.32
+      ],
+      "sample_radius_px": 1,
+      "source_sha256": "394df2e8084a59151192745e4bfa42e0ebcc2f3efb828e4c4f54a548dee35f7e",
+      "reference_id": "ref-016",
+      "note": "Median encoded RGB; review ICC/color interpretation before locking."
+    }
+  ]
+}

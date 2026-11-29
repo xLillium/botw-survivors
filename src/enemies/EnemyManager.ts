@@ -12,6 +12,7 @@ import {
   ENEMY_BASE_STATS,
   type EnemyRig,
 } from './EnemyFactory';
+import { rng } from '../utils/rng';
 
 interface EnemyRecord {
   instance: EnemyInstance;
@@ -162,12 +163,12 @@ export class EnemyManager implements IEnemyManager {
     const record: EnemyRecord = {
       instance,
       rig,
-      animPhase: Math.random() * Math.PI * 2,
+      animPhase: rng() * Math.PI * 2,
       hoverHeight: base.hoverHeight,
       knockbackResist: isElite ? Math.min(0.65, base.knockbackResist + 0.25) : base.knockbackResist,
       deathColor: base.deathColor,
       facingAngle: 0,
-      attackCooldown: kind === 'wizzrobe' ? 1.8 + Math.random() * 1.4 : kind === 'hinox' ? 3.2 : 3.6,
+      attackCooldown: kind === 'wizzrobe' ? 1.8 + rng() * 1.4 : kind === 'hinox' ? 3.2 : 3.6,
       slamState: 'idle',
       slamTimer: 0,
       laserState: 'idle',
@@ -378,7 +379,7 @@ export class EnemyManager implements IEnemyManager {
         }
         rec.attackCooldown -= clampedDt;
         if (rec.attackCooldown <= 0 && dist < 19) {
-          rec.attackCooldown = 2.6 + Math.random() * 0.9;
+          rec.attackCooldown = 2.6 + rng() * 0.9;
           this.fireWizzrobeOrb(rec, playerPos);
         }
       } else if (e.kind === 'keese') {
@@ -974,17 +975,17 @@ export class EnemyManager implements IEnemyManager {
     const particles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; baseScale: number }> = [];
     const count = scale > 1.8 ? 8 : 5;
     for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2 + Math.random() * 0.5;
-      const speed = (2.1 + Math.random() * 2.2) * scale;
+      const a = (i / count) * Math.PI * 2 + rng() * 0.5;
+      const speed = (2.1 + rng() * 2.2) * scale;
       const mesh = new THREE.Mesh(this.res.geos.lowSphere, mat);
-      const baseScale = (0.22 + Math.random() * 0.16) * scale;
+      const baseScale = (0.22 + rng() * 0.16) * scale;
       mesh.scale.setScalar(baseScale);
       group.add(mesh);
       particles.push({
         mesh,
         vel: new THREE.Vector3(
           Math.cos(a) * speed,
-          (2.0 + Math.random() * 2.2) * scale,
+          (2.0 + rng() * 2.2) * scale,
           Math.sin(a) * speed,
         ),
         baseScale,

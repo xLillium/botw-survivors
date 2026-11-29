@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { sampleGroundHeight } from './TerrainMath';
 import type { BotWLightingUniforms } from './ToonShaders';
+import { rng } from '../utils/rng';
 
 // ============================================================================
 // Ambient Particles (Golden Sunlit Dust Motes + Blood Moon Malice Embers)
@@ -230,11 +231,11 @@ export class WorldParticles {
     const moteScales = new Float32Array(AMBIENT_MOTE_COUNT);
     const motePhases = new Float32Array(AMBIENT_MOTE_COUNT);
     for (let i = 0; i < AMBIENT_MOTE_COUNT; i++) {
-      motePos[i * 3 + 0] = (Math.random() - 0.5) * 50;
-      motePos[i * 3 + 1] = Math.random() * 14;
-      motePos[i * 3 + 2] = (Math.random() - 0.5) * 50;
-      moteScales[i] = 0.55 + Math.random() * 1.15;
-      motePhases[i] = Math.random() * Math.PI * 2;
+      motePos[i * 3 + 0] = (rng() - 0.5) * 50;
+      motePos[i * 3 + 1] = rng() * 14;
+      motePos[i * 3 + 2] = (rng() - 0.5) * 50;
+      moteScales[i] = 0.55 + rng() * 1.15;
+      motePhases[i] = rng() * Math.PI * 2;
     }
     moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
     moteGeo.setAttribute('aScale', new THREE.BufferAttribute(moteScales, 1));
@@ -264,11 +265,11 @@ export class WorldParticles {
     const emberScales = new Float32Array(BLOOD_EMBER_COUNT);
     const emberPhases = new Float32Array(BLOOD_EMBER_COUNT);
     for (let i = 0; i < BLOOD_EMBER_COUNT; i++) {
-      emberPos[i * 3 + 0] = (Math.random() - 0.5) * 54;
-      emberPos[i * 3 + 1] = Math.random() * 18;
-      emberPos[i * 3 + 2] = (Math.random() - 0.5) * 54;
-      emberScales[i] = 0.7 + Math.random() * 1.4;
-      emberPhases[i] = Math.random() * Math.PI * 2;
+      emberPos[i * 3 + 0] = (rng() - 0.5) * 54;
+      emberPos[i * 3 + 1] = rng() * 18;
+      emberPos[i * 3 + 2] = (rng() - 0.5) * 54;
+      emberScales[i] = 0.7 + rng() * 1.4;
+      emberPhases[i] = rng() * Math.PI * 2;
     }
     emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
     emberGeo.setAttribute('aScale', new THREE.BufferAttribute(emberScales, 1));
@@ -389,18 +390,18 @@ export class WorldParticles {
   spawnFootstepDust(pos: THREE.Vector3): void {
     for (let i = 0; i < 4; i++) {
       const p = this.allocParticle();
-      const angle = Math.random() * Math.PI * 2;
-      const spd = 0.6 + Math.random() * 1.1;
-      p.life = 0.34 + Math.random() * 0.2;
-      p.pos.set(pos.x + (Math.random() - 0.5) * 0.25, pos.y + 0.12, pos.z + (Math.random() - 0.5) * 0.25);
-      p.vel.set(Math.cos(angle) * spd, 0.75 + Math.random() * 0.6, Math.sin(angle) * spd);
+      const angle = rng() * Math.PI * 2;
+      const spd = 0.6 + rng() * 1.1;
+      p.life = 0.34 + rng() * 0.2;
+      p.pos.set(pos.x + (rng() - 0.5) * 0.25, pos.y + 0.12, pos.z + (rng() - 0.5) * 0.25);
+      p.vel.set(Math.cos(angle) * spd, 0.75 + rng() * 0.6, Math.sin(angle) * spd);
       p.gravity = -0.8;
       p.drag = 0.91;
-      p.startScale = 0.45 + Math.random() * 0.35;
+      p.startScale = 0.45 + rng() * 0.35;
       p.endScale = 0.02;
-      p.rotY = Math.random() * Math.PI * 2;
-      p.rotZ = Math.random() * Math.PI * 2;
-      p.spin = (Math.random() - 0.5) * 5;
+      p.rotY = rng() * Math.PI * 2;
+      p.rotZ = rng() * Math.PI * 2;
+      p.spin = (rng() - 0.5) * 5;
       p.color.set(i % 2 === 0 ? '#f4ebd4' : '#d5e6b8');
     }
   }
@@ -409,10 +410,10 @@ export class WorldParticles {
     const baseCol = this.tmpColor.setHex(color);
     for (let i = 0; i < 8; i++) {
       const p = this.allocParticle();
-      const theta = Math.random() * Math.PI * 2;
-      const phi = (Math.random() - 0.25) * Math.PI * 0.6;
-      const spd = 3.2 + Math.random() * 4.4;
-      p.life = 0.24 + Math.random() * 0.18;
+      const theta = rng() * Math.PI * 2;
+      const phi = (rng() - 0.25) * Math.PI * 0.6;
+      const spd = 3.2 + rng() * 4.4;
+      p.life = 0.24 + rng() * 0.18;
       p.pos.set(pos.x, pos.y + 0.4, pos.z);
       p.vel.set(
         Math.cos(theta) * Math.cos(phi) * spd,
@@ -421,11 +422,11 @@ export class WorldParticles {
       );
       p.gravity = -8.5;
       p.drag = 0.92;
-      p.startScale = i < 2 ? 0.85 : 0.45 + Math.random() * 0.32;
+      p.startScale = i < 2 ? 0.85 : 0.45 + rng() * 0.32;
       p.endScale = 0.01;
-      p.rotY = Math.random() * Math.PI * 2;
-      p.rotZ = Math.random() * Math.PI * 2;
-      p.spin = (Math.random() - 0.5) * 12;
+      p.rotY = rng() * Math.PI * 2;
+      p.rotZ = rng() * Math.PI * 2;
+      p.spin = (rng() - 0.5) * 12;
       p.color.copy(i % 3 === 0 ? new THREE.Color('#ffffff') : baseCol);
     }
   }
@@ -440,39 +441,39 @@ export class WorldParticles {
     // 7 billowing cel smoke puffs
     for (let i = 0; i < 7; i++) {
       const p = this.allocParticle();
-      const angle = (i / 7) * Math.PI * 2 + Math.random() * 0.5;
-      const spd = 1.4 + Math.random() * 2.2;
-      p.life = 0.48 + Math.random() * 0.24;
+      const angle = (i / 7) * Math.PI * 2 + rng() * 0.5;
+      const spd = 1.4 + rng() * 2.2;
+      p.life = 0.48 + rng() * 0.24;
       p.pos.set(
         pos.x + Math.cos(angle) * 0.25,
-        pos.y + 0.5 + Math.random() * 0.35,
+        pos.y + 0.5 + rng() * 0.35,
         pos.z + Math.sin(angle) * 0.25,
       );
-      p.vel.set(Math.cos(angle) * spd, 1.4 + Math.random() * 1.8, Math.sin(angle) * spd);
+      p.vel.set(Math.cos(angle) * spd, 1.4 + rng() * 1.8, Math.sin(angle) * spd);
       p.gravity = 0.4;
       p.drag = 0.90;
-      p.startScale = 1.15 + Math.random() * 0.65;
+      p.startScale = 1.15 + rng() * 0.65;
       p.endScale = 0.02;
-      p.rotY = Math.random() * Math.PI * 2;
-      p.rotZ = Math.random() * Math.PI * 2;
-      p.spin = (Math.random() - 0.5) * 4.5;
-      p.color.set('#3d2557').lerp(tintCol, 0.55 + Math.random() * 0.3);
+      p.rotY = rng() * Math.PI * 2;
+      p.rotZ = rng() * Math.PI * 2;
+      p.spin = (rng() - 0.5) * 4.5;
+      p.color.set('#3d2557').lerp(tintCol, 0.55 + rng() * 0.3);
     }
 
     // 5 crisp bright BotW pop-stars flying out of the cloud
     for (let i = 0; i < 5; i++) {
       const p = this.allocParticle();
-      const angle = (i / 5) * Math.PI * 2 + Math.random() * 0.4;
-      const spd = 3.8 + Math.random() * 2.8;
-      p.life = 0.38 + Math.random() * 0.16;
+      const angle = (i / 5) * Math.PI * 2 + rng() * 0.4;
+      const spd = 3.8 + rng() * 2.8;
+      p.life = 0.38 + rng() * 0.16;
       p.pos.set(pos.x, pos.y + 0.65, pos.z);
-      p.vel.set(Math.cos(angle) * spd, 3.0 + Math.random() * 2.2, Math.sin(angle) * spd);
+      p.vel.set(Math.cos(angle) * spd, 3.0 + rng() * 2.2, Math.sin(angle) * spd);
       p.gravity = -6.5;
       p.drag = 0.94;
       p.startScale = 0.58;
       p.endScale = 0.01;
-      p.rotY = Math.random() * Math.PI * 2;
-      p.rotZ = Math.random() * Math.PI * 2;
+      p.rotY = rng() * Math.PI * 2;
+      p.rotZ = rng() * Math.PI * 2;
       p.spin = 10;
       p.color.set(i % 2 === 0 ? '#fff6a8' : '#7ef2ff');
     }
@@ -486,7 +487,7 @@ export class WorldParticles {
       const p = this.allocParticle();
       const angle = (i / 24) * Math.PI * 2;
       const isCyan = i % 3 === 0;
-      p.life = 0.85 + Math.random() * 0.38;
+      p.life = 0.85 + rng() * 0.38;
       p.spiralCenterX = pos.x;
       p.spiralCenterZ = pos.z;
       p.spiralRadius = 1.0 + (i % 4) * 0.45;
@@ -497,12 +498,12 @@ export class WorldParticles {
         pos.y + 0.25 + (i % 5) * 0.15,
         pos.z + Math.sin(angle) * p.spiralRadius,
       );
-      p.vel.set(0, 3.6 + Math.random() * 2.4, 0);
+      p.vel.set(0, 3.6 + rng() * 2.4, 0);
       p.gravity = 0.6;
       p.drag = 0.98;
       p.startScale = isCyan ? 0.72 : 0.92;
       p.endScale = 0.02;
-      p.rotZ = Math.random() * Math.PI;
+      p.rotZ = rng() * Math.PI;
       p.spin = 8;
       p.color.set(isCyan ? '#5cf2ff' : i % 2 === 0 ? '#ffe66d' : '#fff8d4');
     }

@@ -13,6 +13,7 @@ import {
 } from '../types';
 import { getWeaponSpec, type WeaponLevelSpec } from './WeaponDefinitions';
 import { WeaponVFX } from './WeaponVFX';
+import { rng, rngInt } from '../utils/rng';
 
 interface WeaponRuntime {
   id: WeaponId;
@@ -392,7 +393,7 @@ export class WeaponManager implements IWeaponManager {
     if (isSpin) {
       // Full 360-degree spin cleave
       this.vfx.spawnSwordSlash(player.pos, aimAngle, reach, rt.evolved, true, false);
-      const isCrit = Math.random() < spec.critChance + 0.12;
+      const isCrit = rng() < spec.critChance + 0.12;
       const dmg = baseDmg * (isCrit ? 1.75 : 1.0);
       const hits = enemies.damageArea(player.pos, reach, dmg, spec.knockback * 1.25, isCrit);
       for (const hit of hits) {
@@ -427,7 +428,7 @@ export class WeaponManager implements IWeaponManager {
           const dot = (dx / dist) * fwdX + (dz / dist) * fwdZ;
           // Hit enemies inside cone OR right on top of hero
           if (dot >= halfCos || dist < 1.35 + e.radius) {
-            const isCrit = Math.random() < spec.critChance;
+            const isCrit = rng() < spec.critChance;
             const dmg = baseDmg * (isCrit ? 1.75 : 1.0);
             TMP_DIR.set(dx, 0, dz);
             const hit = enemies.damageEnemy(e, dmg, TMP_DIR, spec.knockback, isCrit);
@@ -502,7 +503,7 @@ export class WeaponManager implements IWeaponManager {
         const hitR = w.radius + e.radius;
         if (dx * dx + dz * dz <= hitR * hitR) {
           w.hitIds.add(e.id);
-          const isCrit = Math.random() < w.critChance;
+          const isCrit = rng() < w.critChance;
           const dmg = w.damage * (isCrit ? 1.75 : 1.0);
           const hit = enemies.damageEnemy(e, dmg, w.vel, w.knockback, isCrit);
           this.processHitResult('broadsword', hit, 0xffe45c, callbacks);
@@ -634,7 +635,7 @@ export class WeaponManager implements IWeaponManager {
         const hitR = b.radius + e.radius;
         if (dx * dx + dz * dz <= hitR * hitR) {
           b.hitCooldowns.set(e.id, 0.28);
-          const isCrit = Math.random() < b.critChance;
+          const isCrit = rng() < b.critChance;
           const dmg = b.damage * (isCrit ? 1.75 : 1.0);
           TMP_DIR.set(vx, 0, vz);
           const hit = enemies.damageEnemy(e, dmg, TMP_DIR, b.knockback, isCrit);
@@ -662,11 +663,11 @@ export class WeaponManager implements IWeaponManager {
       let targetX: number;
       let targetZ: number;
       if (i < clusters.length) {
-        targetX = clusters[i].x + (Math.random() - 0.5) * 1.1;
-        targetZ = clusters[i].z + (Math.random() - 0.5) * 1.1;
+        targetX = clusters[i].x + (rng() - 0.5) * 1.1;
+        targetZ = clusters[i].z + (rng() - 0.5) * 1.1;
       } else {
-        const ang = player.facingAngle + (Math.random() - 0.5) * 1.6;
-        const dist = 5.5 + Math.random() * 5.0;
+        const ang = player.facingAngle + (rng() - 0.5) * 1.6;
+        const dist = 5.5 + rng() * 5.0;
         targetX = player.pos.x + Math.sin(ang) * dist;
         targetZ = player.pos.z + Math.cos(ang) * dist;
       }
@@ -700,7 +701,7 @@ export class WeaponManager implements IWeaponManager {
         targetPos,
         age: 0,
         flightTime: spec.duration + i * 0.08,
-        arcHeight: 4.0 + Math.random() * 1.1,
+        arcHeight: 4.0 + rng() * 1.1,
         blastRadius,
         damage: spec.damage * player.might,
         knockback: spec.knockback,
@@ -752,7 +753,7 @@ export class WeaponManager implements IWeaponManager {
         // Evolved Ancient Core Barrage: chained cluster secondary detonations!
         if (b.evolved && b.chainCount > 0) {
           for (let c = 0; c < b.chainCount; c++) {
-            const ang = (c / b.chainCount) * Math.PI * 2 + Math.random() * 0.5;
+            const ang = (c / b.chainCount) * Math.PI * 2 + rng() * 0.5;
             const dist = b.blastRadius * 0.68;
             const cx = b.targetPos.x + Math.cos(ang) * dist;
             const cz = b.targetPos.z + Math.sin(ang) * dist;
@@ -811,7 +812,7 @@ export class WeaponManager implements IWeaponManager {
     callbacks.onCameraShake(evolved ? 0.34 : 0.22);
     callbacks.onPropAreaHit?.(center, radius);
 
-    const isCrit = Math.random() < critChance;
+    const isCrit = rng() < critChance;
     const effDmg = damage * (isCrit ? 1.75 : 1.0);
     const hits = enemies.damageArea(center, radius, effDmg, knockback, isCrit);
     for (const hit of hits) {
@@ -912,7 +913,7 @@ export class WeaponManager implements IWeaponManager {
         const hitR = orbHitRadius + e.radius;
         if (dx * dx + dz * dz <= hitR * hitR) {
           this.orbiterHitCooldowns.set(e.id, rt.evolved ? 0.24 : 0.34);
-          const isCrit = Math.random() < spec.critChance;
+          const isCrit = rng() < spec.critChance;
           const dmg = spec.damage * player.might * (isCrit ? 1.75 : 1.0);
           TMP_DIR.set(e.pos.x - player.pos.x, 0, e.pos.z - player.pos.z);
           const hit = enemies.damageEnemy(e, dmg, TMP_DIR, spec.knockback, isCrit);
@@ -972,7 +973,7 @@ export class WeaponManager implements IWeaponManager {
       this.vfx.spawnLightningBolt(strikePos, strikeRadius, rt.evolved);
       callbacks.onPropAreaHit?.(strikePos, strikeRadius);
 
-      const isCrit = Math.random() < spec.critChance;
+      const isCrit = rng() < spec.critChance;
       const dmg = spec.damage * player.might * (isCrit ? 1.85 : 1.0);
       const hits = enemies.damageArea(strikePos, strikeRadius, dmg, spec.knockback, isCrit);
       const chainedSet = new Set<number>();
@@ -992,7 +993,7 @@ export class WeaponManager implements IWeaponManager {
         const nextPos = new THREE.Vector3(nextEnemy.pos.x, nextEnemy.pos.y + 1.1, nextEnemy.pos.z);
         this.vfx.spawnChainArc(prevPos, nextPos, rt.evolved);
 
-        const chainCrit = Math.random() < spec.critChance * 0.8;
+        const chainCrit = rng() < spec.critChance * 0.8;
         const chainDmg = spec.damage * player.might * (rt.evolved ? 0.85 : 0.68) * (chainCrit ? 1.75 : 1.0);
         TMP_DIR.subVectors(nextPos, prevPos);
         const chainHit = enemies.damageEnemy(nextEnemy, chainDmg, TMP_DIR, spec.knockback * 0.6, chainCrit);
@@ -1111,7 +1112,7 @@ export class WeaponManager implements IWeaponManager {
             const nx = dx / dist;
             const nz = dz / dist;
             TMP_DIR.set(-nz * 0.8 + nx * 0.4, 0, nx * 0.8 + nz * 0.4);
-            const isCrit = Math.random() < w.critChance;
+            const isCrit = rng() < w.critChance;
             const dmg = w.damage * (isCrit ? 1.75 : 1.0);
             const hit = enemies.damageEnemy(e, dmg, TMP_DIR, w.knockback * 0.65, isCrit);
             this.processHitResult('whirlwind', hit, w.evolved ? 0x4fffe0 : 0x7cf7e4, callbacks);
@@ -1251,7 +1252,7 @@ export class WeaponManager implements IWeaponManager {
     const picked: EnemyInstance[] = [];
     const n = Math.min(count, pool.length);
     for (let i = 0; i < n; i++) {
-      const swapIdx = i + Math.floor(Math.random() * (pool.length - i));
+      const swapIdx = rngInt(i, pool.length - 1);
       const tmp = pool[i];
       pool[i] = pool[swapIdx];
       pool[swapIdx] = tmp;

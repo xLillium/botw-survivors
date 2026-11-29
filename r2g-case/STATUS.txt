@@ -1,0 +1,5 @@
+Step 0 complete: Style and gameplay contracts locked.
+- Initialized r2g-case via r2g.py init against art-reference/botw/ (16 BotW screenshots + provenance README) and ran r2g.py inspect.
+- Visually inspected all 16 reference images (ref-001..ref-016) and sampled verified semantic palette hexes into analysis/palette-samples.json.
+- Updated case.json (all 17 entries marked "inspected" with roles, authority, and notes), locked style.json with explicit observed vs authored labels, populated game.json ("ready") from the current Hyrule Survivors codebase, and updated .gitignore to exclude copied reference images.
+- Next: verifier audit of r2g-case contract, followed by baseline visual capture & gap comparison against art-reference/botw/.

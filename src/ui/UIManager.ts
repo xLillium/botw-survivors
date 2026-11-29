@@ -22,6 +22,7 @@ import {
   SOUND_ON_ICON,
   TITLE_EMBLEM_SVG,
 } from './icons';
+import { rng } from '../utils/rng';
 
 interface PooledDamageNumber {
   el: HTMLSpanElement;
@@ -977,9 +978,9 @@ export class UIManager implements IUIManager {
     slot.active = true;
     slot.age = 0;
     slot.duration = evt.isCrit ? 0.92 : evt.isHeal ? 0.9 : 0.72;
-    slot.x = screenPos.x + (Math.random() * 24 - 12);
-    slot.y = screenPos.y - 10 + (Math.random() * 10 - 5);
-    slot.vx = (Math.random() - 0.5) * 32;
+    slot.x = screenPos.x + (rng() * 24 - 12);
+    slot.y = screenPos.y - 10 + (rng() * 10 - 5);
+    slot.vx = (rng() - 0.5) * 32;
     slot.vy = evt.isCrit ? -78 : -58;
     slot.isCrit = evt.isCrit;
     slot.isHeal = Boolean(evt.isHeal);

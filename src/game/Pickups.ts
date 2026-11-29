@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { rng } from '../utils/rng';
 
 export type PickupKind = 'xpGreen' | 'xpBlue' | 'xpRed' | 'xpGold' | 'apple' | 'magnet' | 'chest';
 
@@ -158,8 +159,8 @@ export class PickupManager {
 
     const mesh = this.createPickupMesh(kind);
     const spawnPos = pos.clone();
-    spawnPos.x += (Math.random() - 0.5) * 0.7;
-    spawnPos.z += (Math.random() - 0.5) * 0.7;
+    spawnPos.x += (rng() - 0.5) * 0.7;
+    spawnPos.z += (rng() - 0.5) * 0.7;
     const gy = this.getGroundHeight(spawnPos.x, spawnPos.z);
     spawnPos.y = gy + 0.55;
     mesh.position.copy(spawnPos);
@@ -170,11 +171,11 @@ export class PickupManager {
       value,
       rupees,
       pos: spawnPos,
-      vel: new THREE.Vector3((Math.random() - 0.5) * 2.4, 3.2 + Math.random() * 1.4, (Math.random() - 0.5) * 2.4),
+      vel: new THREE.Vector3((rng() - 0.5) * 2.4, 3.2 + rng() * 1.4, (rng() - 0.5) * 2.4),
       magnetized: false,
       magnetTime: 0,
       age: 0,
-      phase: Math.random() * Math.PI * 2,
+      phase: rng() * Math.PI * 2,
       mesh,
     });
   }
@@ -236,8 +237,8 @@ export class PickupManager {
 
   public spawnInitialProps(around: THREE.Vector3): void {
     for (let i = 0; i < 8; i++) {
-      const angle = (i / 8) * Math.PI * 2 + Math.random() * 0.4;
-      const dist = 10 + Math.random() * 20;
+      const angle = (i / 8) * Math.PI * 2 + rng() * 0.4;
+      const dist = 10 + rng() * 20;
       this.spawnPropAt(around.x + Math.cos(angle) * dist, around.z + Math.sin(angle) * dist);
     }
   }
@@ -246,7 +247,7 @@ export class PickupManager {
     const distFromOrigin = Math.hypot(x, z);
     if (distFromOrigin > 74) return;
     const gy = this.getGroundHeight(x, z);
-    const kind: 'pot' | 'barrel' = Math.random() < 0.65 ? 'pot' : 'barrel';
+    const kind: 'pot' | 'barrel' = rng() < 0.65 ? 'pot' : 'barrel';
 
     const g = new THREE.Group();
     if (kind === 'pot') {
@@ -305,21 +306,21 @@ export class PickupManager {
       const shard = new THREE.Mesh(this.shardGeo, shardMat);
       shard.position.set(prop.pos.x, prop.pos.y + 0.5, prop.pos.z);
       this.group.add(shard);
-      const a = Math.random() * Math.PI * 2;
-      const spd = 2.5 + Math.random() * 4.0;
+      const a = rng() * Math.PI * 2;
+      const spd = 2.5 + rng() * 4.0;
       this.shards.push({
         mesh: shard,
-        vel: new THREE.Vector3(Math.cos(a) * spd, 3.2 + Math.random() * 3.0, Math.sin(a) * spd),
-        rotVel: new THREE.Vector3(Math.random() * 10, Math.random() * 10, Math.random() * 10),
+        vel: new THREE.Vector3(Math.cos(a) * spd, 3.2 + rng() * 3.0, Math.sin(a) * spd),
+        rotVel: new THREE.Vector3(rng() * 10, rng() * 10, rng() * 10),
         life: 0,
-        maxLife: 0.55 + Math.random() * 0.25,
+        maxLife: 0.55 + rng() * 0.25,
       });
     }
 
     callbacks.onPotBroken(prop.pos);
 
     // Reward drops!
-    const roll = Math.random();
+    const roll = rng();
     if (roll < 0.34) {
       this.spawnPickup('apple', prop.pos, 30, 0);
     } else if (roll < 0.52) {
@@ -362,8 +363,8 @@ export class PickupManager {
     if (this.propSpawnTimer <= 0) {
       this.propSpawnTimer = 5.5;
       if (this.props.length < 14) {
-        const a = Math.random() * Math.PI * 2;
-        const d = 16 + Math.random() * 16;
+        const a = rng() * Math.PI * 2;
+        const d = 16 + rng() * 16;
         this.spawnPropAt(playerPos.x + Math.cos(a) * d, playerPos.z + Math.sin(a) * d);
       }
     }

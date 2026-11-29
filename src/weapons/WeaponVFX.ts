@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { rng } from '../utils/rng';
 
 interface TransientEffect {
   object: THREE.Object3D;
@@ -321,13 +322,13 @@ export class WeaponVFX {
     // Rising ancient rune sparks
     const sparks: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3 }> = [];
     for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + Math.random() * 0.4;
+      const a = (i / 6) * Math.PI * 2 + rng() * 0.4;
       const sp = new THREE.Mesh(this.octaGeo, ringMat);
       sp.scale.setScalar(0.22);
       group.add(sp);
       sparks.push({
         mesh: sp,
-        vel: new THREE.Vector3(Math.cos(a) * radius * 1.4, 3.5 + Math.random() * 3.0, Math.sin(a) * radius * 1.4),
+        vel: new THREE.Vector3(Math.cos(a) * radius * 1.4, 3.5 + rng() * 3.0, Math.sin(a) * radius * 1.4),
       });
     }
 
@@ -439,9 +440,9 @@ export class WeaponVFX {
       const jitter = i === 0 || i === segments ? 0 : (1 - f * 0.5) * 0.85;
       pts.push(
         new THREE.Vector3(
-          targetPos.x + (Math.random() - 0.5) * jitter * 2,
+          targetPos.x + (rng() - 0.5) * jitter * 2,
           targetPos.y + skyHeight * (1 - f),
-          targetPos.z + (Math.random() - 0.5) * jitter * 2,
+          targetPos.z + (rng() - 0.5) * jitter * 2,
         ),
       );
     }
@@ -507,9 +508,9 @@ export class WeaponVFX {
     const mid = new THREE.Vector3()
       .addVectors(fromPos, toPos)
       .multiplyScalar(0.5);
-    mid.x += (Math.random() - 0.5) * 0.8;
-    mid.y += 0.6 + Math.random() * 0.5;
-    mid.z += (Math.random() - 0.5) * 0.8;
+    mid.x += (rng() - 0.5) * 0.8;
+    mid.y += 0.6 + rng() * 0.5;
+    mid.z += (rng() - 0.5) * 0.8;
 
     const pairs: Array<[THREE.Vector3, THREE.Vector3]> = [
       [fromPos, mid],
@@ -630,14 +631,14 @@ export class WeaponVFX {
     const shards: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3 }> = [];
     const count = isCrit ? 5 : 3;
     for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2 + Math.random() * 0.8;
+      const a = (i / count) * Math.PI * 2 + rng() * 0.8;
       const m = new THREE.Mesh(this.octaGeo, mat);
       const s = isCrit ? 0.2 : 0.13;
       m.scale.set(s, s * 1.6, s);
       group.add(m);
       shards.push({
         mesh: m,
-        vel: new THREE.Vector3(Math.cos(a) * 4.2, 2.0 + Math.random() * 2.2, Math.sin(a) * 4.2),
+        vel: new THREE.Vector3(Math.cos(a) * 4.2, 2.0 + rng() * 2.2, Math.sin(a) * 4.2),
       });
     }
 

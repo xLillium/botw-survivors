@@ -1,0 +1,8 @@
+.env
+.env.*
+node_modules/
+dist/
+production/fal/
+references/*.png
+references/*.jpg
+references/*.jpeg

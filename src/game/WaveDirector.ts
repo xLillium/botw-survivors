@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { BiomePhase, EnemyKind, IEnemyManager } from '../types';
+import { rng } from '../utils/rng';
 
 export interface WaveEventCallbacks {
   onBanner: (title: string, subtitle?: string, accent?: string, duration?: number) => void;
@@ -226,7 +227,7 @@ export class WaveDirector {
   }
 
   private pickEnemyKind(elapsedSec: number): EnemyKind {
-    const r = Math.random();
+    const r = rng();
     if (elapsedSec < 30) {
       return r < 0.72 ? 'chuchuBlue' : 'boko';
     }
@@ -283,12 +284,12 @@ export class WaveDirector {
     speedMult = 1,
     damageMult = 1,
   ): void {
-    const baseAngle = Math.random() * Math.PI * 2;
-    const baseDist = minDist + Math.random() * (maxDist - minDist);
+    const baseAngle = rng() * Math.PI * 2;
+    const baseDist = minDist + rng() * (maxDist - minDist);
 
     for (let i = 0; i < count; i++) {
-      const a = baseAngle + (Math.random() - 0.5) * 0.65;
-      const d = baseDist + (Math.random() - 0.5) * 4.5;
+      const a = baseAngle + (rng() - 0.5) * 0.65;
+      const d = baseDist + (rng() - 0.5) * 4.5;
       this.tempPos.set(playerPos.x + Math.cos(a) * d, 0, playerPos.z + Math.sin(a) * d);
       this.clampToArena(this.tempPos);
       this.tempPos.y = getGroundHeight(this.tempPos.x, this.tempPos.z);
@@ -304,7 +305,7 @@ export class WaveDirector {
     count: number,
     radius: number,
   ): void {
-    const offset = Math.random() * Math.PI * 2;
+    const offset = rng() * Math.PI * 2;
     for (let i = 0; i < count; i++) {
       const a = offset + (i / count) * Math.PI * 2;
       this.tempPos.set(playerPos.x + Math.cos(a) * radius, 0, playerPos.z + Math.sin(a) * radius);
@@ -325,7 +326,7 @@ export class WaveDirector {
     speedMult = 1,
     damageMult = 1,
   ): void {
-    const dirAngle = Math.random() * Math.PI * 2;
+    const dirAngle = rng() * Math.PI * 2;
     const forwardX = Math.cos(dirAngle);
     const forwardZ = Math.sin(dirAngle);
     const rightX = -forwardZ;
@@ -355,7 +356,7 @@ export class WaveDirector {
     dist: number,
     hpMult: number,
   ): void {
-    const angle = Math.random() * Math.PI * 2;
+    const angle = rng() * Math.PI * 2;
     this.tempPos.set(playerPos.x + Math.cos(angle) * dist, 0, playerPos.z + Math.sin(angle) * dist);
     this.clampToArena(this.tempPos);
     this.tempPos.y = getGroundHeight(this.tempPos.x, this.tempPos.z);
@@ -376,7 +377,7 @@ export class WaveDirector {
     hpMult: number,
   ): void {
     // Spawn slightly north-ish of player so it enters dramatic camera view cleanly
-    const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.2;
+    const angle = -Math.PI * 0.5 + (rng() - 0.5) * 1.2;
     this.tempPos.set(playerPos.x + Math.cos(angle) * dist, 0, playerPos.z + Math.sin(angle) * dist);
     this.clampToArena(this.tempPos);
     this.tempPos.y = getGroundHeight(this.tempPos.x, this.tempPos.z);

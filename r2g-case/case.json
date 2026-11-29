@@ -1,0 +1,298 @@
+{
+  "schema_version": 1,
+  "title": "Hyrule Survivors: Wild Echoes",
+  "engine": "threejs",
+  "brief": "Polished Breath-of-the-Wild-styled 3D top-down survivors browser game preserving BotW palette, painterly cel lighting, silhouettes, Sheikah cyan glow, Blood Moon atmosphere, and minimal gold-serif dark-translucent UI.",
+  "references": [
+    {
+      "id": "ref-001",
+      "kind": "image",
+      "priority": 1,
+      "role": "vista-aerial-perspective",
+      "authority": [
+        "palette",
+        "atmosphere",
+        "lighting",
+        "horizon"
+      ],
+      "notes": "Great Plateau vista overlooking Hyrule Field and Death Mountain. Governs morning sky zenith (#8cbcce) to warm sun horizon (#f0e6c4), blue-grey aerial distance haze (#70a3aa), layered sunlit tree canopy green (#458557), soft sun bloom, and low-saturation distance falloff.",
+      "source": "01-vista-hyrule-kingdom.png",
+      "path": "references/ref-001-01-vista-hyrule-kingdom.png",
+      "sha256": "a5e57c372b17119ecfddbfe17cd950b5d276c0dc14e906d3fb620b7fa22b5666",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-002",
+      "kind": "image",
+      "priority": 2,
+      "role": "meadow-ground-palette",
+      "authority": [
+        "palette",
+        "terrain",
+        "readability",
+        "props"
+      ],
+      "notes": "Elevated view over Ranch Ruins meadow with Guardian and horseman. Primary authority for top-down ground palette: warm yellow-green grass (#aaa24b), warm ochre dirt paths (#987849), sunlit weathered sandstone ruins (#b77e37), sparse prop spacing, and strong figure-ground contrast.",
+      "source": "02-meadow-ranch-ruins.png",
+      "path": "references/ref-002-02-meadow-ranch-ruins.png",
+      "sha256": "92e8940d9f731d6e8c2e63fa9f1aec71e3b526c49c23c4486560a20ca78ebef4",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-003",
+      "kind": "image",
+      "priority": 3,
+      "role": "noon-lighting-props",
+      "authority": [
+        "lighting",
+        "palette",
+        "props",
+        "atmosphere"
+      ],
+      "notes": "Dueling Peaks Stable under bright noon sunlight. Governs noon sky zenith (#9ec3cb), warm sunlit sand/meadow flats (#e4d49a), distant blue-slate mountain haze (#8298a3), crisp cool shadows, and chunky painted wooden/fabric prop silhouettes.",
+      "source": "03-meadow-dueling-peaks-stable.png",
+      "path": "references/ref-003-03-meadow-dueling-peaks-stable.png",
+      "sha256": "1c64dd31377ff3857da34a6ca70ce8047414cdab57aba6456ceef975488aedf2",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-004",
+      "kind": "image",
+      "priority": 4,
+      "role": "sheikah-shrine-materials",
+      "authority": [
+        "palette",
+        "materials",
+        "sheikah-language"
+      ],
+      "notes": "Ja Baij Shrine interior. Governs Sheikah architectural palette: dark teal stone masonry (#2c5b6d), concentric carved reliefs, and high-luminance cyan emissive lanterns/glyphs (#43fefb) with soft bloom.",
+      "source": "04-shrine-interior-ja-baij.png",
+      "path": "references/ref-004-04-shrine-interior-ja-baij.png",
+      "sha256": "83ada73090d8278c6c928fa3e68f1b01155b06fd838ce1180fc1498164d78f9b",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-005",
+      "kind": "image",
+      "priority": 5,
+      "role": "sheikah-pedestal-accents",
+      "authority": [
+        "palette",
+        "vfx",
+        "sheikah-language"
+      ],
+      "notes": "Shrine travel pedestal light column and constellation wall. Governs vertical cyan energy shafts framed by warm-grey carved stone (#606d5c) and contrasting warm amber-orange Sheikah accent lamps (#fea900).",
+      "source": "05-shrine-interior-travel-pedestal.png",
+      "path": "references/ref-005-05-shrine-interior-travel-pedestal.png",
+      "sha256": "56f599d07e7b33de9b598ea6eacbf58a17a3e027c0121d9a1028a78c54752aa1",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-006",
+      "kind": "image",
+      "priority": 6,
+      "role": "sheikah-ground-circle-and-hud",
+      "authority": [
+        "vfx",
+        "palette",
+        "hero-readability",
+        "ui"
+      ],
+      "notes": "Link standing beside a glowing Sheikah travel gate on grass/dirt. Direct reference for spawn/shrine ground rune ring (#5be1ff emissive cyan with white-hot inner strokes), sunlit Champion's Tunic contrast (#00b6f4) against earth/grass, and top-left red hearts (#ff3f3f).",
+      "source": "06-travel-gate-sheikah.png",
+      "path": "references/ref-006-06-travel-gate-sheikah.png",
+      "sha256": "0fb98078f35442f9668ddd70d0a68ee3cff864ad3b44603f39d008fb44b10548",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-007",
+      "kind": "image",
+      "priority": 7,
+      "role": "bokoblin-silhouette-and-color-coding",
+      "authority": [
+        "identity",
+        "palette",
+        "enemies",
+        "props"
+      ],
+      "notes": "Red and Blue Bokoblins at a wooden watchtower camp. Governs chunky hunchbacked silhouettes, oversized ears, snout/horn landmarks, tier color coding (Red Bokoblin #d05d30 vs Blue Bokoblin #578c7f), and weathered wood/bone camp props.",
+      "source": "07-enemies-red-blue-bokoblins.png",
+      "path": "references/ref-007-07-enemies-red-blue-bokoblins.png",
+      "sha256": "c44f6409f20c1eafb6250e40bf9ce1b9d38265e30c478f3061695c7b0b2efcf6",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-008",
+      "kind": "image",
+      "priority": 8,
+      "role": "lizalfos-and-minimal-hud",
+      "authority": [
+        "identity",
+        "ui",
+        "palette",
+        "enemies"
+      ],
+      "notes": "Link facing a Green Lizalfos on stone bridge with full HUD visible. Governs Lizalfos green scale palette (#3b5435) with coiled tail and horn silhouette, minimal corner-anchored HUD (top-left hearts, bottom-right translucent dark slate widget), and bright orange-red target/danger arrow (#fd7000). Note: JPEG carries an embedded ICC profile; raw RGB samples align with sRGB PNG references ref-006 and ref-009.",
+      "source": "08-combat-lizalfos.jpg",
+      "path": "references/ref-008-08-combat-lizalfos.jpg",
+      "sha256": "27a1829c91be2f8c74924c91582f474420957344f3ee830d1e70d780c30e791c",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-009",
+      "kind": "image",
+      "priority": 9,
+      "role": "combat-vfx-and-telegraphs",
+      "authority": [
+        "vfx",
+        "ui",
+        "lighting",
+        "readability"
+      ],
+      "notes": "Link blocking a Red Bokoblin club swing. Governs crisp cyan-white parry/impact burst VFX with radial speed streaks, dark blue-slate cast shadows on bright grass, sparse top-left hearts, and orange-red threat/target arrow (#ff6e00). Camera is third-person (deliberately not copied).",
+      "source": "09-combat-hud-blocking.png",
+      "path": "references/ref-009-09-combat-hud-blocking.png",
+      "sha256": "5573d079b4577406374438aa074d50ba4b41895cb54d543b1936f683c5157608",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-010",
+      "kind": "image",
+      "priority": 10,
+      "role": "hero-character-shading",
+      "authority": [
+        "identity",
+        "materials",
+        "palette",
+        "lighting"
+      ],
+      "notes": "Close-up of Link drawing a bow amidst warm glowing motes. Governs hero cel shading: Champion's Tunic cyan-blue (#209dd2) with crisp white Hylian embroidery, warm golden hair (#765e1e shaded to sunlit honey), matte painted leather belts, soft two-band skin shading, and warm rim light.",
+      "source": "10-combat-bow.png",
+      "path": "references/ref-010-10-combat-bow.png",
+      "sha256": "b1f318212585eb7014092c561432422cd7ff02e4843ea8fd91fea1b3b19319a7",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-011",
+      "kind": "image",
+      "priority": 11,
+      "role": "guardian-and-explosion-vfx",
+      "authority": [
+        "identity",
+        "vfx",
+        "bosses"
+      ],
+      "notes": "Ancient Stalker Guardian firing laser amidst forest explosions. Governs Guardian silhouette (swirl-carved dark pottery torso, segmented mechanical legs, glowing cyan eye/ring), cyan laser beam with white-hot core (#e4fffc), and layered explosion VFX (white-hot core, orange fire #ff873c, embers, dark smoke).",
+      "source": "11-combat-guardian-laser.png",
+      "path": "references/ref-011-11-combat-guardian-laser.png",
+      "sha256": "6a7da8eb890f7e92374ae61e07a443069b1cf0483c52ba897852daf114d0e2bf",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-012",
+      "kind": "image",
+      "priority": 12,
+      "role": "hinox-boss-scale-and-palette",
+      "authority": [
+        "identity",
+        "palette",
+        "bosses"
+      ],
+      "notes": "Hinox towering over Link in woodland clearing. Governs boss-to-hero scale dominance (~4x Link's height), massive hunched silhouette with broad arms, dusty umber-burgundy hide (#7f5a53) with spotted painterly patches, and high-contrast focal yellow-gold cyclops eye (#c3be65) with violet-cyan iris.",
+      "source": "12-combat-youngest-kin.jpg",
+      "path": "references/ref-012-12-combat-youngest-kin.jpg",
+      "sha256": "1ae6ac0083b656cc524d60f661d9dc0b3344a22ad0c57c97154fd56fbd2b68d4",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-013",
+      "kind": "image",
+      "priority": 13,
+      "role": "bloodmoon-sky-and-ash",
+      "authority": [
+        "palette",
+        "atmosphere",
+        "lighting",
+        "vfx"
+      ],
+      "notes": "Blood Moon rising with crimson clouds and ash. Governs Blood Moon muted crimson-plum sky (#6b3139), molten red-orange lunar disc (#ff5100) with wide red bloom halo, swirling crimson cloud wisps, black ash flecks, and sparse bright pink-white malice sparks.",
+      "source": "13-bloodmoon-sky.png",
+      "path": "references/ref-013-13-bloodmoon-sky.png",
+      "sha256": "03137148a31a9c6465c7623159f4492c8c5c6a9552961f1b577cfa3fab348b9f",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-014",
+      "kind": "image",
+      "priority": 14,
+      "role": "bloodmoon-fog-and-bloom",
+      "authority": [
+        "palette",
+        "atmosphere",
+        "vfx"
+      ],
+      "notes": "Close view of Blood Moon through thick crimson fog. Governs saturated crimson fog density (#aa2725), wide exponential red glow falloff around the moon, dark smoky cloud silhouettes, and suspended black ash particles.",
+      "source": "14-bloodmoon-2.png",
+      "path": "references/ref-014-14-bloodmoon-2.png",
+      "sha256": "88fd1ad6d7ab5d3a982104876e688204aae234e738628bcb92ec1528239b1a90",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-015",
+      "kind": "image",
+      "priority": 15,
+      "role": "bloodmoon-enemy-rim-and-eyes",
+      "authority": [
+        "lighting",
+        "palette",
+        "enemies",
+        "vfx"
+      ],
+      "notes": "Bokoblin, Moblin, and Lizalfos reviving under the Blood Moon. Governs deep plum-crimson ambient lighting (#521a34), strong crimson-red rim light and glowing red enemy eyes (#d70012), floating black ash flakes, and dark shadowed monster silhouettes that stay legible via rim highlights.",
+      "source": "15-bloodmoon-monsters.png",
+      "path": "references/ref-015-15-bloodmoon-monsters.png",
+      "sha256": "5547223bd52b68eed279eaa5b978f6f4a4c502eaa253f77fce4190c702b36637",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-016",
+      "kind": "image",
+      "priority": 16,
+      "role": "chuchu-material-and-proportions",
+      "authority": [
+        "identity",
+        "materials",
+        "palette",
+        "enemies"
+      ],
+      "notes": "Hyrule Compendium photo of a Blue Chuchu in tall meadow grass. Governs rounded teardrop blob silhouette, glossy two-band gelatinous cyan-teal shading (#22979a lit / #13777f shadow), bright yellow-gold wide-set eyes (#febe19) with magenta-rimmed lids, and grass-to-enemy height ratio.",
+      "source": "16-enemy-chuchu-compendium.png",
+      "path": "references/ref-016-16-enemy-chuchu-compendium.png",
+      "sha256": "394df2e8084a59151192745e4bfa42e0ebcc2f3efb828e4c4f54a548dee35f7e",
+      "inspection": "inspected"
+    },
+    {
+      "id": "ref-017",
+      "kind": "document",
+      "priority": 17,
+      "role": "reference-provenance-index",
+      "authority": [
+        "provenance",
+        "scope"
+      ],
+      "notes": "Repository reference README documenting Zelda Wiki source URLs, git-ignore policy, and the core scope boundary: match BotW palette, light, materials, silhouettes, and VFX language while keeping top-down survivors mechanics and camera.",
+      "source": "README.md",
+      "path": "references/ref-017-readme.md",
+      "sha256": "7fb34d691e640f528f1034aa386810e058213f1dd1fbc4deb975f67bd78ee7dc",
+      "inspection": "inspected"
+    }
+  ],
+  "generation": {
+    "enabled": false,
+    "budget_usd": 0
+  },
+  "notes": [
+    "All 16 BotW reference images (ref-001 through ref-016) and provenance README (ref-017) were directly inspected via read_file and sampled with r2g.media.palette into analysis/palette-samples.json.",
+    "Reference images are copyrighted by Nintendo, used strictly as local visual authority, and git-ignored from commits."
+  ]
+}

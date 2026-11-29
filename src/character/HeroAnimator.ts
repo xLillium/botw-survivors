@@ -9,6 +9,7 @@ import {
   RigPose,
 } from './HeroRig';
 import { CollisionSphere, SpringChain, SpringValue } from './SpringPhysics';
+import { rng, rngRange } from '../utils/rng';
 
 // Smooth easing curves for expressive, non-mechanical timing
 function easeOutCubic(t: number): number {
@@ -1391,7 +1392,7 @@ export class HeroAnimator {
           this.pendingDoubleBlink = false;
           this.blinkTimer = 0.12;
         } else {
-          this.blinkTimer = 2.6 + Math.random() * 2.8;
+          this.blinkTimer = rngRange(2.6, 5.4);
         }
         return 0;
       }
@@ -1404,7 +1405,7 @@ export class HeroAnimator {
     this.blinkTimer -= dt;
     if (this.blinkTimer <= 0) {
       this.blinkProgress = 0;
-      this.pendingDoubleBlink = Math.random() < 0.24;
+      this.pendingDoubleBlink = rng() < 0.24;
     }
     return 0;
   }
@@ -1412,9 +1413,9 @@ export class HeroAnimator {
   private updateEarTwitch(dt: number): void {
     this.earTwitchTimer -= dt;
     if (this.earTwitchTimer <= 0) {
-      this.earTwitchTimer = 2.8 + Math.random() * 3.8;
+      this.earTwitchTimer = rngRange(2.8, 6.6);
       this.earTwitchAmount = 1.0;
-      this.earTwitchSide = Math.random() < 0.35 ? 0 : Math.random() < 0.5 ? 1 : -1;
+      this.earTwitchSide = rng() < 0.35 ? 0 : rng() < 0.5 ? 1 : -1;
     }
     if (this.earTwitchAmount > 0) {
       this.earTwitchAmount = Math.max(0, this.earTwitchAmount - dt * 5.2);

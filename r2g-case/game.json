@@ -1,0 +1,120 @@
+{
+  "status": "ready",
+  "premise": "Hyrule Survivors: Wild Echoes is a 3D Breath-of-the-Wild-styled browser survivors game set on an 80-unit circular Hyrule Field arena. The player pilots the Champion from an elevated ~48-degree top-down camera, dodging escalating monster waves across Morning, Noon, Dusk, and Blood Moon phases while auto-firing up to 6 upgradable Sheikah/Hyrule weapons, collecting XP gems and relics, evolving weapons, and surviving 10 minutes (600s) through Hinox and Ancient Stalker Guardian boss encounters.",
+  "actions": [
+    {
+      "name": "Move",
+      "controls": "WASD / Arrow keys, optional pointer-follow mode, or mobile touch drag",
+      "effect": "360-degree ground movement across Hyrule Field with obstacle sliding and soft circular arena boundary clamping (radius 80).",
+      "observed_or_authored": "authored"
+    },
+    {
+      "name": "Wind Dash",
+      "controls": "Space or Shift (tap)",
+      "effect": "Consumes 30 stamina (0.55s cooldown) for a 0.34s high-speed burst (2.55x move speed) with invulnerability frames (0.42s), dash weapon burst, dust trail, and FOV punch.",
+      "observed_or_authored": "authored"
+    },
+    {
+      "name": "Sprint",
+      "controls": "Hold Shift while moving (stamina > 8)",
+      "effect": "Increases movement speed by 24% while draining 14 stamina/sec, visualized via hero-adjacent green stamina wheel.",
+      "observed_or_authored": "authored"
+    },
+    {
+      "name": "Select Blessing / Upgrade",
+      "controls": "Click upgrade card or press hotkeys 1, 2, 3 during level-up",
+      "effect": "Grants or upgrades a Weapon (max Lv 8), Relic (max Lv 5), or Weapon Evolution (Lv 8 weapon + synergy relic), then immediately resumes gameplay.",
+      "observed_or_authored": "authored"
+    },
+    {
+      "name": "Pause / Audio / Showcase Controls",
+      "controls": "Esc / P pause, M mute, title screen Hero Showcase orbit/animation controls",
+      "effect": "Cleanly freezes simulation timers during pause/modals, toggles WebAudio SFX/music, or opens the Hero Showcase inspection mode.",
+      "observed_or_authored": "authored"
+    }
+  ],
+  "loop": {
+    "goal": "Survive 10 minutes (600s) of escalating monster hordes, Blood Moon sieges, and boss battles in Hyrule Field while forging an evolved arsenal of 6 weapons and 6 relics.",
+    "success": "Reaching 600 seconds of run time triggers the Victory phase with full run summary (kills, rupees, level, weapon DPS breakdown) and instant replay.",
+    "failure_or_pressure": "Contact with enemies, enemy projectiles, or boss attacks drains Hero HP (hearts) with brief invulnerability frames; reaching 0 HP transitions to Game Over. Rising Blood Moons accelerate spawn cadence (+32% faster interval), boost enemy HP/speed, and unleash elites and bosses.",
+    "restart": "Selecting Play Again / Restart or calling window.__game.startGame() cleanly resets player stats, arena position, wave schedule, biome phase (back to Morning), enemies, projectiles, pickups, progression (Traveler's Broadsword Lv 1), and HUD state with zero leftover entities."
+  },
+  "mechanics": [
+    {
+      "name": "Auto-Attacking Arsenal & Synergy Evolutions",
+      "observed_or_authored": "authored (survivors auto-fire loop using observed BotW Sheikah/Hyrule motifs)",
+      "details": "Starts with Traveler's Broadsword Lv 1; up to 6 weapons (broadsword, boomerang, bomb, orbiter, lightning, whirlwind, max Lv 8) and 6 passive relics (heartyElixir, hylianBoots, staminaVessel, barbarianBand, magnetRune, ancientCore, max Lv 5). Pairing a Lv 8 weapon with its synergy relic unlocks its evolved form (e.g., Skyward Master Blade, Ancient Core Barrage, Urbosa's Fury, Revali's Hurricane)."
+    },
+    {
+      "name": "XP Gems, Pickups & Shrine Treasure Chests",
+      "observed_or_authored": "authored",
+      "details": "Slain enemies drop magnetized XP gems (xpToNext = round(12 + level*9 + level^1.32*3.2)), hearts, and rupees. Defeating Elites and Bosses drops Shrine Treasure Chests granting bonus rupees and prioritizing available evolutions or owned upgrades."
+    },
+    {
+      "name": "Dynamic Biome & Blood Moon Escalation",
+      "observed_or_authored": "authored pacing + observed BotW Morning/Noon/Blood Moon visual states",
+      "details": "WaveDirector drives continuous capped spawns (up to 110 active in current WaveDirector, budget target up to 300 pooled enemies at 60 fps) plus 9 scripted milestones transitioning Morning -> Noon (105s) -> Hinox Boss (150s) -> Akkala Amber Dusk (210s) -> Blood Moon (270s) -> Ancient Stalker Guardian Boss (360s) -> Crimson Eclipse Blood Moon (450s) -> Black Hinox Boss (510s)."
+    },
+    {
+      "name": "Kinesthetic Combat Feedback",
+      "observed_or_authored": "authored (paired with observed BotW impact flash/explosion VFX from ref-009, ref-011)",
+      "details": "Directional broadsword crescent sweeps, hit-stop micro-freezes, squared-trauma camera shake, enemy hit-flash and knockback, pooled floating damage/crit numbers, and procedural WebAudio SFX + adaptive phase music."
+    },
+    {
+      "name": "Deterministic Debug & QA Harness",
+      "observed_or_authored": "authored",
+      "details": "window.__game exposes startGame, openShowcase, exitShowcase, triggerLevelUp, selectUpgrade, openChest, spawnWave, triggerBloodMoon, setPlayerInvulnerable, and getState for reproducible QA captures across all game phases."
+    }
+  ],
+  "invariants": [
+    "All game phases (title, playing, levelup, chest, paused, gameover, victory, showcase) transition cleanly; simulation dt and wave timers freeze during modal/pause states.",
+    "Restarting a run clears every active enemy, projectile, pickup, damage number, banner, and Blood Moon override, restoring Morning biome and Broadsword Lv 1.",
+    "Player and enemies remain smoothly constrained within the circular Hyrule Field arena (radius 80 / spawn clamp 78) and terrain ground height getGroundHeight(x, z).",
+    "Visual readability order (Hero > Enemies & Danger Telegraphs > Pickups > Interactables > Decor) holds across Morning, Noon, Dusk, and Blood Moon at both 1920x1080 and 390x844.",
+    "Performance budget: 60 fps on mid-range laptop iGPU at 1080p, 30+ fps on mid-range phone, <300 draw calls in full swarm, pooled entities/VFX/projectiles, InstancedMesh for repeated grass/flowers, and zero per-frame allocations in hot update loops.",
+    "All runtime rendering uses three.js 0.170 WebGLRenderer APIs; no copyrighted reference images are bundled into src/ or dist/."
+  ],
+  "levels": [
+    {
+      "id": "phase-1-morning",
+      "name": "Great Plateau Morning (0:00 - 1:45)",
+      "biome": "morning",
+      "highlights": "Opening Blue Chuchu & Bokoblin pack, Boko Raiders (35s) with Fire Chuchus, Keese V-Formation Swarm & Electric Chuchus (70s)."
+    },
+    {
+      "id": "phase-2-noon",
+      "name": "Korok Woodland Noon (1:45 - 3:30)",
+      "biome": "noon",
+      "highlights": "Stal-Knights & Elite Bokoblin (105s), first Boss encounter: Hinox, Tyrant of the Great Plateau (150s)."
+    },
+    {
+      "id": "phase-3-dusk",
+      "name": "Akkala Amber Dusk (3:30 - 4:30)",
+      "biome": "dusk",
+      "highlights": "Wizzrobe casters & Elite Stal-Knight (210s) under warm amber dusk lighting."
+    },
+    {
+      "id": "phase-4-bloodmoon",
+      "name": "The Blood Moon Rises (4:30 - 6:00)",
+      "biome": "bloodmoon",
+      "highlights": "Crimson sky/fog, black ash, red enemy rims, accelerated spawns, Stal-Knight ring + Keese + Fire Chuchu surge (270s)."
+    },
+    {
+      "id": "phase-5-guardian",
+      "name": "Relic of Calamity (6:00 - 7:30)",
+      "biome": "dusk",
+      "highlights": "Ancient Stalker Guardian Boss + Wizzrobe escorts (360s)."
+    },
+    {
+      "id": "phase-6-eclipse",
+      "name": "Crimson Eclipse & Final Siege (7:30 - 10:00)",
+      "biome": "bloodmoon",
+      "highlights": "Second Blood Moon with dual elites (450s), Black Hinox Boss (510s), survival climax through Victory (600s)."
+    }
+  ],
+  "assumptions": [
+    "Existing game source lives at workspace root (src/, public/, index.html) rather than inside r2g-case/app/; r2g-case serves as the reference-to-game visual & gameplay contract ledger for the workspace.",
+    "All visual assets, terrain, hero, enemies, VFX, and audio remain procedural unless explicitly expanded with CC0 or self-generated assets in public/assets/.",
+    "Performance validation requires a headed browser on a real GPU; headless SwiftShader captures verify layout, palette, silhouettes, and state transitions only."
+  ]
+}

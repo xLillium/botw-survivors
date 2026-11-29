@@ -1,0 +1,557 @@
+{
+  "status": "locked",
+  "anchors": [
+    {
+      "reference_id": "ref-001",
+      "governs": "Morning sky gradient, blue-grey aerial perspective haze, soft sun bloom, layered tree foliage green",
+      "notes": "Observed primary anchor for morning atmosphere and distance desaturation."
+    },
+    {
+      "reference_id": "ref-002",
+      "governs": "Elevated meadow ground palette (yellow-green grass, warm ochre dirt paths), sparse prop spacing, figure-ground readability",
+      "notes": "Observed primary anchor for top-down battlefield floor color and contrast budget."
+    },
+    {
+      "reference_id": "ref-003",
+      "governs": "Noon sunlight intensity, saturated sky-to-sand contrast, cool cast shadows, chunky painted wood/fabric props",
+      "notes": "Observed anchor for Noon biome lighting and prop silhouette solidity."
+    },
+    {
+      "reference_id": "ref-004",
+      "governs": "Dark teal Sheikah stone masonry, concentric carved patterns, glowing cyan lantern/glyph emission",
+      "notes": "Observed anchor for Sheikah architecture and stone-to-emissive contrast."
+    },
+    {
+      "reference_id": "ref-005",
+      "governs": "Sheikah cyan energy beam columns, warm amber-orange constellation accent lamps, warm-grey carved pedestals",
+      "notes": "Observed anchor for Sheikah secondary orange accents and shrine beacon beams."
+    },
+    {
+      "reference_id": "ref-006",
+      "governs": "Glowing cyan Sheikah ground rune circle on grass/dirt, sunlit Link tunic readability, top-left red heart row",
+      "notes": "Observed direct anchor for the arena spawn/shrine rune ring and hero contrast over terrain."
+    },
+    {
+      "reference_id": "ref-007",
+      "governs": "Bokoblin proportions, hunchbacked silhouettes, red vs blue enemy tier color coding, wooden camp structures",
+      "notes": "Observed anchor for melee mob readability and enemy palette hierarchy."
+    },
+    {
+      "reference_id": "ref-008",
+      "governs": "Green Lizalfos silhouette/palette, minimal corner-anchored HUD, dark translucent corner glass, orange-red threat indicator",
+      "notes": "Observed anchor for minimal HUD footprint and high-contrast danger markers."
+    },
+    {
+      "reference_id": "ref-009",
+      "governs": "Combat hit/parry cyan-white flash VFX, crisp radial impact lines, ground shadow value on sunlit grass",
+      "notes": "Observed anchor for melee combat impact clarity (third-person camera is NOT copied)."
+    },
+    {
+      "reference_id": "ref-010",
+      "governs": "Hero cel-shading bands, Champion's Tunic cyan-blue with white embroidery, golden hair, matte leather straps, warm rim light",
+      "notes": "Observed anchor for hero material treatment and cel light wrap."
+    },
+    {
+      "reference_id": "ref-011",
+      "governs": "Ancient Stalker Guardian silhouette, cyan laser core/beam, layered fire explosion VFX (hot white core, orange flame, dark smoke)",
+      "notes": "Observed anchor for Guardian boss visual design and bomb/blast VFX."
+    },
+    {
+      "reference_id": "ref-012",
+      "governs": "Hinox boss scale (~4x hero height), umber-burgundy painterly hide, focal yellow-gold cyclops eye",
+      "notes": "Observed anchor for boss silhouette dominance and color contrast."
+    },
+    {
+      "reference_id": "ref-013",
+      "governs": "Blood Moon crimson-plum overcast sky, molten red-orange lunar disc, red bloom halo, black ash flecks",
+      "notes": "Observed primary anchor for Blood Moon sky dome and rising ash atmosphere."
+    },
+    {
+      "reference_id": "ref-014",
+      "governs": "Blood Moon dense crimson distance fog and wide red moon bloom falloff",
+      "notes": "Observed anchor for Blood Moon fog tint and bloom saturation."
+    },
+    {
+      "reference_id": "ref-015",
+      "governs": "Blood Moon deep plum ambient fill, crimson-red enemy rim light, glowing red enemy eyes, floating black ash",
+      "notes": "Observed anchor for keeping enemies threatening and legible during Blood Moon."
+    },
+    {
+      "reference_id": "ref-016",
+      "governs": "Blue Chuchu teardrop blob silhouette, glossy two-band gelatinous cyan-teal shading, wide golden eyes, grass scale",
+      "notes": "Observed anchor for Chuchu enemy material contrast (glossy blob vs matte world)."
+    },
+    {
+      "reference_id": "ref-017",
+      "governs": "Reference provenance and explicit scope boundary between BotW visual authority and top-down survivors gameplay",
+      "notes": "Observed project scope document."
+    }
+  ],
+  "palette": [
+    {
+      "role": "sky_zenith_morning",
+      "hex": "#8cbcce",
+      "reference_id": "ref-001",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.25, 0.08],
+      "coverage": "High in title/vista sky (~20%); off-frame or horizon-glimpsed in top-down gameplay",
+      "contrast_notes": "Soft, desaturated cerulean-teal zenith; never neon blue so foreground hero tunic stays brighter."
+    },
+    {
+      "role": "sky_zenith_noon",
+      "hex": "#9ec3cb",
+      "reference_id": "ref-003",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.82, 0.14],
+      "coverage": "Sky dome zenith during Noon biome phase",
+      "contrast_notes": "Slightly brighter, cleaner daytime sky than morning; pairs with cool sky hemisphere fill."
+    },
+    {
+      "role": "sky_horizon_warm",
+      "hex": "#f0e6c4",
+      "reference_id": "ref-001",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.72, 0.22],
+      "coverage": "Low horizon band (~10% in title/showcase) and directional sun tint",
+      "contrast_notes": "Warm creamy sunlit glow softening the horizon transition and giving highlights a golden cast."
+    },
+    {
+      "role": "aerial_haze_blue_grey",
+      "hex": "#70a3aa",
+      "reference_id": "ref-001",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.45, 0.42],
+      "coverage": "Distance fog and far perimeter ridges (~15% in vista, arena edges in gameplay)",
+      "contrast_notes": "Blue-grey atmospheric fog that knocks back distant props and arena edges without pure grey mud."
+    },
+    {
+      "role": "meadow_grass_yellow_green",
+      "hex": "#aaa24b",
+      "reference_id": "ref-002",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.35, 0.45],
+      "coverage": "Primary battlefield floor (~55-65% of gameplay viewport)",
+      "contrast_notes": "Mid-low saturation warm yellow-green meadow base; deliberately restrained so cyan hero tunic, red/dark enemies, and bright pickups pop cleanly."
+    },
+    {
+      "role": "ochre_dirt_path",
+      "hex": "#987849",
+      "reference_id": "ref-002",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.18, 0.78],
+      "coverage": "Worn paths, shrine approaches, and terrain patches (~15-20% of ground)",
+      "contrast_notes": "Warm earthy ochre blending organically into grass; breaks up visual monotony without adding high-frequency noise."
+    },
+    {
+      "role": "tree_foliage_canopy",
+      "hex": "#458557",
+      "reference_id": "ref-001",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.28, 0.72],
+      "coverage": "Tree crowns and perimeter groves (~8-12% of scene)",
+      "contrast_notes": "Deeper, cooler painted green than meadow grass to frame arena edges and anchor landmarks."
+    },
+    {
+      "role": "ruin_stone_warm",
+      "hex": "#b77e37",
+      "reference_id": "ref-002",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.4, 0.8],
+      "coverage": "Ruined walls, columns, and weathered masonry props (~4-6%)",
+      "contrast_notes": "Warm sunlit sandstone/ochre blocks paired with cool blue-slate shadow planes."
+    },
+    {
+      "role": "sheikah_stone_dark_teal",
+      "hex": "#2c5b6d",
+      "reference_id": "ref-004",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.42, 0.56],
+      "coverage": "Shrine monoliths, pedestals, ancient towers, and Guardian trim (~3-5%)",
+      "contrast_notes": "Low-value dark teal stone providing maximum luminance contrast behind glowing Sheikah cyan runes."
+    },
+    {
+      "role": "sheikah_cyan_emissive",
+      "hex": "#5be1ff",
+      "reference_id": "ref-006",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.36, 0.72],
+      "coverage": "Spawn rune ring, Sheikah weapons/bombs, shrine beacons, XP/UI highlights (<3%)",
+      "contrast_notes": "Signature emissive cyan with soft bloom (paired with #38e8ff UI token and white-cyan core #e4fffc); immediately signals ancient magic and interactables."
+    },
+    {
+      "role": "sheikah_orange_accent",
+      "hex": "#fea900",
+      "reference_id": "ref-005",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.04, 0.545],
+      "coverage": "Secondary shrine constellation nodes, dormant glyphs, chest accents (<1%)",
+      "contrast_notes": "Warm amber-orange complement to Sheikah cyan; reserved for shrine accents and treasure cues."
+    },
+    {
+      "role": "link_tunic_cyan_blue",
+      "hex": "#209dd2",
+      "reference_id": "ref-010",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.38, 0.52],
+      "coverage": "Hero torso focal mass (~1-2% of gameplay screen, highest readability priority)",
+      "contrast_notes": "Crisp Champion's Tunic cyan-blue (brightening to #00b6f4 in direct sun as in ref-006); strong hue separation from yellow-green grass, ochre dirt, and red/umber enemies."
+    },
+    {
+      "role": "link_hair_gold",
+      "hex": "#765e1e",
+      "reference_id": "ref-010",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.32, 0.12],
+      "coverage": "Hero head crown (<0.5%, top-down readability landmark)",
+      "contrast_notes": "Warm honey-gold hair (shadowed #765e1e to sunlit golden highlight) forming a high-contrast cap above the cyan-blue tunic from overhead."
+    },
+    {
+      "role": "bokoblin_red",
+      "hex": "#d05d30",
+      "reference_id": "ref-007",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.37, 0.52],
+      "coverage": "Common melee raiders across waves",
+      "contrast_notes": "Warm vermilion-terracotta hide (brightening to #e55e00 on lit planes in ref-009); contrasts clearly against yellow-green grass and cyan hero."
+    },
+    {
+      "role": "bokoblin_blue",
+      "hex": "#578c7f",
+      "reference_id": "ref-007",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.66, 0.48],
+      "coverage": "Higher-tier / elite Bokoblin variant",
+      "contrast_notes": "Muted dark teal-slate body distinguished from Champion's Tunic by lower luminance, hunched silhouette, and pale snout/ears."
+    },
+    {
+      "role": "lizalfos_green",
+      "hex": "#3b5435",
+      "reference_id": "ref-008",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.79, 0.54],
+      "coverage": "Agile reptile archetype reference palette",
+      "contrast_notes": "Deep olive-forest green scales separated from lighter yellow-green grass by darker value, coiled tail silhouette, and pale belly/horn."
+    },
+    {
+      "role": "chuchu_cyan_blue",
+      "hex": "#22979a",
+      "reference_id": "ref-016",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.66, 0.35],
+      "coverage": "Early-wave slime swarms",
+      "contrast_notes": "Glossy gelatinous cyan-teal (#22979a lit / #13777f shadow) with bright yellow-gold eyes (#febe19); differs from hero tunic via greener teal hue, rounded teardrop silhouette, and high gloss."
+    },
+    {
+      "role": "hinox_umber",
+      "hex": "#7f5a53",
+      "reference_id": "ref-012",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.64, 0.6],
+      "coverage": "Boss focal silhouette (~4-6% during boss encounters)",
+      "contrast_notes": "Dusty umber-burgundy hide with darker shadow patches and high-contrast yellow-gold cyclops eye (#c3be65) as unmistakable weakpoint focal cue."
+    },
+    {
+      "role": "bloodmoon_sky_crimson",
+      "hex": "#6b3139",
+      "reference_id": "ref-013",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.2, 0.4],
+      "coverage": "Sky dome overcast base during Blood Moon phase",
+      "contrast_notes": "Muted wine-crimson sky keeping the bright molten lunar disc (#ff5100) and red clouds dominant without washing out the battlefield."
+    },
+    {
+      "role": "bloodmoon_fog_crimson",
+      "hex": "#aa2725",
+      "reference_id": "ref-014",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.25, 0.5],
+      "coverage": "Distance fog and atmospheric veil during Blood Moon",
+      "contrast_notes": "Saturated crimson distance haze tinted with deep plum ambient (#521a34 from ref-015) so distant terrain recedes into ominous red gloom."
+    },
+    {
+      "role": "bloodmoon_rim_red",
+      "hex": "#d70012",
+      "reference_id": "ref-015",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.22, 0.64],
+      "coverage": "Enemy rim lights, glowing eyes, and Blood Moon accents (<3%)",
+      "contrast_notes": "High-saturation crimson-red Fresnel rim and glowing eyes that carve enemy silhouettes out of dark Blood Moon lighting."
+    },
+    {
+      "role": "danger_telegraph_orange_red",
+      "hex": "#fd7000",
+      "reference_id": "ref-008",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.677, 0.285],
+      "coverage": "Enemy attack telegraphs, boss danger zones, target markers, fire blasts (<3%)",
+      "contrast_notes": "Saturated warm orange-red (matching #ff6e00 in ref-009 and #ff873c explosion fire in ref-011); reserved exclusively for hostile danger, telegraphs, and fire VFX."
+    },
+    {
+      "role": "heart_red",
+      "hex": "#ff3f3f",
+      "reference_id": "ref-006",
+      "observed_or_authored": "observed",
+      "sampled_uv": [0.052, 0.053],
+      "coverage": "Top-left HUD health hearts and heart pickups (<1%)",
+      "contrast_notes": "Clean iconic Zelda crimson-red heart fill (matching #ff3931 in ref-008); unmistakable against both sunlit meadow and dark HUD glass."
+    },
+    {
+      "role": "ui_dark_panel",
+      "hex": "#101419",
+      "reference_id": null,
+      "observed_or_authored": "authored",
+      "sampled_uv": null,
+      "coverage": "Translucent modal/HUD panels at ~78-88% opacity (adapted from ref-008 dark slate minimap glass)",
+      "contrast_notes": "Authored darker slate glass (#101419 at 0.78 alpha, src/ui/styles.css:6) than ref-008's stone-tinted minimap (#495450) to guarantee crisp readability for serif text and upgrade cards over bright top-down grass."
+    },
+    {
+      "role": "ui_gold_serif",
+      "hex": "#e9c46a",
+      "reference_id": null,
+      "observed_or_authored": "authored",
+      "sampled_uv": null,
+      "coverage": "Panel borders, corner filigree, serif titles, level-up headers, boss/victory accents (<2%)",
+      "contrast_notes": "Authored warm antique gold (#e9c46a with #fae3a2 highlight, src/ui/styles.css:8-9) providing high contrast (>9:1) on #101419 dark panels."
+    },
+    {
+      "role": "ui_stamina_green",
+      "hex": "#38e56e",
+      "reference_id": null,
+      "observed_or_authored": "authored",
+      "sampled_uv": null,
+      "coverage": "Hero-adjacent circular stamina wheel during dash/sprint (<0.5%)",
+      "contrast_notes": "Authored vibrant emerald-lime stamina wheel token (src/ui/styles.css:15) matching BotW's radial green stamina gauge language."
+    }
+  ],
+  "identity": [
+    {
+      "subject": "Hero (Champion / Link)",
+      "observed_or_authored": "observed (visual identity) + authored (procedural low-poly rig & top-down readability boost)",
+      "references": ["ref-006", "ref-008", "ref-009", "ref-010"],
+      "landmarks": [
+        "Bright cyan-blue Champion's Tunic (#209dd2 / #00b6f4) with crisp white Hylian motif",
+        "Golden blonde hair with distinct side bangs and rear ponytail (high-contrast overhead silhouette)",
+        "Brown leather cross-strap, belt, boots, pale hylian trousers, and back-slung shield/weapon",
+        "Clear ~1.7-unit hero proportion keeping head, tunic, and sweeping blade legible at both 1920x1080 and 390x844"
+      ]
+    },
+    {
+      "subject": "Chuchu Swarmers (Blue, Fire, Electric)",
+      "observed_or_authored": "observed (Blue Chuchu shape/gloss/eyes from ref-016) + authored (Fire/Electric elemental palette variants)",
+      "references": ["ref-016"],
+      "landmarks": [
+        "Rounded, squat gelatinous teardrop blob silhouette that squashes and stretches when hopping",
+        "Oversized wide-set bright yellow-gold eyes (#febe19) with magenta-rimmed lids and dark pupil",
+        "Distinctive glossy two-band cel surface so blobs read differently from matte grass"
+      ]
+    },
+    {
+      "subject": "Bokoblin Raiders",
+      "observed_or_authored": "observed (silhouette, ears, snout, red/blue coding) + authored (procedural mesh & elite scaling)",
+      "references": ["ref-007", "ref-009", "ref-015"],
+      "landmarks": [
+        "Chunky, hunchbacked, wide-shouldered goblin stance with bowed legs",
+        "Large pointed ears, short head horn, pale upturned pig-like snout, glowing eyes",
+        "Terracotta-red (#d05d30) base tier and muted slate-teal (#578c7f) elite/upgraded tier carrying wooden clubs/blades"
+      ]
+    },
+    {
+      "subject": "Aerial, Undead & Caster Mobs (Keese, Stal-Knight, Wizzrobe)",
+      "observed_or_authored": "authored (survivors enemy roster archetypes aligned to BotW silhouette and palette rules)",
+      "references": ["ref-007", "ref-008", "ref-015"],
+      "landmarks": [
+        "Keese: dark winged bat silhouette in V-formations with single glowing eye",
+        "Stal-Knight: pale bone skeletal silhouette with glowing eye sockets and rusted blade/shield",
+        "Wizzrobe: floating hooded robe silhouette with elemental wand and bright orange-red/elemental cast telegraph"
+      ]
+    },
+    {
+      "subject": "Bosses (Hinox & Ancient Stalker Guardian)",
+      "observed_or_authored": "observed (silhouettes, scale ratio, focal eye, leg structure) + authored (survivors boss attack telegraphs & arena bounds)",
+      "references": ["ref-002", "ref-011", "ref-012"],
+      "landmarks": [
+        "Hinox: massive towering ~4x hero height giant, dusty umber-burgundy hide (#7f5a53), broad swinging arms, unmistakable large golden cyclops eye (#c3be65)",
+        "Ancient Stalker Guardian: carved dark pottery dome with Sheikah spiral reliefs, six articulated segmented legs, glowing cyan targeting eye and white-cyan laser beam (#e4fffc)"
+      ]
+    },
+    {
+      "subject": "Sheikah Spawn Gate & World Landmarks",
+      "observed_or_authored": "observed (Shrine/Travel Gate design, ruined stone, trees) + authored (circular 80-unit Hyrule Field survivors arena layout)",
+      "references": ["ref-002", "ref-004", "ref-005", "ref-006"],
+      "landmarks": [
+        "Center glowing Sheikah Travel Gate rune ring (#5be1ff) embedded cleanly in meadow grass",
+        "Sparse weathered sandstone ruins (#b77e37), dark teal Sheikah monoliths (#2c5b6d) with cyan/orange glyphs, and painterly tree clusters framing open fighting lanes"
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "category": "Cel-Shaded Characters & Cloth",
+      "observed_or_authored": "observed (ref-009, ref-010) + authored (Three.js custom toon shader implementation)",
+      "spec": "Soft two-to-three-band toon shading with smooth terminator, warm sunlit key wrap, cool sky fill in shadows (never pure black), subtle Fresnel rim light, matte roughness (no plastic PBR specular sheen)."
+    },
+    {
+      "category": "Meadow Terrain, Grass & Foliage",
+      "observed_or_authored": "observed (ref-001, ref-002, ref-007) + authored (instanced grass blades & procedural vertex-tinted ground)",
+      "spec": "Painterly matte yellow-green grass (#aaa24b) blending into warm ochre dirt paths (#987849); instanced grass blades tinted from terrain ground color at root to sunlit yellow-green tips to prevent noisy grass-ground seams; wind wave sway across field."
+    },
+    {
+      "category": "Weathered Ruins & Dark Teal Sheikah Stone",
+      "observed_or_authored": "observed (ref-002, ref-004, ref-005)",
+      "spec": "Matte chunky faceted stone with soft bevel highlights; ruins use warm sandstone (#b77e37) with cool shadow faces; Sheikah structures use dark teal stone (#2c5b6d) with emissive cyan (#5be1ff) and warm orange (#fea900) recessed glyphs."
+    },
+    {
+      "category": "Gelatinous & Elemental Enemies (Chuchu)",
+      "observed_or_authored": "observed (ref-016)",
+      "spec": "Controlled stylized glossy rim and crisp two-band specular cap on gelatinous cyan-teal body (#22979a / #13777f), intentionally contrasting with matte terrain and cloth."
+    },
+    {
+      "category": "Combat, Sheikah & Explosion VFX",
+      "observed_or_authored": "observed (ref-005, ref-006, ref-009, ref-011) + authored (survivors weapon pool VFX)",
+      "spec": "Emissive cyan-white cores with soft bloom for Sheikah runes, lasers, and sword arcs; layered hot-white core -> warm orange flame (#ff873c) -> dark smoke puffs for bombs/explosions; crisp orange-red (#fd7000) ground rings for enemy danger telegraphs."
+    },
+    {
+      "category": "Ambient Decor Particles",
+      "observed_or_authored": "observed (ref-010 warm motes, ref-013/ref-015 Blood Moon ash) + authored (readability budget cap)",
+      "spec": "Low-opacity, small-scale drifting pollen/petals in daylight and black ash flecks with sparse crimson embers in Blood Moon; strictly capped in brightness and size so decor never competes with enemies or pickups."
+    }
+  ],
+  "lighting": {
+    "shading_model": {
+      "observed_or_authored": "observed (ref-001, ref-002, ref-009, ref-010) + authored (Three.js 0.170 WebGLRenderer PCFSoftShadowMap, LinearToneMapping exposure ~1.04)",
+      "rules": [
+        "Two-to-three-band painterly cel lighting: warm directional sun key + cool sky hemisphere fill + subtle Fresnel rim.",
+        "No pure black shadows; shadowed faces carry cool blue-teal or slate tint in daylight and deep plum-crimson during Blood Moon.",
+        "Atmospheric distance fog shifts per biome phase to enforce aerial perspective without washing out foreground readability.",
+        "Readability luminance/saturation order strictly preserved under every lighting phase: Hero > Enemies & Danger Telegraphs > Pickups > Interactables > Decor."
+      ]
+    },
+    "phases": {
+      "morning": {
+        "observed_or_authored": "observed (ref-001, ref-002)",
+        "sky_zenith": "#8cbcce",
+        "sky_horizon": "#f0e6c4",
+        "fog_color": "#70a3aa",
+        "key_light": "Warm low-angle morning sun casting soft long shadows across yellow-green meadow",
+        "fill_light": "Cool sky-blue hemisphere fill with soft horizon bloom"
+      },
+      "noon": {
+        "observed_or_authored": "observed (ref-003, ref-009)",
+        "sky_zenith": "#9ec3cb",
+        "sky_horizon": "#e4d49a",
+        "fog_color": "#8298a3",
+        "key_light": "High bright neutral-warm sun with crisp cool cast shadows and clear grass-dirt separation",
+        "fill_light": "Bright cerulean sky fill keeping shadowed sides lifted and painterly"
+      },
+      "dusk": {
+        "observed_or_authored": "authored (Akkala Amber Dusk transition bridging BotW daylight refs and Blood Moon refs)",
+        "sky_zenith": "#5a5c7a",
+        "sky_horizon": "#f2a45a",
+        "fog_color": "#8c686e",
+        "key_light": "Low warm amber directional sun casting long warm-edged highlights",
+        "fill_light": "Cool violet-slate sky fill preparing visual contrast for the approaching Blood Moon"
+      },
+      "bloodmoon": {
+        "observed_or_authored": "observed (ref-013, ref-014, ref-015)",
+        "sky_zenith": "#6b3139",
+        "sky_horizon": "#aa2725",
+        "fog_color": "#aa2725",
+        "key_light": "Ominous crimson moonlight with molten red-orange lunar disc (#ff5100) and red bloom",
+        "fill_light": "Deep plum-crimson ambient (#521a34) paired with strong crimson-red rim lights (#d70012) and glowing eyes on enemies plus black ash particles"
+      }
+    }
+  },
+  "camera": {
+    "gameplay": {
+      "observed_or_authored": "authored (deliberate genre departure from BotW third-person camera in ref-008/ref-009)",
+      "projection": "PerspectiveCamera, FOV 46.5 deg baseline (50.5 deg during dash, 43 deg during modal zoom)",
+      "framing": "Elevated ~48-degree pitch top-down/isometric action follow camera (height ~15.4, back ~13.6 units) with velocity look-ahead clamped to +/-3.2 units",
+      "subject_scale": "Hero occupies ~9-12% of vertical frame height at 1080p and remains unmistakable at 390x844 mobile portrait; surrounding ~28x20 world-unit combat arena stays clearly readable for swarm dodging."
+    },
+    "title": {
+      "observed_or_authored": "authored (inspired by Great Plateau vista framing in ref-001)",
+      "projection": "PerspectiveCamera, FOV 40 deg",
+      "framing": "Low-angle sunlit hilltop orbit (distance ~4.9, height ~1.65) framing Hero left-center against Hyrule Field vista and Sheikah landmarks."
+    },
+    "showcase": {
+      "observed_or_authored": "authored",
+      "projection": "PerspectiveCamera, FOV 38 deg",
+      "framing": "360-degree user/auto-orbit studio camera inspecting Hero model, cel shading, weapon visuals, and all 10 animation states."
+    }
+  },
+  "ui": {
+    "observed_elements": [
+      "Minimal corner-anchored HUD footprint keeping center battlefield unobstructed (ref-006, ref-008, ref-009)",
+      "Top-left iconic red heart row (#ff3f3f / #ff3931) representing player health (ref-006, ref-008, ref-009)",
+      "Translucent dark slate glass HUD widget aesthetic (ref-008 bottom-right minimap)",
+      "Orange-red high-contrast threat/target indicator language (ref-008, ref-009)"
+    ],
+    "authored_elements": [
+      "Dark translucent Sheikah Slate panels (#101419 at 78-88% opacity with backdrop blur, gold border #e9c46a at 44% alpha, and SVG corner filigree)",
+      "Gold serif display typography ('Cinzel', Georgia, serif) paired with crisp sans-serif UI readouts ('Segoe UI', system-ui) with tabular numerals",
+      "Full-width slim top Spirit XP bar in glowing Sheikah cyan (#38e8ff) with diamond leading spark",
+      "Top-left Level medallion alongside hearts; top-right timer, kill/rupee counters, mute/pointer toggles; bottom-left compact weapon & relic icon trays",
+      "Hero-adjacent radial green stamina wheel (#38e56e) visible during dash/sprint",
+      "Level-up 3-card blessing modal (hotkeys 1-3), Shrine Chest modal, Boss HP bar, wave banners, and responsive mobile portrait layout (390x844) with touch-friendly virtual controls"
+    ]
+  },
+  "motion": {
+    "observed_principles": [
+      "Expressive heroic action silhouettes with crisp pose readability during slashes, bow draws, and shield blocks (ref-008, ref-009, ref-010)",
+      "Chunky, weighty monster locomotion and oversized windups on Bokoblins and Hinox (ref-007, ref-012)",
+      "Radial speed streaks and cyan flash rings on impact/parry (ref-009) and billowing fire/smoke plumes on explosions (ref-011)",
+      "Drifting floating motes in calm air (ref-010) and rising black ash flakes during Blood Moon (ref-013, ref-015)"
+    ],
+    "authored_kinesthetics": [
+      "Responsive 360-degree movement with snappy acceleration, velocity-aligned facing, and 0.34s Wind Dash with invulnerability frames, FOV punch (+4.6 deg), and dust burst",
+      "Hit-stop micro-freeze on heavy crits/boss kills, decaying squared-trauma micro screen-shake, white hit-flash on damaged enemies, and knockback impulses",
+      "Spring-physics secondary motion on Hero hair/tunic ribbons and swept crescent sword trail ribbons",
+      "Squash-and-stretch hop cycles on Chuchus, V-formation swoops on Keese, and readable telegraph fills before boss/caster attacks"
+    ]
+  },
+  "nonnegotiables": [
+    "[observed] Painterly cel-shaded look with soft 2-3 band toon lighting, warm sun key, cool sky fill, and blue-grey aerial distance haze — zero plastic PBR gloss and zero pure black shadows.",
+    "[observed] Mid-low saturation yellow-green meadow grass (#aaa24b) and warm ochre dirt paths (#987849) so gameplay actors always own the contrast and saturation budget.",
+    "[observed+authored] Strict visual readability hierarchy at 1920x1080 and 390x844: Hero > Enemies & Danger Telegraphs > Pickups > Interactables > Decor.",
+    "[observed] Authentic Sheikah visual language: dark teal stone (#2c5b6d) anchoring emissive cyan runes/beams (#5be1ff / #38e8ff) with soft bloom and warm amber-orange accents (#fea900).",
+    "[observed] Unmistakable Blood Moon atmosphere: crimson-plum sky (#6b3139), saturated crimson fog (#aa2725), molten red lunar disc, black ash particles, crimson enemy rim light (#d70012), and glowing eyes.",
+    "[observed+authored] Minimal corner-anchored HUD with top-left red hearts (#ff3f3f), dark translucent Sheikah panels (#101419), and gold serif titles (#e9c46a) that never crowd the center battlefield.",
+    "[authored] Stable 60 fps target on mid-range laptop iGPU (30+ fps mobile), <300 draw calls in full swarm, pooled entities/VFX/projectiles, instanced grass/flowers, and zero per-frame hot-loop allocations."
+  ],
+  "avoid": [
+    "Plastic PBR highlights, high metalness/low roughness sheen on cloth, grass, or stone.",
+    "Pure black shadows or crushed darks that swallow enemy silhouettes.",
+    "Neon, overly saturated emerald/lime ground planes that fight with the Hero's cyan-blue tunic or pickups.",
+    "Bright or oversized decorative particles (petals, butterflies, motes) that visually compete with XP gems, projectiles, or enemies.",
+    "Copying BotW's third-person over-the-shoulder camera into a top-down horde survivors combat loop.",
+    "Cluttered center-screen HUD panels, generic flat neon-cyberpunk UI, or unreadable tiny text on 390x844 mobile viewports.",
+    "Per-frame THREE.Vector3/Matrix4 allocations or unpooled meshes in gameplay update loops."
+  ],
+  "deliberate_changes": [
+    {
+      "change": "Top-down ~48-degree pitch isometric survivors camera instead of BotW third-person over-shoulder camera",
+      "origin": "authored",
+      "reason": "Survivors gameplay requires 360-degree spatial awareness of incoming waves, telegraphs, and pickup clusters around the Hero."
+    },
+    {
+      "change": "Auto-attacking multi-weapon survivors loop with XP gems, 3-card level-up blessings, relics, and weapon evolutions",
+      "origin": "authored",
+      "reason": "Core genre mechanics of Hyrule Survivors; BotW supplies the visual, material, enemy, and VFX language rather than open-world climbing/durability mechanics."
+    },
+    {
+      "change": "Compressed 10-minute run pacing through Morning -> Noon -> Akkala Amber Dusk -> Blood Moon -> Crimson Eclipse with scripted waves and bosses",
+      "origin": "authored",
+      "reason": "Delivers a complete escalating Hyrule day-to-Blood-Moon arc within a single replayable survivors session."
+    },
+    {
+      "change": "100% procedural 3D geometry, shaders, instanced grass, WebAudio SFX, and adaptive music",
+      "origin": "authored",
+      "reason": "Keeps initial browser load under 3 seconds with zero external copyrighted assets while maintaining BotW cel-shaded silhouettes."
+    },
+    {
+      "change": "Dark translucent Sheikah Slate UI cards (#101419) with gold serif typography (#e9c46a), Spirit XP bar, and mobile pointer/touch controls",
+      "origin": "authored",
+      "reason": "Supports fast level-up decisions, weapon/relic build tracking, and playable phone sessions (390x844) while honoring BotW's restrained corner HUD aesthetic."
+    }
+  ]
+}

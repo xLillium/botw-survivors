@@ -1,0 +1,200 @@
+[
+  {
+    "reference_id": "ref-001",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      3000,
+      1687
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-002",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      1920,
+      1080
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-003",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      1280,
+      720
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-004",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      2000,
+      1125
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-005",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      1920,
+      1080
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-006",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      1920,
+      1080
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-007",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      960,
+      540
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-008",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      1920,
+      1076
+    ],
+    "format": "JPEG",
+    "mode": "RGB",
+    "embedded_icc": true
+  },
+  {
+    "reference_id": "ref-009",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      1280,
+      720
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-010",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      1920,
+      1080
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-011",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      1920,
+      1080
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-012",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      1500,
+      844
+    ],
+    "format": "JPEG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-013",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      1920,
+      1080
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-014",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      1920,
+      1080
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-015",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      1920,
+      1090
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-016",
+    "kind": "image",
+    "inspection": "metadata-read",
+    "size": [
+      280,
+      280
+    ],
+    "format": "PNG",
+    "mode": "RGB",
+    "embedded_icc": false
+  },
+  {
+    "reference_id": "ref-017",
+    "kind": "document",
+    "inspection": "text-preview",
+    "preview": "# BotW art reference\n\nReal *The Legend of Zelda: Breath of the Wild* screenshots, used as the visual-identity\nauthority for this game (reference-to-game workflow). The images are Nintendo's and are\ngit-ignored (`*.png`/`*.jpg` in `.gitignore`): they live on disk for the agent to look at and\nare never committed or shipped. Re-download from the source URLs below if missing.\n\nSource: Zelda Wiki (zeldawiki.wiki), official promotional and in-game screenshots, fetched 2026-11-29.\n\n| File | Shows | Take from it |\n|---|---|---|\n| 01-vista-hyrule-kingdom.png | Great Plateau vista, Hyrule field, Death Mountain | Aerial perspective: distance fades to blue-grey haze, soft sun bloom, low saturation far away |\n| 02-meadow-ranch-ruins.png | Elevated view over ruined ranch meadow, Guardian | Ground palette: yellow-green grass with warm ochre dirt paths, sparse props, readable silhouettes |\n| 03-meadow-dueling-peaks-stable.png | Stable, Link on horse, peaks | Bright noon light, warm sand, saturated sky gradient, chunky painted props |\n| 04-shrine-interior-ja-baij.png | Shrine interior | Sheikah palette: deep teal stone, cyan emissive glyphs, orange accent lamps |\n| 05-shrine-interior-travel-pedestal.png | Travel pedestal light column | Cyan light shaft + bloom; dark stone around a glowing focal point |\n| 06-travel-gate-sheikah.png | Link standing on a glowing Sheikah circle in grass | Direct match for our spawn circle: glow intensity, rune ring, cyan on green |\n| 07-enemies-red-blue-bokoblins.png | Red and blue Bokoblins at camp | Enemy color coding, silhouettes, chunky proportions, wooden camp props |\n| 08-combat-lizalfos.jpg | Link vs Lizalfos, HUD visible | Combat framing, minimal corner HUD, target marker |\n| 09-combat-hud-blocking.png | Link blocking a Bokoblin, HUD hearts top-left | Third-person combat camera distance, shield flash VFX, sparse HUD |\n| 10-combat-bow.png | Close-up Link drawing bow | Character shading: cel-ish skin, painted cloth, rim light, floating motes |\n| 11-combat-guardian-laser.png | Guardian firing, explosions | Explosion VFX: hot white core, orange fire, dark smoke; cyan laser beam |\n| 12-combat-youngest-kin.jpg | Hinox fight in forest | Boss scale vs Link, boss palette |\n| 13-bloodmoon-sky.png | Blood Moon rising | Blood Moon palette: crimson sky, black ash particles, red bloom |\n| 14-bloodmoon-2.png | Blood Moon close | Moon glow falloff, red fog saturation |\n| 15-bloodmoon-monsters.png | Monsters reviving under Blood Moon | Red rim light on enemies, glowing eyes, ash |\n| 16-enemy-chuchu-compendium.png | Chuchu in tall grass (compendium photo) | Chuchu shape, gloss, eye design, grass height relative to enemy |\n\nSource URLs (cdn.wikimg.net/en/zeldawiki/images/...):\n01 7/75/BotW_Hyrule_Kingdom_Promotional_Screenshot.png ·\n02 1/12/BotW_Ranch_Ruins_Promotional_Screenshot.png ·\n03 2/2f/BotW_Dueling_Peaks_Stable_Promotional_Screenshot.png ·\n04 5/56/BotW_Ja_Baij_Shrine_Promotional_Screenshot.png ·\n05 7/78/BotW_Ancient_Shrine_Promotional_Screenshot.png ·\n06 9/90/BotW_Travel_Gate_Promotional_Screenshot.png ·\n07 5/52/BotW_Red_and_Blue_Bokoblins.png ·\n08 2/22/BotW_Link_Lizalfos.jpg ·\n09 2/24/BotW_Blocking.png ·\n10 a/ad/BotW_Link_Firing_Bow_Promotional_Screenshot.png ·\n11 3/33/BotW_Guardian_Firing_Promotional_Screenshot.png ·\n12 4/40/BotW_Youngest_Kin_Battle_Promotional_Screenshot.jpg ·\n13 b/bf/BotW_Blood_Moon.png ·\n14 9/9a/BotW_Blood_Moon_2.png ·\n15 a/ae/BotW_Blood_Moon_Monsters.png ·\n16 a/ae/BotW_Hyrule_Compendium_Chuchu_2.png\n\nNote: BotW is a third-person game; ours is a top-down survivors game. Match palette, light,\nmaterials, silhouettes and VFX language, not the camera.\n"
+  }
+]
