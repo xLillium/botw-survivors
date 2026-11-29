@@ -12,6 +12,7 @@ import {
   createBotWToonMaterial,
   getBarkTexture,
   getGrassBrushTexture,
+  getShrineRuneEmissiveTexture,
   getShrineRuneTexture,
   getStoneBlockTexture,
 } from './ToonShaders';
@@ -214,6 +215,7 @@ export class HyruleProps {
     const barkTex = getBarkTexture();
     const grassTex = getGrassBrushTexture();
     const shrineTex = getShrineRuneTexture();
+    const shrineEmissiveTex = getShrineRuneEmissiveTexture();
 
     // Shared BotW cel-shaded materials
     const stoneMat = this.trackMat(
@@ -240,7 +242,7 @@ export class HyruleProps {
 
     const darkSlateMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#2d4e5c', // BotW dark teal Sheikah stone (#2c5b6d–#364f59)
+        color: '#2a4b59', // BotW dark teal Sheikah stone (ref-004/05)
         map: stoneTex,
         uvScale: 1.0,
         rimStrength: 0.26,
@@ -251,7 +253,7 @@ export class HyruleProps {
 
     const sheikahBaseMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#354e58', // Dark teal-slate Sheikah base/pedestal stone
+        color: '#2f4c58', // Dark teal-slate Sheikah base/pedestal stone
         map: stoneTex,
         uvScale: 1.2,
         rimStrength: 0.24,
@@ -262,7 +264,7 @@ export class HyruleProps {
 
     const sheikahDaisMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#354e58', // Flush ground dais stone (no cutaway under hero)
+        color: '#2d4b58', // Flush dark-teal ground dais stone (no cutaway under hero)
         map: stoneTex,
         uvScale: 1.2,
         rimStrength: 0.22,
@@ -271,22 +273,24 @@ export class HyruleProps {
 
     const sheikahCyanMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#5be1ff',
-        emissive: '#38e8ff',
-        emissiveIntensity: 1.45,
-        pulseSpeed: 2.3,
-        rimStrength: 0.6,
+        color: '#22d8ff',
+        emissive: new THREE.Color(0.04, 1.48, 2.35), // Vivid electric BotW cyan (#5be1ff, low red so bloom never turns silvery)
+        emissiveIntensity: 1.0,
+        pulseSpeed: 2.2,
+        rimStrength: 0.4,
+        toneMapped: false,
       }),
     );
     this.runeGlowMats.push(sheikahCyanMat);
 
     const lanternFlameMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#fea900',
-        emissive: '#e87800',
-        emissiveIntensity: 1.25,
-        pulseSpeed: 4.5,
-        rimStrength: 0.45,
+        color: '#ff9c10', // Warm Sheikah amber-orange accent lamp (ref-004/05)
+        emissive: new THREE.Color(2.9, 1.15, 0.1), // HDR warm orange > 1.4 luminance for bloom
+        emissiveIntensity: 1.0,
+        pulseSpeed: 3.8,
+        rimStrength: 0.35,
+        toneMapped: false,
       }),
     );
     this.runeGlowMats.push(lanternFlameMat);
@@ -295,11 +299,13 @@ export class HyruleProps {
       createBotWToonMaterial(lighting, {
         color: '#ffffff',
         map: shrineTex,
+        emissiveMap: shrineEmissiveTex,
         uvScale: 1.0,
-        emissive: '#22c4e8',
-        emissiveIntensity: 0.28,
-        pulseSpeed: 1.9,
-        rimStrength: 0.16,
+        emissive: new THREE.Color(0.05, 1.55, 2.4), // Electric HDR cyan glyphs only; dark stone stays non-blooming
+        emissiveIntensity: 1.05,
+        pulseSpeed: 1.8,
+        rimStrength: 0.14,
+        toneMapped: false,
       }),
     );
     this.runeGlowMats.push(shrineDiscMat);
@@ -374,7 +380,15 @@ export class HyruleProps {
     this.buildCentralShrinePlaza(sheikahDaisMat, sheikahBaseMat, darkSlateMat, shrineDiscMat, sheikahCyanMat, lanternFlameMat);
 
     // 2. Iconic Showcase Backdrop & Ruined Hyrule Archways / Sheikah Pillars
-    this.buildRuinedArchwaysAndPillars(stoneMat, mossyStoneMat, sheikahBaseMat, darkSlateMat, sheikahCyanMat, mossDrapMat);
+    this.buildRuinedArchwaysAndPillars(
+      stoneMat,
+      mossyStoneMat,
+      sheikahBaseMat,
+      darkSlateMat,
+      sheikahCyanMat,
+      lanternFlameMat,
+      mossDrapMat,
+    );
 
     // 3. Hyrule Wooden Trail Signposts & Ancient Stone Lanterns
     this.buildSignpostsAndLanterns(sheikahBaseMat, darkSlateMat, woodMat, lanternFlameMat);
@@ -434,12 +448,18 @@ export class HyruleProps {
     disc.receiveShadow = true;
     plaza.add(disc);
 
-    // Subtle recessed glowing cyan Sheikah ring encircling the center medallion
-    const runeRingGeo = this.trackGeo(new THREE.TorusGeometry(2.78, 0.05, 6, 48));
+    // Luminous HDR cyan Sheikah rings encircling the Travel Gate medallion (ref-006)
+    const runeRingGeo = this.trackGeo(new THREE.TorusGeometry(2.78, 0.055, 6, 48));
     runeRingGeo.rotateX(Math.PI / 2);
     const runeRing = new THREE.Mesh(runeRingGeo, cyanMat);
-    runeRing.position.y = 0.055;
+    runeRing.position.y = 0.058;
     plaza.add(runeRing);
+
+    const innerRingGeo = this.trackGeo(new THREE.TorusGeometry(2.02, 0.028, 6, 48));
+    innerRingGeo.rotateX(Math.PI / 2);
+    const innerRing = new THREE.Mesh(innerRingGeo, cyanMat);
+    innerRing.position.y = 0.056;
+    plaza.add(innerRing);
 
     // 4 ancient Sheikah Pedestal Monoliths pushed outside the central combat lane (r = 17.0)
     // so early-fight camera framing stays completely unobstructed while preserving plaza landmarks
@@ -501,6 +521,7 @@ export class HyruleProps {
     mossyStoneMat: THREE.Material,
     darkSlateMat: THREE.Material,
     cyanMat: THREE.Material,
+    flameMat: THREE.Material,
     mossDrapMat: THREE.Material,
     brokenRight = true,
   ): void {
@@ -514,6 +535,8 @@ export class HyruleProps {
     const plinthGeo = this.trackGeo(new THREE.BoxGeometry(2.15, 0.85, 2.15));
     const capitalGeo = this.trackGeo(new THREE.BoxGeometry(2.1, 0.65, 2.05));
     const runeBandGeo = this.trackGeo(new THREE.BoxGeometry(1.66, 0.22, 1.66));
+    const sconceFrameGeo = this.trackGeo(new THREE.BoxGeometry(0.46, 0.64, 0.42));
+    const sconceLampGeo = this.trackGeo(new THREE.OctahedronGeometry(0.18, 0));
 
     // Left & right massive temple columns
     for (const side of [-1, 1]) {
@@ -540,6 +563,18 @@ export class HyruleProps {
       const band2 = new THREE.Mesh(runeBandGeo, cyanMat);
       band2.position.set(lx, height * 0.65, 0);
       arch.add(band2);
+
+      // Warm HDR orange Sheikah accent sconces mounted in dark teal stone (ref-004/05)
+      for (const faceZ of [-0.88, 0.88]) {
+        const sconce = new THREE.Mesh(sconceFrameGeo, darkSlateMat);
+        sconce.position.set(lx, 3.35, faceZ);
+        arch.add(sconce);
+
+        const lamp = new THREE.Mesh(sconceLampGeo, flameMat);
+        lamp.scale.set(0.85, 1.35, 0.85);
+        lamp.position.set(lx, 3.38, faceZ + Math.sign(faceZ) * 0.14);
+        arch.add(lamp);
+      }
 
       const cap = new THREE.Mesh(capitalGeo, darkSlateMat);
       cap.position.set(lx, 0.8 + colH + 0.28, 0);
@@ -576,6 +611,10 @@ export class HyruleProps {
     const crestGlow = new THREE.Mesh(crestGlowGeo, cyanMat);
     crestGlow.position.set(brokenRight ? -0.5 : 0, height + 2.25, 0.25);
     arch.add(crestGlow);
+
+    const crestGlowBack = new THREE.Mesh(crestGlowGeo, cyanMat);
+    crestGlowBack.position.set(brokenRight ? -0.5 : 0, height + 2.25, -0.25);
+    arch.add(crestGlowBack);
 
     // Stylized hanging moss tufts along the lintel
     const mossGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.65, 0));
@@ -639,16 +678,17 @@ export class HyruleProps {
     sheikahBaseMat: THREE.Material,
     darkSlateMat: THREE.Material,
     cyanMat: THREE.Material,
+    flameMat: THREE.Material,
     mossDrapMat: THREE.Material,
   ): void {
     // 1. ICONIC SHOWCASE VISTA ARCHWAY (north of central shrine plaza, clear of early combat lane)
-    this.buildArchway(0, -22.5, 0.04, 9.8, 6.8, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, mossDrapMat, true);
+    this.buildArchway(0, -22.5, 0.04, 9.8, 6.8, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, flameMat, mossDrapMat, true);
 
     // 2. Cardinal & Quadrant Landmark Ruined Arches across Hyrule Field
-    this.buildArchway(44, -26, -0.58, 10.2, 6.2, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, mossDrapMat, true);
-    this.buildArchway(-46, -24, 0.52, 10.2, 6.4, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, mossDrapMat, false);
-    this.buildArchway(38, 42, 0.72, 10.0, 5.8, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, mossDrapMat, true);
-    this.buildArchway(-40, 44, -0.68, 10.0, 6.0, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, mossDrapMat, true);
+    this.buildArchway(44, -26, -0.58, 10.2, 6.2, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, flameMat, mossDrapMat, true);
+    this.buildArchway(-46, -24, 0.52, 10.2, 6.4, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, flameMat, mossDrapMat, false);
+    this.buildArchway(38, 42, 0.72, 10.0, 5.8, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, flameMat, mossDrapMat, true);
+    this.buildArchway(-40, 44, -0.68, 10.0, 6.0, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, flameMat, mossDrapMat, true);
 
     // 3. Sculpted Ancient Dark-Teal Sheikah Pillars flanking the showcase vista & outer trails
     const pillars: Array<[number, number, number, number, number]> = [
@@ -1034,15 +1074,25 @@ export class HyruleProps {
   }
 
   update(_dt: number, _elapsed: number): void {
-    // Shift Sheikah rune glow subtly crimson-violet during deep Blood Moon!
+    // Shift outer Sheikah pillar/ring HDR glow toward saturated crimson in Blood Moon
+    // while keeping the central Travel Gate medallion vivid electric HDR cyan!
     const bm = this.lighting.uBloodMoon.value;
     if (this.runeGlowMats.length > 0) {
       const mainRune = this.runeGlowMats[0];
       const emissive = mainRune.uniforms.uEmissive.value as THREE.Color;
       emissive.setRGB(
-        THREE.MathUtils.lerp(0.17, 0.96, bm * 0.72),
-        THREE.MathUtils.lerp(0.89, 0.24, bm * 0.72),
-        THREE.MathUtils.lerp(1.0, 0.42, bm * 0.72),
+        THREE.MathUtils.lerp(0.04, 2.35, bm * 0.78),
+        THREE.MathUtils.lerp(1.48, 0.22, bm * 0.78),
+        THREE.MathUtils.lerp(2.35, 0.42, bm * 0.78),
+      );
+    }
+    if (this.runeGlowMats.length > 2) {
+      const gateDisc = this.runeGlowMats[2];
+      const discEmissive = gateDisc.uniforms.uEmissive.value as THREE.Color;
+      discEmissive.setRGB(
+        THREE.MathUtils.lerp(0.05, 0.12, bm * 0.45),
+        THREE.MathUtils.lerp(1.55, 1.42, bm * 0.45),
+        THREE.MathUtils.lerp(2.4, 2.32, bm * 0.45),
       );
     }
   }

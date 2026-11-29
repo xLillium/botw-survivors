@@ -181,6 +181,10 @@ export class WorldManager implements IWorldManager {
     this.skyAndLighting.setShowcaseLighting(enabled);
   }
 
+  setLowQuality(enabled: boolean): void {
+    this.skyAndLighting.setLowQuality(enabled);
+  }
+
   spawnFootstepDust(pos: THREE.Vector3): void {
     this.particles.spawnFootstepDust(pos);
   }

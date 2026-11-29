@@ -10,6 +10,77 @@ interface TransientEffect {
 }
 
 /**
+ * Creates a NaN/Inf-safe linear HDR THREE.Color for selective pmndrs Bloom
+ * (`luminanceThreshold: 1.05`). Values > 1.25 bloom softly without blowing out.
+ */
+function createHdrColor(hex: number, boost: number): THREE.Color {
+  const safeBoost = Number.isFinite(boost) ? Math.max(0, Math.min(3.2, boost)) : 1.0;
+  const c = new THREE.Color(hex).multiplyScalar(safeBoost);
+  c.r = Number.isFinite(c.r) ? Math.max(0, Math.min(3.6, c.r)) : 0;
+  c.g = Number.isFinite(c.g) ? Math.max(0, Math.min(3.6, c.g)) : 0;
+  c.b = Number.isFinite(c.b) ? Math.max(0, Math.min(3.6, c.b)) : 0;
+  return c;
+}
+
+const SLASH_ARC_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const SLASH_ARC_FRAG = /* glsl */ `
+  uniform vec3 uFillColor;
+  uniform vec3 uEdgeColor;
+  uniform float uOpacity;
+  varying vec2 vUv;
+
+  void main() {
+    // vUv.x: 0..1 along crescent arc, vUv.y: 0=inner edge (near hero) -> 1=outer cutting blade edge
+    float tipFade = smoothstep(0.0, 0.14, vUv.x) * (1.0 - smoothstep(0.86, 1.0, vUv.x));
+    float innerWash = smoothstep(0.0, 0.62, vUv.y) * 0.22;
+    float outerEdge = smoothstep(0.76, 0.94, vUv.y);
+    float hotRim = smoothstep(0.88, 0.99, vUv.y);
+
+    // Translucent interior wash stays low-alpha so Link's silhouette reads clearly inside slashes;
+    // razor-thin outer blade edge carries crisp HDR punch (> 1.35) for selective bloom.
+    vec3 col = mix(uFillColor, uEdgeColor, outerEdge);
+    col += uEdgeColor * (0.38 * hotRim);
+    col = clamp(col, vec3(0.0), vec3(3.5));
+
+    float alpha = (innerWash + outerEdge * 0.72) * tipFade * clamp(uOpacity, 0.0, 1.0);
+    alpha = clamp(alpha, 0.0, 0.92);
+    if (alpha < 0.01) discard;
+
+    gl_FragColor = vec4(col, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+function createSlashArcMaterial(
+  fillHex: number,
+  edgeHex: number,
+  edgeBoost: number,
+  opacity: number,
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uFillColor: { value: createHdrColor(fillHex, 0.78) },
+      uEdgeColor: { value: createHdrColor(edgeHex, edgeBoost) },
+      uOpacity: { value: opacity },
+    },
+    vertexShader: SLASH_ARC_VERT,
+    fragmentShader: SLASH_ARC_FRAG,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+}
+
+/**
  * Shared cel-shaded 3D geometry factories and transient VFX controller for all
  * 6 BotW auto-weapons and their evolutions.
  */
@@ -21,8 +92,10 @@ export class WeaponVFX {
   public readonly slashArcGeo: THREE.BufferGeometry;
   public readonly spinRingGeo: THREE.BufferGeometry;
   public readonly waveBladeGeo: THREE.BufferGeometry;
+  public readonly waveRimGeo: THREE.BufferGeometry;
   public readonly sphereGeo: THREE.SphereGeometry;
   public readonly ringGeo: THREE.RingGeometry;
+  public readonly thinRingGeo: THREE.RingGeometry;
   public readonly octaGeo: THREE.OctahedronGeometry;
   public readonly boxGeo: THREE.BoxGeometry;
   public readonly cylinderGeo: THREE.CylinderGeometry;
@@ -36,6 +109,8 @@ export class WeaponVFX {
     goldGlow: THREE.MeshBasicMaterial;
     emeraldGlow: THREE.MeshBasicMaterial;
     whiteGlow: THREE.MeshBasicMaterial;
+    waveFillGold: THREE.MeshBasicMaterial;
+    waveFillCyan: THREE.MeshBasicMaterial;
     bombShell: THREE.MeshBasicMaterial;
     bombCage: THREE.MeshBasicMaterial;
     goldCore: THREE.MeshBasicMaterial;
@@ -51,14 +126,17 @@ export class WeaponVFX {
   constructor(scene: THREE.Scene) {
     this.scene = scene;
 
-    this.slashArcGeo = createCrescentRibbonGeometry(1.0, 0.42, Math.PI * 0.88, 22);
-    this.spinRingGeo = createCrescentRibbonGeometry(1.0, 0.56, Math.PI * 1.98, 36);
-    this.waveBladeGeo = createCrescentRibbonGeometry(1.0, 0.52, Math.PI * 0.72, 18);
-    this.orbiterTrailGeo = createCrescentRibbonGeometry(1.0, 0.74, Math.PI * 0.38, 12);
+    this.slashArcGeo = createCrescentRibbonGeometry(1.0, 0.48, Math.PI * 0.88, 22);
+    this.spinRingGeo = createCrescentRibbonGeometry(1.0, 0.66, Math.PI * 1.98, 36);
+    this.waveBladeGeo = createCrescentRibbonGeometry(1.0, 0.56, Math.PI * 0.72, 18);
+    this.waveRimGeo = createCrescentRibbonGeometry(1.03, 0.86, Math.PI * 0.72, 18);
+    this.orbiterTrailGeo = createCrescentRibbonGeometry(1.0, 0.78, Math.PI * 0.38, 12);
 
     this.sphereGeo = new THREE.SphereGeometry(1, 14, 10);
-    this.ringGeo = new THREE.RingGeometry(0.76, 1.0, 28);
+    this.ringGeo = new THREE.RingGeometry(0.84, 1.0, 28);
     this.ringGeo.rotateX(-Math.PI / 2);
+    this.thinRingGeo = new THREE.RingGeometry(0.90, 1.0, 32);
+    this.thinRingGeo.rotateX(-Math.PI / 2);
 
     this.octaGeo = new THREE.OctahedronGeometry(1, 0);
     this.boxGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -68,61 +146,93 @@ export class WeaponVFX {
 
     this.mats = {
       cyanGlow: new THREE.MeshBasicMaterial({
-        color: 0x3ed8ff,
+        color: createHdrColor(0x3ed8ff, 1.55),
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.76,
         side: THREE.DoubleSide,
         depthWrite: false,
+        toneMapped: false,
       }),
       goldGlow: new THREE.MeshBasicMaterial({
-        color: 0xffdc4d,
+        color: createHdrColor(0xffdc4d, 1.65),
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.78,
         side: THREE.DoubleSide,
         depthWrite: false,
+        toneMapped: false,
       }),
       emeraldGlow: new THREE.MeshBasicMaterial({
-        color: 0x4ef2a6,
+        color: createHdrColor(0x4ef2a6, 1.50),
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.72,
         side: THREE.DoubleSide,
         depthWrite: false,
+        toneMapped: false,
       }),
       whiteGlow: new THREE.MeshBasicMaterial({
-        color: 0xffffff,
+        color: createHdrColor(0xeefbff, 1.75),
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.86,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+      waveFillGold: new THREE.MeshBasicMaterial({
+        color: createHdrColor(0xffd24a, 0.82),
+        transparent: true,
+        opacity: 0.30,
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
-      bombShell: new THREE.MeshBasicMaterial({ color: 0x16a8ff }),
-      bombCage: new THREE.MeshBasicMaterial({
-        color: 0x9ef5ff,
-        wireframe: true,
-      }),
-      goldCore: new THREE.MeshBasicMaterial({ color: 0xffd23f }),
-      boomerangEdge: new THREE.MeshBasicMaterial({ color: 0x4ef2a6 }),
-      boomerangRune: new THREE.MeshBasicMaterial({ color: 0x34d8ff }),
-      chakramEdge: new THREE.MeshBasicMaterial({ color: 0x84ffda }),
-      orbiterShield: new THREE.MeshBasicMaterial({
-        color: 0x3ad6ff,
+      waveFillCyan: new THREE.MeshBasicMaterial({
+        color: createHdrColor(0x36c8ff, 0.82),
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.28,
         side: THREE.DoubleSide,
+        depthWrite: false,
       }),
-      orbiterTrim: new THREE.MeshBasicMaterial({ color: 0xffd447 }),
+      bombShell: new THREE.MeshBasicMaterial({ color: 0x0f6eb8 }),
+      bombCage: new THREE.MeshBasicMaterial({
+        color: createHdrColor(0x52ecff, 1.85),
+        wireframe: true,
+        toneMapped: false,
+      }),
+      goldCore: new THREE.MeshBasicMaterial({
+        color: createHdrColor(0xffd23f, 1.60),
+        toneMapped: false,
+      }),
+      boomerangEdge: new THREE.MeshBasicMaterial({ color: 0x3ad68c }),
+      boomerangRune: new THREE.MeshBasicMaterial({
+        color: createHdrColor(0x38e4ff, 1.65),
+        toneMapped: false,
+      }),
+      chakramEdge: new THREE.MeshBasicMaterial({
+        color: createHdrColor(0x62ffd0, 1.55),
+        toneMapped: false,
+      }),
+      orbiterShield: new THREE.MeshBasicMaterial({
+        color: 0x2ec2eb,
+        transparent: true,
+        opacity: 0.76,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+      orbiterTrim: new THREE.MeshBasicMaterial({
+        color: createHdrColor(0xffd447, 1.55),
+        toneMapped: false,
+      }),
       leafGreen: new THREE.MeshBasicMaterial({
-        color: 0x5ae675,
+        color: 0x4fd469,
         side: THREE.DoubleSide,
       }),
       leafMint: new THREE.MeshBasicMaterial({
-        color: 0x99ffe6,
+        color: 0x7ee8c9,
         side: THREE.DoubleSide,
       }),
     };
   }
 
-  /** Spawns a sweeping cel-shaded Broadsword crescent slash arc. */
+  /** Spawns a sweeping cel-shaded Broadsword crescent slash arc with translucent interior and HDR outer edge. */
   public spawnSwordSlash(
     origin: THREE.Vector3,
     angle: number,
@@ -135,30 +245,14 @@ export class WeaponVFX {
     group.position.set(origin.x, origin.y + 1.05, origin.z);
     group.rotation.y = angle;
 
-    const outerMat = new THREE.MeshBasicMaterial({
-      color: evolved ? 0xffe45c : isSpin ? 0x5ff0ff : 0x3ec8ff,
-      transparent: true,
-      opacity: 0.92,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const innerMat = new THREE.MeshBasicMaterial({
-      color: evolved ? 0x62f2ff : 0xffffff,
-      transparent: true,
-      opacity: 0.88,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
+    const fillHex = evolved ? 0xffe45c : isSpin ? 0x45d8ff : 0x38c2ff;
+    const edgeHex = evolved ? 0xfff08a : isSpin ? 0x8ef7ff : 0x74eeff;
+    const slashMat = createSlashArcMaterial(fillHex, edgeHex, evolved ? 1.85 : 1.70, 0.92);
 
     const geo = isSpin ? this.spinRingGeo : this.slashArcGeo;
-    const outerMesh = new THREE.Mesh(geo, outerMat);
-    outerMesh.scale.set(radius, 1, radius);
-    group.add(outerMesh);
-
-    const innerMesh = new THREE.Mesh(geo, innerMat);
-    innerMesh.scale.set(radius * 0.92, 1, radius * 0.92);
-    innerMesh.position.y = 0.04;
-    group.add(innerMesh);
+    const arcMesh = new THREE.Mesh(geo, slashMat);
+    arcMesh.scale.set(radius, 1, radius);
+    group.add(arcMesh);
 
     // Slight stylish diagonal slash tilt for directional swings
     if (!isSpin) {
@@ -172,38 +266,35 @@ export class WeaponVFX {
     this.addEffect({
       object: group,
       age: 0,
-      maxAge: isSpin ? 0.34 : 0.24,
+      maxAge: isSpin ? 0.30 : 0.22,
       update: (t) => {
         const ease = 1 - (1 - t) * (1 - t);
         group.rotation.y = startYaw + sweepDelta * ease;
-        const s = 0.84 + ease * 0.28;
-        outerMesh.scale.set(radius * s, 1, radius * s);
-        innerMesh.scale.set(radius * 0.9 * s, 1, radius * 0.9 * s);
-        outerMat.opacity = (1 - t) * 0.92;
-        innerMat.opacity = (1 - t) * 0.9;
+        const s = 0.86 + ease * 0.24;
+        arcMesh.scale.set(radius * s, 1, radius * s);
+        slashMat.uniforms.uOpacity.value = (1 - t) * 0.92;
       },
       dispose: () => {
-        outerMat.dispose();
-        innerMat.dispose();
+        slashMat.dispose();
       },
     });
   }
 
-  /** Builds a glowing Skyward Master Blade piercing crescent wave mesh. */
+  /** Builds a glowing Skyward Master Blade piercing crescent wave mesh (translucent fill + crisp HDR edge). */
   public createSkywardWaveMesh(scale: number): THREE.Group {
     const group = new THREE.Group();
-    const gold = new THREE.Mesh(this.waveBladeGeo, this.mats.goldGlow);
+    const gold = new THREE.Mesh(this.waveBladeGeo, this.mats.waveFillGold);
     gold.scale.set(scale, 1, scale);
     group.add(gold);
 
-    const core = new THREE.Mesh(this.waveBladeGeo, this.mats.cyanGlow);
+    const core = new THREE.Mesh(this.waveBladeGeo, this.mats.waveFillCyan);
     core.scale.set(scale * 0.88, 1, scale * 0.88);
-    core.position.y = 0.05;
+    core.position.y = 0.04;
     group.add(core);
 
-    const rim = new THREE.Mesh(this.waveBladeGeo, this.mats.whiteGlow);
-    rim.scale.set(scale * 1.03, 1, scale * 1.03);
-    rim.position.y = -0.02;
+    const rim = new THREE.Mesh(this.waveRimGeo, this.mats.whiteGlow);
+    rim.scale.set(scale, 1, scale);
+    rim.position.y = 0.01;
     group.add(rim);
     return group;
   }
@@ -229,16 +320,16 @@ export class WeaponVFX {
       core.scale.set(0.24, 0.12, 0.24);
       group.add(core);
 
-      const blurRing = new THREE.Mesh(this.ringGeo, this.mats.emeraldGlow);
+      const blurRing = new THREE.Mesh(this.thinRingGeo, this.mats.emeraldGlow);
       blurRing.scale.set(0.95, 1, 0.95);
       group.add(blurRing);
     } else {
       // Huge twin-spiral Gale Tempest Plasma Chakram!
-      const outer = new THREE.Mesh(this.ringGeo, this.mats.chakramEdge);
+      const outer = new THREE.Mesh(this.thinRingGeo, this.mats.chakramEdge);
       outer.scale.set(1.3, 1, 1.3);
       group.add(outer);
 
-      const inner = new THREE.Mesh(this.ringGeo, this.mats.cyanGlow);
+      const inner = new THREE.Mesh(this.thinRingGeo, this.mats.cyanGlow);
       inner.scale.set(0.86, 1, 0.86);
       inner.position.y = 0.04;
       group.add(inner);
@@ -280,30 +371,32 @@ export class WeaponVFX {
     return group;
   }
 
-  /** Spawns a crisp cel-shaded expanding cyan/gold Remote Bomb detonation dome! */
+  /** Spawns a crisp cel-shaded expanding cyan/gold Remote Bomb detonation dome (translucent dome + hot HDR core/ring)! */
   public spawnBombExplosion(center: THREE.Vector3, radius: number, evolved: boolean): void {
     const group = new THREE.Group();
     group.position.copy(center);
 
     const domeMat = new THREE.MeshBasicMaterial({
-      color: evolved ? 0xffe04a : 0x26c6ff,
+      color: evolved ? 0xe5b832 : 0x1ba5e8,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.24,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     const innerMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
+      color: createHdrColor(evolved ? 0xfff0a0 : 0xd8faff, 2.05),
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
       depthWrite: false,
+      toneMapped: false,
     });
     const ringMat = new THREE.MeshBasicMaterial({
-      color: evolved ? 0x4ef5ff : 0x9cf4ff,
+      color: createHdrColor(evolved ? 0x58f8ff : 0x52ecff, 1.85),
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.88,
       side: THREE.DoubleSide,
       depthWrite: false,
+      toneMapped: false,
     });
 
     const dome = new THREE.Mesh(this.sphereGeo, domeMat);
@@ -311,10 +404,10 @@ export class WeaponVFX {
     group.add(dome);
 
     const inner = new THREE.Mesh(this.sphereGeo, innerMat);
-    inner.scale.setScalar(0.25);
+    inner.scale.setScalar(0.22);
     group.add(inner);
 
-    const ring = new THREE.Mesh(this.ringGeo, ringMat);
+    const ring = new THREE.Mesh(this.thinRingGeo, ringMat);
     ring.position.y = 0.14;
     ring.scale.set(0.5, 1, 0.5);
     group.add(ring);
@@ -324,7 +417,7 @@ export class WeaponVFX {
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2 + rng() * 0.4;
       const sp = new THREE.Mesh(this.octaGeo, ringMat);
-      sp.scale.setScalar(0.22);
+      sp.scale.setScalar(0.15);
       group.add(sp);
       sparks.push({
         mesh: sp,
@@ -336,25 +429,25 @@ export class WeaponVFX {
     this.addEffect({
       object: group,
       age: 0,
-      maxAge: 0.46,
+      maxAge: 0.42,
       update: (t, dt) => {
         const ease = 1 - Math.pow(1 - t, 3);
         const r = 0.35 + ease * radius;
-        dome.scale.set(r, r * 0.85, r);
-        domeMat.opacity = (1 - t) * 0.68;
+        dome.scale.set(r, r * 0.82, r);
+        domeMat.opacity = (1 - t) * 0.24;
 
-        const ir = 0.25 + ease * radius * 0.65;
+        const ir = 0.22 + ease * radius * 0.38;
         inner.scale.setScalar(ir);
-        innerMat.opacity = Math.max(0, 1 - t * 2.1);
+        innerMat.opacity = Math.max(0, 1 - t * 2.8);
 
         const rr = 0.5 + ease * radius * 1.22;
         ring.scale.set(rr, 1, rr);
-        ringMat.opacity = (1 - t) * 0.95;
+        ringMat.opacity = (1 - t) * 0.88;
 
         for (let i = 0; i < sparks.length; i++) {
           sparks[i].mesh.position.addScaledVector(sparks[i].vel, dt);
           sparks[i].vel.y -= 8.0 * dt;
-          sparks[i].mesh.scale.setScalar(Math.max(0.02, 0.24 * (1 - t)));
+          sparks[i].mesh.scale.setScalar(Math.max(0.02, 0.16 * (1 - t)));
         }
       },
       dispose: () => {
@@ -365,22 +458,23 @@ export class WeaponVFX {
     });
   }
 
-  /** Builds a glowing Spirit Orbiter shield + curved trailing light ribbon! */
+  /** Builds a glowing Spirit Orbiter shield + airy curved trailing light ribbon! */
   public createOrbiterMesh(evolved: boolean, index: number): THREE.Group {
     const group = new THREE.Group();
     const championColors = [0x38d9ff, 0xff6242, 0x52f29c, 0xffd740];
-    const orbColor = evolved ? championColors[index % 4] : 0x3ad6ff;
+    const orbColor = evolved ? championColors[index % 4] : 0x2ec8f0;
 
     const shieldMat = new THREE.MeshBasicMaterial({
       color: orbColor,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.76,
       side: THREE.DoubleSide,
+      depthWrite: false,
     });
     const trailMat = new THREE.MeshBasicMaterial({
       color: evolved ? 0xffe45c : 0x72ecff,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.28,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -389,7 +483,7 @@ export class WeaponVFX {
     diamond.scale.set(evolved ? 0.52 : 0.42, evolved ? 0.68 : 0.54, evolved ? 0.28 : 0.22);
     group.add(diamond);
 
-    const halo = new THREE.Mesh(this.ringGeo, evolved ? this.mats.goldGlow : this.mats.whiteGlow);
+    const halo = new THREE.Mesh(this.thinRingGeo, evolved ? this.mats.goldGlow : this.mats.whiteGlow);
     halo.rotation.x = Math.PI / 2;
     halo.scale.set(evolved ? 0.66 : 0.5, 1, evolved ? 0.66 : 0.5);
     group.add(halo);
@@ -404,7 +498,7 @@ export class WeaponVFX {
     return group;
   }
 
-  /** Spawns a jagged stylized 3D Thunderhelm lightning bolt + sky flash + scorch ring! */
+  /** Spawns a jagged stylized 3D Thunderhelm lightning bolt with HDR core + sky flash + thin scorch ring! */
   public spawnLightningBolt(targetPos: THREE.Vector3, radius: number, evolved: boolean): void {
     const group = new THREE.Group();
 
@@ -412,23 +506,26 @@ export class WeaponVFX {
     const glowColor = evolved ? 0xffd84a : 0x4ae8ff;
 
     const boltMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
+      color: createHdrColor(evolved ? 0xd8ffe8 : 0xfff8cc, 2.25),
       transparent: true,
       opacity: 1.0,
+      toneMapped: false,
     });
     const glowMat = new THREE.MeshBasicMaterial({
-      color: glowColor,
+      color: createHdrColor(glowColor, 1.55),
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.36,
       side: THREE.DoubleSide,
       depthWrite: false,
+      toneMapped: false,
     });
     const scorchMat = new THREE.MeshBasicMaterial({
-      color: coreColor,
+      color: createHdrColor(coreColor, 1.70),
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.86,
       side: THREE.DoubleSide,
       depthWrite: false,
+      toneMapped: false,
     });
 
     // Jagged 3D bolt segments from 14m in the sky down to targetPos
@@ -458,19 +555,19 @@ export class WeaponVFX {
 
       const coreSeg = new THREE.Mesh(this.cylinderGeo, boltMat);
       coreSeg.position.copy(a).addScaledVector(dir, 0.5);
-      coreSeg.scale.set(evolved ? 0.2 : 0.14, len, evolved ? 0.2 : 0.14);
+      coreSeg.scale.set(evolved ? 0.18 : 0.13, len, evolved ? 0.18 : 0.13);
       coreSeg.quaternion.setFromUnitVectors(up, dir.clone().normalize());
       group.add(coreSeg);
 
       const outerSeg = new THREE.Mesh(this.cylinderGeo, glowMat);
       outerSeg.position.copy(coreSeg.position);
-      outerSeg.scale.set(evolved ? 0.52 : 0.36, len, evolved ? 0.52 : 0.36);
+      outerSeg.scale.set(evolved ? 0.44 : 0.32, len, evolved ? 0.44 : 0.32);
       outerSeg.quaternion.copy(coreSeg.quaternion);
       group.add(outerSeg);
     }
 
     // Ground scorch shock ring
-    const ring = new THREE.Mesh(this.ringGeo, scorchMat);
+    const ring = new THREE.Mesh(this.thinRingGeo, scorchMat);
     ring.position.set(targetPos.x, targetPos.y + 0.14, targetPos.z);
     ring.scale.set(0.4, 1, 0.4);
     group.add(ring);
@@ -479,12 +576,12 @@ export class WeaponVFX {
     this.addEffect({
       object: group,
       age: 0,
-      maxAge: evolved ? 0.42 : 0.34,
+      maxAge: evolved ? 0.40 : 0.32,
       update: (t) => {
         const ease = 1 - (1 - t) * (1 - t);
         boltMat.opacity = Math.max(0, 1 - t * 1.45);
-        glowMat.opacity = Math.max(0, (1 - t * 1.2) * 0.72);
-        scorchMat.opacity = (1 - t) * 0.92;
+        glowMat.opacity = Math.max(0, (1 - t * 1.2) * 0.36);
+        scorchMat.opacity = (1 - t) * 0.86;
         const r = 0.45 + ease * radius;
         ring.scale.set(r, 1, r);
       },
@@ -496,13 +593,14 @@ export class WeaponVFX {
     });
   }
 
-  /** Spawns a jagged chain-lightning arc between two enemies. */
+  /** Spawns a jagged HDR chain-lightning arc between two enemies. */
   public spawnChainArc(fromPos: THREE.Vector3, toPos: THREE.Vector3, evolved: boolean): void {
     const group = new THREE.Group();
     const mat = new THREE.MeshBasicMaterial({
-      color: evolved ? 0x6cffb0 : 0x70f0ff,
+      color: createHdrColor(evolved ? 0x6cffb0 : 0x62f0ff, 1.90),
       transparent: true,
       opacity: 0.95,
+      toneMapped: false,
     });
 
     const mid = new THREE.Vector3()
@@ -555,16 +653,16 @@ export class WeaponVFX {
     const height = evolved ? 4.4 : 3.0;
 
     const outerMat = new THREE.MeshBasicMaterial({
-      color: evolved ? 0x4fffe0 : 0x5df29b,
+      color: evolved ? 0x35d8bc : 0x38c97b,
       transparent: true,
-      opacity: 0.36,
+      opacity: 0.14,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     const innerMat = new THREE.MeshBasicMaterial({
-      color: evolved ? 0xc2fff5 : 0xb3ffd1,
+      color: evolved ? 0x8beed8 : 0x7ee8b4,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.13,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -579,11 +677,16 @@ export class WeaponVFX {
     funnelInner.scale.set(radius * 0.54, height * 0.88, radius * 0.54);
     group.add(funnelInner);
 
-    // Swirling wind rings at base & mid-funnel
-    const baseRing = new THREE.Mesh(this.ringGeo, evolved ? this.mats.emeraldGlow : this.mats.cyanGlow);
+    // Razor-thin HDR glowing wind rings at base & mid-funnel (keeps interior clear for hero/enemy silhouettes)
+    const baseRing = new THREE.Mesh(this.thinRingGeo, evolved ? this.mats.emeraldGlow : this.mats.cyanGlow);
     baseRing.position.y = 0.14;
-    baseRing.scale.set(radius * 0.9, 1, radius * 0.9);
+    baseRing.scale.set(radius * 0.92, 1, radius * 0.92);
     group.add(baseRing);
+
+    const midRing = new THREE.Mesh(this.thinRingGeo, this.mats.emeraldGlow);
+    midRing.position.y = height * 0.55;
+    midRing.scale.set(radius * 0.62, 1, radius * 0.62);
+    group.add(midRing);
 
     // Orbiting fluttering Korok leaves!
     const leafOrbit = new THREE.Group();
@@ -616,25 +719,27 @@ export class WeaponVFX {
     };
   }
 
-  /** Spawns a crisp stylized hit-spark burst on weapon impact. */
+  /** Spawns a crisp stylized selective-HDR hit-spark burst on weapon impact. */
   public spawnHitSpark(pos: THREE.Vector3, colorHex: number, isCrit: boolean): void {
-    if (this.effects.length > 75) return; // Cap transient count under intense horde combat
+    if (this.effects.length > 55) return; // Cap transient count tightly so peak swarms never bury Link
 
     const group = new THREE.Group();
     group.position.copy(pos);
     const mat = new THREE.MeshBasicMaterial({
-      color: isCrit ? 0xffe44d : colorHex,
+      color: createHdrColor(isCrit ? 0xffe44d : colorHex, isCrit ? 1.95 : 1.42),
       transparent: true,
-      opacity: 1.0,
+      opacity: 0.92,
+      depthWrite: false,
+      toneMapped: false,
     });
 
     const shards: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3 }> = [];
-    const count = isCrit ? 5 : 3;
+    const count = isCrit ? 4 : 3;
     for (let i = 0; i < count; i++) {
       const a = (i / count) * Math.PI * 2 + rng() * 0.8;
       const m = new THREE.Mesh(this.octaGeo, mat);
-      const s = isCrit ? 0.2 : 0.13;
-      m.scale.set(s, s * 1.6, s);
+      const s = isCrit ? 0.14 : 0.09;
+      m.scale.set(s, s * 1.65, s);
       group.add(m);
       shards.push({
         mesh: m,
@@ -646,28 +751,29 @@ export class WeaponVFX {
     this.addEffect({
       object: group,
       age: 0,
-      maxAge: 0.22,
+      maxAge: 0.18,
       update: (t, dt) => {
-        mat.opacity = 1 - t;
+        mat.opacity = (1 - t) * 0.92;
         for (let i = 0; i < shards.length; i++) {
           shards[i].mesh.position.addScaledVector(shards[i].vel, dt);
-          shards[i].mesh.scale.multiplyScalar(0.92);
+          shards[i].mesh.scale.multiplyScalar(0.90);
         }
       },
       dispose: () => mat.dispose(),
     });
   }
 
-  /** Spawns a crisp emerald-cyan wind burst ring when hero dashes! */
+  /** Spawns a crisp emerald-cyan HDR wind burst ring when hero dashes! */
   public spawnDashBurst(center: THREE.Vector3, radius: number): void {
     const mat = new THREE.MeshBasicMaterial({
-      color: 0x62ffd9,
+      color: createHdrColor(0x52ffd6, 1.65),
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.78,
       side: THREE.DoubleSide,
       depthWrite: false,
+      toneMapped: false,
     });
-    const ring = new THREE.Mesh(this.ringGeo, mat);
+    const ring = new THREE.Mesh(this.thinRingGeo, mat);
     ring.position.set(center.x, center.y + 0.16, center.z);
     ring.scale.set(0.5, 1, 0.5);
     this.scene.add(ring);
@@ -675,12 +781,12 @@ export class WeaponVFX {
     this.addEffect({
       object: ring,
       age: 0,
-      maxAge: 0.3,
+      maxAge: 0.28,
       update: (t) => {
         const ease = 1 - (1 - t) * (1 - t);
         const r = 0.5 + ease * radius;
         ring.scale.set(r, 1, r);
-        mat.opacity = (1 - t) * 0.88;
+        mat.opacity = (1 - t) * 0.78;
       },
       dispose: () => mat.dispose(),
     });
@@ -718,9 +824,11 @@ export class WeaponVFX {
     this.slashArcGeo.dispose();
     this.spinRingGeo.dispose();
     this.waveBladeGeo.dispose();
+    this.waveRimGeo.dispose();
     this.orbiterTrailGeo.dispose();
     this.sphereGeo.dispose();
     this.ringGeo.dispose();
+    this.thinRingGeo.dispose();
     this.octaGeo.dispose();
     this.boxGeo.dispose();
     this.cylinderGeo.dispose();
@@ -731,7 +839,8 @@ export class WeaponVFX {
 }
 
 /**
- * Builds a tapered flat horizontal crescent blade/ribbon geometry centered on +Z.
+ * Builds a tapered flat horizontal crescent blade/ribbon geometry centered on +Z
+ * with UVs: u = arc progress [0..1], v = 1 at outer cutting edge, 0 at inner edge.
  */
 function createCrescentRibbonGeometry(
   outerR: number,
@@ -740,6 +849,7 @@ function createCrescentRibbonGeometry(
   segments: number,
 ): THREE.BufferGeometry {
   const positions: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
 
   for (let i = 0; i <= segments; i++) {
@@ -753,9 +863,11 @@ function createCrescentRibbonGeometry(
     const sinA = Math.sin(angle);
     const cosA = Math.cos(angle);
 
-    // Outer vertex, inner vertex (flat in XZ plane facing +Z)
+    // Outer vertex (v = 1.0), inner vertex (v = 0.0) in XZ plane facing +Z
     positions.push(sinA * localOuter, 0.02 * taper, cosA * localOuter);
+    uvs.push(u, 1.0);
     positions.push(sinA * localInner, -0.02 * taper, cosA * localInner);
+    uvs.push(u, 0.0);
 
     if (i < segments) {
       const base = i * 2;
@@ -766,6 +878,7 @@ function createCrescentRibbonGeometry(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;

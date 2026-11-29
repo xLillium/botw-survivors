@@ -28,95 +28,102 @@ interface BiomePreset {
 
 const BIOME_PRESETS: Record<BiomePhase, BiomePreset> = {
   morning: {
-    zenith: new THREE.Color('#1d80e6'),
-    midSky: new THREE.Color('#5ec4f2'),
-    horizon: new THREE.Color('#f7e8c4'),
-    cloudLit: new THREE.Color('#fffaf0'),
-    cloudShadow: new THREE.Color('#95b9dc'),
-    sunDir: new THREE.Vector3(0.58, 0.66, 0.48).normalize(),
-    sunColor: new THREE.Color('#fff1cc'),
-    shadowColor: new THREE.Color('#4c6ba3'),
-    rimColor: new THREE.Color('#ffe8a6'),
-    fogColor: new THREE.Color('#9fd9ec'),
-    fogNear: 68,
-    fogFar: 235,
-    sunIntensity: 2.35,
-    hemiSky: new THREE.Color('#8cd7ff'),
-    hemiGround: new THREE.Color('#5a8f49'),
-    hemiIntensity: 1.05,
-    fillColor: new THREE.Color('#8fb6ff'),
-    fillIntensity: 0.48,
-    mountainNear: new THREE.Color('#4a7fa3'),
-    mountainFar: new THREE.Color('#7db4d2'),
+    // Grounded in ref-001 (Great Plateau vista) & ref-002 (meadow): soft cerulean-teal sky,
+    // warm cream-gold sun, cool slate-blue shadows, gentle blue-grey aerial perspective haze
+    zenith: new THREE.Color('#5496be'),
+    midSky: new THREE.Color('#8ec0d0'),
+    horizon: new THREE.Color('#f0e4c2'),
+    cloudLit: new THREE.Color('#faf4e4'),
+    cloudShadow: new THREE.Color('#86acc0'),
+    sunDir: new THREE.Vector3(0.58, 0.56, 0.50).normalize(),
+    sunColor: new THREE.Color('#fff0c8'),
+    shadowColor: new THREE.Color('#52709b'),
+    rimColor: new THREE.Color('#ffe6a8'),
+    fogColor: new THREE.Color('#82b0bd'),
+    fogNear: 60,
+    fogFar: 215,
+    sunIntensity: 2.28,
+    hemiSky: new THREE.Color('#96c8dc'),
+    hemiGround: new THREE.Color('#6c7a42'),
+    hemiIntensity: 1.12,
+    fillColor: new THREE.Color('#84a9d4'),
+    fillIntensity: 0.50,
+    mountainNear: new THREE.Color('#4d7892'),
+    mountainFar: new THREE.Color('#7aa6b8'),
     bloodMoonBase: 0,
   },
   noon: {
-    zenith: new THREE.Color('#1474e0'),
-    midSky: new THREE.Color('#52bef4'),
-    horizon: new THREE.Color('#d8f3f8'),
-    cloudLit: new THREE.Color('#ffffff'),
-    cloudShadow: new THREE.Color('#8cb6df'),
-    sunDir: new THREE.Vector3(0.38, 0.86, 0.34).normalize(),
-    sunColor: new THREE.Color('#fff9e8'),
-    shadowColor: new THREE.Color('#4468a8'),
-    rimColor: new THREE.Color('#e6f8ff'),
-    fogColor: new THREE.Color('#97dcf2'),
-    fogNear: 74,
-    fogFar: 245,
-    sunIntensity: 2.55,
-    hemiSky: new THREE.Color('#9be0ff'),
-    hemiGround: new THREE.Color('#5b9a48'),
-    hemiIntensity: 1.15,
-    fillColor: new THREE.Color('#8cc5ff'),
-    fillIntensity: 0.45,
-    mountainNear: new THREE.Color('#447ba6'),
-    mountainFar: new THREE.Color('#7bbad9'),
+    // Grounded in ref-003 (Dueling Peaks Stable): crisp bright high sun, azure-cyan sky,
+    // warm ochre ground bounce, lifted cool slate shadows
+    zenith: new THREE.Color('#4b95c6'),
+    midSky: new THREE.Color('#88c3d8'),
+    horizon: new THREE.Color('#efe6c4'),
+    cloudLit: new THREE.Color('#fbfaf2'),
+    cloudShadow: new THREE.Color('#84acc4'),
+    sunDir: new THREE.Vector3(0.36, 0.86, 0.35).normalize(),
+    sunColor: new THREE.Color('#fff8e2'),
+    shadowColor: new THREE.Color('#4c6e9e'),
+    rimColor: new THREE.Color('#e8f6ff'),
+    fogColor: new THREE.Color('#8bb6c4'),
+    fogNear: 62,
+    fogFar: 220,
+    sunIntensity: 2.48,
+    hemiSky: new THREE.Color('#a4d5ea'),
+    hemiGround: new THREE.Color('#8a7a48'),
+    hemiIntensity: 1.22,
+    fillColor: new THREE.Color('#88bde8'),
+    fillIntensity: 0.48,
+    mountainNear: new THREE.Color('#547b96'),
+    mountainFar: new THREE.Color('#89b0c2'),
     bloodMoonBase: 0,
   },
   dusk: {
-    zenith: new THREE.Color('#2d377a'),
-    midSky: new THREE.Color('#c86878'),
-    horizon: new THREE.Color('#ffae62'),
-    cloudLit: new THREE.Color('#ffd49e'),
-    cloudShadow: new THREE.Color('#774c7d'),
-    sunDir: new THREE.Vector3(-0.68, 0.34, -0.65).normalize(),
-    sunColor: new THREE.Color('#ffb76b'),
-    shadowColor: new THREE.Color('#563e7c'),
-    rimColor: new THREE.Color('#ffd18c'),
-    fogColor: new THREE.Color('#de967c'),
-    fogNear: 58,
-    fogFar: 210,
-    sunIntensity: 2.25,
-    hemiSky: new THREE.Color('#f7a27e'),
-    hemiGround: new THREE.Color('#4e475c'),
-    hemiIntensity: 0.92,
-    fillColor: new THREE.Color('#9a73c9'),
-    fillIntensity: 0.52,
-    mountainNear: new THREE.Color('#6a4a78'),
-    mountainFar: new THREE.Color('#b6787e'),
+    // Akkala amber-apricot low sun, violet-indigo cool shadow fill, peach-lavender haze
+    zenith: new THREE.Color('#3a3d6b'),
+    midSky: new THREE.Color('#b06578'),
+    horizon: new THREE.Color('#f5a65c'),
+    cloudLit: new THREE.Color('#ffd09a'),
+    cloudShadow: new THREE.Color('#6f4978'),
+    sunDir: new THREE.Vector3(-0.68, 0.30, -0.66).normalize(),
+    sunColor: new THREE.Color('#ffb264'),
+    shadowColor: new THREE.Color('#5a457c'),
+    rimColor: new THREE.Color('#ffca82'),
+    fogColor: new THREE.Color('#b8827e'),
+    fogNear: 46,
+    fogFar: 185,
+    sunIntensity: 2.15,
+    hemiSky: new THREE.Color('#e89d7d'),
+    hemiGround: new THREE.Color('#554754'),
+    hemiIntensity: 0.96,
+    fillColor: new THREE.Color('#9072ba'),
+    fillIntensity: 0.56,
+    mountainNear: new THREE.Color('#624870'),
+    mountainFar: new THREE.Color('#a8747c'),
     bloodMoonBase: 0,
   },
   bloodmoon: {
-    zenith: new THREE.Color('#190614'),
-    midSky: new THREE.Color('#6b1129'),
-    horizon: new THREE.Color('#c92635'),
-    cloudLit: new THREE.Color('#e3545c'),
+    // Grounded in ref-013/14/15: deep cool wine-plum shadows (#260b1e), cool plum-crimson fog
+    // (#64152c pulled close at 20..90 for top-down perimeter mist), saturated scarlet rim (#e60a22)
+    zenith: new THREE.Color('#24091b'),
+    midSky: new THREE.Color('#5e1d34'),
+    horizon: new THREE.Color('#9e1e2c'),
+    cloudLit: new THREE.Color('#e62426'),
     cloudShadow: new THREE.Color('#340d20'),
-    sunDir: new THREE.Vector3(-0.34, 0.48, -0.81).normalize(),
-    sunColor: new THREE.Color('#ff727c'),
-    shadowColor: new THREE.Color('#3c1738'),
-    rimColor: new THREE.Color('#ff4059'),
-    fogColor: new THREE.Color('#6f1d30'),
-    fogNear: 46,
-    fogFar: 185,
-    sunIntensity: 1.95,
-    hemiSky: new THREE.Color('#c73e55'),
-    hemiGround: new THREE.Color('#2a1524'),
-    hemiIntensity: 0.85,
-    fillColor: new THREE.Color('#b03568'),
-    fillIntensity: 0.58,
-    mountainNear: new THREE.Color('#3d1225'),
-    mountainFar: new THREE.Color('#6e1d30'),
+    sunDir: new THREE.Vector3(-0.34, 0.44, -0.83).normalize(),
+    sunColor: new THREE.Color('#ff4f62'),
+    shadowColor: new THREE.Color('#260b1e'),
+    rimColor: new THREE.Color('#e60a22'),
+    fogColor: new THREE.Color('#64152c'),
+    fogNear: 20,
+    fogFar: 90,
+    sunIntensity: 1.85,
+    hemiSky: new THREE.Color('#941e3c'),
+    hemiGround: new THREE.Color('#260b1e'),
+    hemiIntensity: 0.90,
+    fillColor: new THREE.Color('#8e1b44'),
+    fillIntensity: 0.62,
+    mountainNear: new THREE.Color('#360d22'),
+    mountainFar: new THREE.Color('#62162d'),
     bloodMoonBase: 1,
   },
 };
@@ -173,50 +180,21 @@ const SKY_FRAG = /* glsl */ `
   }
 
   void main() {
-    vec3 dir = normalize(vWorldDir);
+    vec3 dir = normalize(vWorldDir + vec3(0.0, 0.00001, 0.0));
     float h = clamp(dir.y, -0.25, 1.0);
 
-    // Lush BotW 3-stop sky gradient
+    // Lush BotW 3-stop sky gradient (kept cleanly sub-bloom <= 0.92 luminance)
     vec3 skyCol = mix(uHorizon, uMidSky, smoothstep(-0.02, 0.28, h));
     skyCol = mix(skyCol, uZenith, smoothstep(0.22, 0.82, h));
 
-    // Warm horizon glow band
-    float horizGlow = exp(-abs(h) * 8.5) * 0.28;
-    skyCol += uHorizon * horizGlow;
-
-    // Sun disc + golden halo (dims during blood moon)
-    vec3 sunD = normalize(uSunDir);
+    vec3 sunD = normalize(uSunDir + vec3(0.0, 0.00001, 0.0));
     float sunDot = max(dot(dir, sunD), 0.0);
-    float sunDay = 1.0 - smoothstep(0.2, 0.85, uBloodMoon);
-    float sunHalo = pow(sunDot, 7.0) * 0.42 + pow(sunDot, 48.0) * 0.55;
-    float sunDisc = smoothstep(0.9965, 0.9985, sunDot);
-    skyCol += uSunColor * (sunHalo + sunDisc * 1.6) * sunDay;
+    float sunDay = 1.0 - smoothstep(0.18, 0.82, uBloodMoon);
 
-    // Iconic BotW Blood Moon rising above the northern horizon
-    if (uBloodMoon > 0.01) {
-      float moonElev = mix(-0.08, 0.30, smoothstep(0.0, 1.0, uBloodMoon));
-      vec3 moonDir = normalize(vec3(-0.34, moonElev, -0.88));
-      float mDot = dot(dir, moonDir);
-      float mAngle = acos(clamp(mDot, -1.0, 1.0));
-
-      // Crimson outer aura
-      float corona = exp(-mAngle * 5.8) * 0.72 + exp(-mAngle * 18.0) * 0.65;
-      skyCol += vec3(1.0, 0.14, 0.18) * corona * uBloodMoon;
-
-      // Crisp blood-red moon disc with subtle craters
-      float moonRadius = 0.072;
-      float disc = 1.0 - smoothstep(moonRadius * 0.92, moonRadius, mAngle);
-      if (disc > 0.001) {
-        vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), moonDir));
-        vec3 up = cross(moonDir, right);
-        vec2 mUv = vec2(dot(dir, right), dot(dir, up)) / moonRadius;
-        float crater = fbm(mUv * 3.4 + vec2(2.1, 1.4));
-        vec3 moonCol = mix(vec3(0.62, 0.05, 0.09), vec3(1.0, 0.25, 0.22), smoothstep(0.32, 0.72, crater));
-        float limb = smoothstep(1.0, 0.4, length(mUv));
-        moonCol *= 0.82 + 0.35 * limb;
-        skyCol = mix(skyCol, moonCol, disc * smoothstep(0.05, 0.4, uBloodMoon));
-      }
-    }
+    // Soft sunlit golden horizon haze on the sun side (ref-001 vista warmth)
+    float horizGlow = exp(-abs(h) * 8.0) * 0.14;
+    float sunHorizVeil = exp(-abs(h) * 6.0) * pow(sunDot, 2.2) * 0.24 * sunDay;
+    skyCol += uHorizon * horizGlow + uSunColor * sunHorizVeil;
 
     // Painterly Ghibli / BotW stylized drifting clouds in upper hemisphere
     if (h > 0.01) {
@@ -226,17 +204,57 @@ const SKY_FRAG = /* glsl */ `
       float n2 = fbm(cloudUv * 2.6 - vec2(uTime * 0.01, -uTime * 0.006));
       float shape = n1 * 0.72 + n2 * 0.35;
 
-      // Crisp painterly stepped cloud edges
-      float cloudAlpha = smoothstep(0.54, 0.64, shape) * smoothstep(0.02, 0.16, h) * (1.0 - smoothstep(0.65, 0.96, h));
+      // Crisp painterly stepped cloud edges (more ragged scarlet wisps during Blood Moon)
+      float edgeLo = mix(0.54, 0.49, uBloodMoon);
+      float edgeHi = mix(0.64, 0.65, uBloodMoon);
+      float cloudAlpha = smoothstep(edgeLo, edgeHi, shape) * smoothstep(0.02, 0.16, h) * (1.0 - smoothstep(0.65, 0.96, h));
 
       // Directional sunlit tops vs soft cool undersides
       float litOffset = fbm((cloudUv + sunD.xz * 0.08) * 1.25);
       float cloudLight = smoothstep(0.45, 0.68, litOffset + 0.14);
       vec3 cloudCol = mix(uCloudShadow, uCloudLit, cloudLight);
 
-      // Subtle sun silver-lining on clouds near sun
-      cloudCol += uSunColor * pow(sunDot, 5.0) * 0.32 * sunDay;
-      skyCol = mix(skyCol, cloudCol, cloudAlpha * 0.88);
+      // Subtle sun silver-lining on clouds near sun (capped sub-bloom)
+      cloudCol += uSunColor * pow(sunDot, 5.0) * 0.22 * sunDay;
+      skyCol = mix(skyCol, cloudCol, cloudAlpha * mix(0.86, 0.92, uBloodMoon));
+    }
+
+    // Clamp base sky + clouds strictly below bloom threshold (1.05)
+    skyCol = clamp(skyCol, vec3(0.0), vec3(0.92));
+
+    // Sun disc + soft HDR sunlit bloom (ref-001/03)
+    float sunHalo = pow(sunDot, 7.0) * 0.26 + pow(sunDot, 36.0) * 0.48;
+    float sunDisc = smoothstep(0.9945, 0.9985, sunDot);
+    skyCol += uSunColor * (sunHalo + sunDisc * 2.2) * sunDay;
+
+    // Iconic BotW Blood Moon rising above the northern horizon (ref-013/14, HDR > 2.0 for bloom!)
+    if (uBloodMoon > 0.01) {
+      float moonElev = mix(-0.06, 0.28, smoothstep(0.0, 1.0, uBloodMoon));
+      vec3 moonDir = normalize(vec3(-0.32, moonElev, -0.89));
+      float mDot = dot(dir, moonDir);
+      float mAngle = acos(clamp(mDot, -1.0, 1.0));
+      float bmVis = smoothstep(0.04, 0.42, uBloodMoon);
+
+      // Wide crimson atmospheric scatter + intense HDR blooming inner corona
+      float outerGlow = exp(-mAngle * 4.2) * 0.62;
+      float innerCorona = exp(-mAngle * 13.5);
+      skyCol += vec3(0.92, 0.06, 0.08) * outerGlow * uBloodMoon;
+      skyCol += vec3(3.4, 0.62, 0.22) * innerCorona * uBloodMoon;
+
+      // Molten red-orange lunar disc with volcanic crater maria (HDR > 2.0 luminance so AgX blooms it!)
+      float moonRadius = 0.078;
+      float disc = 1.0 - smoothstep(moonRadius * 0.90, moonRadius, mAngle);
+      if (disc > 0.001) {
+        vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), moonDir));
+        vec3 up = cross(moonDir, right);
+        vec2 mUv = vec2(dot(dir, right), dot(dir, up)) / moonRadius;
+        float crater = fbm(mUv * 3.6 + vec2(2.1, 1.4));
+        float lavaVeins = smoothstep(0.36, 0.72, crater);
+        vec3 moonCol = mix(vec3(1.85, 0.12, 0.08), vec3(4.6, 1.55, 0.25), lavaVeins);
+        float limb = smoothstep(1.0, 0.28, length(mUv));
+        moonCol *= 0.84 + 0.36 * limb;
+        skyCol = mix(skyCol, moonCol, disc * bmVis);
+      }
     }
 
     // Subtle twilight stars during Blood Moon
@@ -244,14 +262,16 @@ const SKY_FRAG = /* glsl */ `
       vec2 starGrid = floor(dir.xz / (h + 0.1) * 90.0);
       float star = step(0.994, hash21(starGrid));
       float twinkle = 0.6 + 0.4 * sin(uTime * 3.0 + starGrid.x * 11.0);
-      skyCol += vec3(1.0, 0.78, 0.82) * star * twinkle * smoothstep(0.25, 0.85, uBloodMoon) * 0.5;
+      skyCol += vec3(0.95, 0.74, 0.78) * star * twinkle * smoothstep(0.25, 0.85, uBloodMoon) * 0.42;
     }
 
     // Lower hemisphere smoothly melts into horizon fog
     if (h < 0.0) {
-      skyCol = mix(skyCol, uHorizon * 0.88, smoothstep(0.0, -0.15, h));
+      skyCol = mix(skyCol, min(uHorizon * 0.88, vec3(0.88)), smoothstep(0.0, -0.15, h));
     }
 
+    // NaN/Inf-safe HDR clamp
+    skyCol = clamp(skyCol, vec3(0.0), vec3(8.0));
     gl_FragColor = vec4(skyCol, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -276,28 +296,36 @@ const MOUNTAIN_VERT = /* glsl */ `
 const MOUNTAIN_FRAG = /* glsl */ `
   uniform vec3 uMountainCol;
   uniform vec3 uHorizonCol;
+  uniform vec3 uFogCol;
   uniform vec3 uSunDir;
   uniform vec3 uSunColor;
   uniform float uHazeStrength;
+  uniform float uBloodMoon;
 
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
   varying float vHeightT;
 
   void main() {
-    vec3 N = normalize(vWorldNormal);
-    vec3 L = normalize(uSunDir);
-    float ndl = smoothstep(0.0, 0.45, dot(N, L));
+    vec3 N = normalize(vWorldNormal + vec3(0.0, 0.00001, 0.0));
+    vec3 L = normalize(uSunDir + vec3(0.0, 0.00001, 0.0));
+    vec3 toFrag = normalize(vWorldPos - cameraPosition + vec3(0.0, 0.00001, 0.0));
+    float ndl = smoothstep(0.0, 0.48, dot(N, L));
+    float sunSide = pow(max(dot(toFrag, L), 0.0), 2.5) * (1.0 - smoothstep(0.2, 0.8, uBloodMoon));
 
-    vec3 base = mix(uMountainCol * 0.78, uMountainCol * 1.18 + uSunColor * 0.12, ndl);
-    // Snow/sunlit peak highlights on highest distant peaks
-    float peakGlow = smoothstep(0.72, 0.96, vHeightT) * (0.35 + 0.65 * ndl);
-    base = mix(base, mix(uHorizonCol, uSunColor, 0.35), peakGlow * 0.45);
+    // Painterly blue-slate shadowed facets vs sunlit ridges (ref-001 aerial perspective)
+    vec3 base = mix(uMountainCol * 0.74, uMountainCol * 1.14 + uSunColor * 0.11, ndl);
+    float peakGlow = smoothstep(0.70, 0.96, vHeightT) * (0.30 + 0.70 * ndl);
+    base = mix(base, mix(uFogCol, uSunColor, 0.36), peakGlow * 0.42);
 
-    // Base mist blending mountains gracefully into valley fog
-    float baseMist = 1.0 - smoothstep(0.0, 0.45, vHeightT);
-    vec3 col = mix(base, uHorizonCol, clamp(baseMist * 0.68 + uHazeStrength, 0.0, 0.92));
+    // Layered valley mist: cool blue-grey aerial perspective blending into soft sunlit golden horizon
+    vec3 hazeTarget = mix(uFogCol, uHorizonCol, clamp(0.28 + sunSide * 0.58, 0.0, 0.88));
+    float baseMist = 1.0 - smoothstep(0.0, 0.58, vHeightT);
+    float aerialMix = clamp(baseMist * 0.76 + uHazeStrength + sunSide * 0.14, 0.0, 0.94);
+    vec3 col = mix(base, hazeTarget, aerialMix);
 
+    // Keep distant mountains strictly sub-bloom and NaN-safe
+    col = clamp(col, vec3(0.0), vec3(0.90));
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -324,6 +352,7 @@ export class SkyAndLighting {
   private targetBiome: BiomePhase = 'morning';
   private bloodMoonOverride = 0;
   private showcaseMode = false;
+  private lowQuality = false;
 
   // Live interpolated state
   private curZenith = BIOME_PRESETS.morning.zenith.clone();
@@ -421,10 +450,12 @@ export class SkyAndLighting {
       fragmentShader: MOUNTAIN_FRAG,
       uniforms: {
         uMountainCol: { value: this.curMountainNear },
-        uHorizonCol: { value: this.curFogColor },
+        uHorizonCol: { value: this.curHorizon },
+        uFogCol: { value: this.curFogColor },
         uSunDir: this.lighting.uSunDir,
         uSunColor: this.lighting.uSunColor,
-        uHazeStrength: { value: 0.24 },
+        uHazeStrength: { value: 0.32 },
+        uBloodMoon: this.lighting.uBloodMoon,
       },
     });
     this.mountainFarMat = new THREE.ShaderMaterial({
@@ -433,9 +464,11 @@ export class SkyAndLighting {
       uniforms: {
         uMountainCol: { value: this.curMountainFar },
         uHorizonCol: { value: this.curHorizon },
+        uFogCol: { value: this.curFogColor },
         uSunDir: this.lighting.uSunDir,
         uSunColor: this.lighting.uSunColor,
-        uHazeStrength: { value: 0.52 },
+        uHazeStrength: { value: 0.58 },
+        uBloodMoon: this.lighting.uBloodMoon,
       },
     });
 
@@ -548,6 +581,20 @@ export class SkyAndLighting {
 
   setShowcaseLighting(enabled: boolean): void {
     this.showcaseMode = enabled;
+  }
+
+  setLowQuality(enabled: boolean): void {
+    if (this.lowQuality === enabled) return;
+    this.lowQuality = enabled;
+    const size = enabled ? 1024 : 2048;
+    if (this.sunLight.shadow.mapSize.width !== size || this.sunLight.shadow.mapSize.height !== size) {
+      this.sunLight.shadow.mapSize.set(size, size);
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+      this.sunLight.shadow.needsUpdate = true;
+    }
   }
 
   getSunDirection(): THREE.Vector3 {
@@ -705,6 +752,10 @@ export class SkyAndLighting {
   }
 
   dispose(): void {
+    if (this.sunLight.shadow.map) {
+      this.sunLight.shadow.map.dispose();
+      this.sunLight.shadow.map = null;
+    }
     this.group.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();

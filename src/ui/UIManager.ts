@@ -119,6 +119,7 @@ export class UIManager implements IUIManager {
 
   // Top-right persistent controls
   private topRightEl: HTMLDivElement;
+  private qualityBtn: HTMLButtonElement;
   private muteBtn: HTMLButtonElement;
   private pauseBtn: HTMLButtonElement;
 
@@ -142,6 +143,7 @@ export class UIManager implements IUIManager {
   private pauseBackdrop: HTMLDivElement;
   private pauseMouseBtn: HTMLButtonElement;
   private pauseMuteBtn: HTMLButtonElement;
+  private pauseQualityBtn: HTMLButtonElement;
   private summaryBackdrop: HTMLDivElement;
   private summaryKickerEl: HTMLDivElement;
   private summaryTitleEl: HTMLHeadingElement;
@@ -164,6 +166,7 @@ export class UIManager implements IUIManager {
   private lastRupees = -1;
   private lastMuted: boolean | null = null;
   private lastMouseFollow: boolean | null = null;
+  private lastLowQuality: boolean | null = null;
   private lastSummaryPhase: GamePhase | null = null;
   private lastShowcaseState: HeroAnimState | undefined;
   private lastShowcaseCycle: boolean | undefined;
@@ -309,9 +312,17 @@ export class UIManager implements IUIManager {
     this.bannerSubEl = this.bannerEl.querySelector('[data-el="bannerSub"]') as HTMLDivElement;
     this.root.appendChild(this.bannerEl);
 
-    // Persistent Top-Right Audio & Pause Controls
+    // Persistent Top-Right Quality, Audio & Pause Controls
     this.topRightEl = document.createElement('div');
     this.topRightEl.className = 'botw-hud-tr';
+
+    this.qualityBtn = document.createElement('button');
+    this.qualityBtn.type = 'button';
+    this.qualityBtn.className = 'botw-icon-btn botw-quality-btn';
+    this.qualityBtn.title = 'Graphics Quality: High (click to switch to Low)';
+    this.qualityBtn.textContent = 'HQ';
+    this.qualityBtn.addEventListener('click', () => this.callbacks.onToggleLowQuality?.());
+
     this.muteBtn = document.createElement('button');
     this.muteBtn.type = 'button';
     this.muteBtn.className = 'botw-icon-btn';
@@ -333,6 +344,7 @@ export class UIManager implements IUIManager {
       }
     });
 
+    this.topRightEl.appendChild(this.qualityBtn);
     this.topRightEl.appendChild(this.muteBtn);
     this.topRightEl.appendChild(this.pauseBtn);
     this.root.appendChild(this.topRightEl);
@@ -415,6 +427,7 @@ export class UIManager implements IUIManager {
           <button type="button" class="botw-btn botw-btn-primary" data-act="resume">Resume</button>
           <button type="button" class="botw-btn" data-act="mouseFollow">Mouse Follow: Off</button>
           <button type="button" class="botw-btn" data-act="mute">Audio: On</button>
+          <button type="button" class="botw-btn" data-act="quality">Graphics: High</button>
           <button type="button" class="botw-btn botw-btn-cyan" data-act="showcase">Hero Showcase</button>
           <button type="button" class="botw-btn" data-act="restart">Restart Run</button>
           <button type="button" class="botw-btn" data-act="title">Return to Title</button>
@@ -428,6 +441,8 @@ export class UIManager implements IUIManager {
     this.pauseMouseBtn.addEventListener('click', () => this.callbacks.onToggleMouseFollow());
     this.pauseMuteBtn = this.pauseBackdrop.querySelector('[data-act="mute"]') as HTMLButtonElement;
     this.pauseMuteBtn.addEventListener('click', () => this.callbacks.onToggleMute());
+    this.pauseQualityBtn = this.pauseBackdrop.querySelector('[data-act="quality"]') as HTMLButtonElement;
+    this.pauseQualityBtn.addEventListener('click', () => this.callbacks.onToggleLowQuality?.());
     (this.pauseBackdrop.querySelector('[data-act="showcase"]') as HTMLButtonElement).addEventListener('click', () => {
       this.callbacks.onOpenShowcase();
     });
@@ -618,6 +633,16 @@ export class UIManager implements IUIManager {
       this.pauseMouseBtn.textContent = snapshot.mouseFollow
         ? 'Mouse Follow: On'
         : 'Mouse Follow: Off';
+    }
+    const lowQ = Boolean(snapshot.lowQuality);
+    if (this.lastLowQuality !== lowQ) {
+      this.lastLowQuality = lowQ;
+      this.qualityBtn.textContent = lowQ ? 'LQ' : 'HQ';
+      this.qualityBtn.classList.toggle('is-low-quality', lowQ);
+      this.qualityBtn.title = lowQ
+        ? 'Graphics Quality: Low (click to switch to High)'
+        : 'Graphics Quality: High (click to switch to Low)';
+      this.pauseQualityBtn.textContent = lowQ ? 'Graphics: Low' : 'Graphics: High';
     }
   }
 

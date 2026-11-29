@@ -109,6 +109,11 @@ export class HeroController implements IHeroController {
     this.hurtFlash = Math.max(this.hurtFlash, Math.min(1, intensity));
   }
 
+  public setBloodMoonIntensity(intensity: number): void {
+    const bm = Number.isFinite(intensity) ? Math.max(0, Math.min(1, intensity)) : 0;
+    this.palette.shared.uBloodMoon.value = bm;
+  }
+
   public setWeaponVisual(weaponId: WeaponId, evolved: boolean): void {
     if (weaponId === 'broadsword') {
       this.isMasterBladeEvolved = evolved;
@@ -116,7 +121,7 @@ export class HeroController implements IHeroController {
       if (evolved) {
         this.palette.steelBlade.uniforms.uBaseColor.value.setHex(0xe8f6ff);
         this.palette.steelBlade.uniforms.uEmissiveColor.value.setHex(0x4ae8ff);
-        this.palette.steelBlade.uniforms.uEmissiveIntensity.value = 0.25;
+        this.palette.steelBlade.uniforms.uEmissiveIntensity.value = 0.92;
       } else {
         this.palette.steelBlade.uniforms.uBaseColor.value.setHex(0xd8e8f5);
         this.palette.steelBlade.uniforms.uEmissiveColor.value.setHex(0x000000);
@@ -165,11 +170,11 @@ export class HeroController implements IHeroController {
     this.palette.shared.uHitFlash.value = this.hurtFlash;
     this.palette.shared.uGlowAmount.value = out.levelUpGlow;
 
-    // Pulse Sheikah Slate & sword rune glow organically
-    const slatePulse = 0.85 + 0.15 * Math.sin(elapsed * 3.4);
+    // Pulse Sheikah Slate & sword rune glow cleanly above selective bloom threshold (> 1.25 linear)
+    const slatePulse = 0.88 + 0.12 * Math.sin(elapsed * 3.4);
     this._tmpColor.copy(this._cyanColor).lerp(this._goldCyanColor, out.levelUpGlow * 0.65);
     this.palette.sheikahGlow.color.copy(this._tmpColor).multiplyScalar(
-      this.isMasterBladeEvolved ? 1.25 : 0.88 + out.swordGlow * 0.25 * slatePulse
+      this.isMasterBladeEvolved ? 2.15 : 1.65 + out.swordGlow * 0.45 * slatePulse
     );
 
     if (this.isMasterBladeEvolved) {

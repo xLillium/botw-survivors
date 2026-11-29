@@ -104,6 +104,7 @@
   position: fixed;
   inset: 0;
   pointer-events: none;
+  z-index: 26;
 }
 
 /* Top-Left: Hearts + Level Medallion */
@@ -393,6 +394,20 @@
   border-color: rgba(252, 165, 165, 0.45);
 }
 
+.botw-quality-btn {
+  font-family: var(--botw-font-sans);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1;
+}
+
+.botw-quality-btn.is-low-quality {
+  color: #bae6fd;
+  border-color: rgba(56, 232, 255, 0.55);
+  background: rgba(14, 34, 46, 0.84);
+}
+
 /* Bottom-Left: Active Weapons & Relics Slots */
 .botw-hud-bl {
   position: absolute;
@@ -594,7 +609,7 @@
   inset: 0;
   pointer-events: none;
   overflow: hidden;
-  z-index: 24;
+  z-index: 18;
 }
 
 .botw-dmg-num {
@@ -1203,7 +1218,7 @@
   inset: 0;
   pointer-events: none;
   opacity: 0;
-  background: radial-gradient(circle at 50% 45%, transparent 52%, rgba(153, 12, 36, 0.36) 100%);
+  background: radial-gradient(circle at 50% 45%, transparent 56%, rgba(153, 12, 36, 0.16) 100%);
   transition: opacity 0.8s ease;
   z-index: 15;
 }
@@ -1260,7 +1275,7 @@
     top: 12px;
     left: 10px;
     gap: 7px;
-    max-width: calc(100vw - 98px);
+    max-width: calc(100vw - 134px);
   }
 
   .botw-level-medallion {
@@ -1311,6 +1326,10 @@
   .botw-icon-btn svg {
     width: 16px;
     height: 16px;
+  }
+
+  .botw-quality-btn {
+    font-size: 10px;
   }
 
   /* Row 2 Center: Compact Timer / Biome / Kills / Rupees + Boss HP Bar below Row 1 */

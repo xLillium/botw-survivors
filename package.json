@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "postprocessing": "^6.39.6",
     "three": "^0.170.0"
   },
   "devDependencies": {

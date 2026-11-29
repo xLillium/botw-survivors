@@ -4,11 +4,13 @@ import type { BotWLightingUniforms } from './ToonShaders';
 import { rng } from '../utils/rng';
 
 // ============================================================================
-// Ambient Particles (Golden Sunlit Dust Motes + Blood Moon Malice Embers)
+// Ambient Particles (Dust Motes, Sheikah Spawn Wisps, Blood Moon Ash & Embers)
 // ============================================================================
 
-const AMBIENT_MOTE_COUNT = 160;
-const BLOOD_EMBER_COUNT = 260;
+const AMBIENT_MOTE_COUNT = 150;
+const BLOOD_ASH_COUNT = 340;
+const BLOOD_EMBER_COUNT = 200;
+const SHEIKAH_WISP_COUNT = 32;
 const BUTTERFLY_COUNT = 12;
 const BURST_POOL_SIZE = 280;
 
@@ -53,11 +55,85 @@ const MOTE_FRAG = /* glsl */ `
     vec2 uv = gl_PointCoord - vec2(0.5);
     float d = length(uv);
     if (d > 0.5) discard;
-    float glow = pow(1.0 - d * 2.0, 1.6);
-    gl_FragColor = vec4(uColor, glow * vAlpha * uOpacity);
+    float glow = pow(max(1.0 - d * 2.0, 0.0), 1.6);
+    vec3 col = clamp(uColor, vec3(0.0), vec3(0.85));
+    gl_FragColor = vec4(col, clamp(glow * vAlpha * uOpacity, 0.0, 0.85));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
+// Crisp floating obsidian/charcoal black ash flecks rising during Blood Moon (ref-013/14/15)
+const ASH_VERT = /* glsl */ `
+  attribute float aScale;
+  attribute float aPhase;
+
+  uniform float uTime;
+  uniform vec3 uFocusPos;
+  uniform vec2 uWindDir;
+  uniform float uBloodMoon;
+
+  varying float vAlpha;
+  varying float vRot;
+  varying float vShapeSeed;
+
+  void main() {
+    float bmRamp = smoothstep(0.08, 0.42, uBloodMoon);
+    vec3 boxSize = vec3(24.0, 12.0, 24.0);
+    float speed = 1.45 + fract(aPhase * 1.37) * 1.35;
+    vec3 rise = vec3(
+      uWindDir.x * uTime * 1.15 + sin(uTime * 1.6 + aPhase) * 1.1,
+      uTime * speed,
+      uWindDir.y * uTime * 1.15 + cos(uTime * 1.3 + aPhase * 1.7) * 1.1
+    );
+    vec3 rel = mod(position + rise - uFocusPos + boxSize * 0.5, boxSize) - boxSize * 0.5;
+    vec3 worldPos = uFocusPos + rel;
+    worldPos.y = uFocusPos.y + mod(position.y + rise.y, 12.0) - 0.15;
+
+    vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
+    gl_Position = projectionMatrix * mvPos;
+    float baseSize = clamp((aScale * 255.0) / max(-mvPos.z, 1.0), 5.0, 14.5);
+    gl_PointSize = bmRamp > 0.001 ? baseSize : 0.0;
+
+    float h = worldPos.y - uFocusPos.y;
+    float hFade = smoothstep(0.0, 1.1, h) * (1.0 - smoothstep(9.0, 11.8, h));
+    float edgeFade = 1.0 - smoothstep(9.5, 12.0, length(rel.xz));
+    // Keep immediate hero silhouette uncluttered while filling the crimson air around combat
+    float heroClear = mix(0.32, 1.0, smoothstep(1.1, 2.8, length(rel.xz)));
+    vAlpha = hFade * edgeFade * heroClear * bmRamp;
+    vRot = aPhase * 3.1 + uTime * (1.4 + fract(aPhase * 2.3) * 1.8);
+    vShapeSeed = fract(aPhase * 4.71);
+  }
+`;
+
+const ASH_FRAG = /* glsl */ `
+  varying float vAlpha;
+  varying float vRot;
+  varying float vShapeSeed;
+
+  void main() {
+    if (vAlpha <= 0.005) discard;
+    vec2 p = gl_PointCoord - vec2(0.5);
+    float c = cos(vRot);
+    float s = sin(vRot);
+    vec2 rp = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+    // Chunky tumbling angular obsidian ash flake (clearly readable over plum-crimson ground)
+    float aspect = mix(1.25, 1.75, vShapeSeed);
+    vec2 q = vec2(rp.x * aspect, rp.y);
+    float dist = max(abs(q.x) * 0.82 + abs(q.y) * 0.58, length(q));
+    float jagged = 0.44 + 0.06 * sin(atan(q.y, q.x + 0.0001) * 3.0 + vShapeSeed * 6.283);
+    if (dist > jagged) discard;
+
+    float edge = 1.0 - smoothstep(jagged * 0.68, jagged, dist);
+    // Crisp obsidian #080308 charcoal fleck against crimson haze (ref-013/15)
+    vec3 ashCol = vec3(0.008, 0.002, 0.008);
+    gl_FragColor = vec4(ashCol, clamp(edge * vAlpha * 0.90, 0.0, 0.90));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+// Small piercing HDR crimson & white-hot Blood Moon ember sparks (ref-013/14/15)
 const EMBER_VERT = /* glsl */ `
   attribute float aScale;
   attribute float aPhase;
@@ -65,43 +141,107 @@ const EMBER_VERT = /* glsl */ `
   uniform float uTime;
   uniform vec3 uFocusPos;
   uniform vec2 uWindDir;
+  uniform float uBloodMoon;
 
   varying float vHeat;
   varying float vAlpha;
 
   void main() {
-    vec3 boxSize = vec3(54.0, 18.0, 54.0);
+    float bmRamp = smoothstep(0.08, 0.48, uBloodMoon);
+    vec3 boxSize = vec3(50.0, 17.0, 50.0);
     vec3 rise = vec3(
-      uWindDir.x * uTime * 1.8 + sin(uTime * 2.2 + aPhase) * 1.6,
-      uTime * (2.6 + fract(aPhase) * 1.8),
-      uWindDir.y * uTime * 1.8 + cos(uTime * 1.9 + aPhase) * 1.6
+      uWindDir.x * uTime * 1.7 + sin(uTime * 2.1 + aPhase) * 1.5,
+      uTime * (2.3 + fract(aPhase) * 1.7),
+      uWindDir.y * uTime * 1.7 + cos(uTime * 1.8 + aPhase) * 1.5
     );
     vec3 rel = mod(position + rise - uFocusPos + boxSize * 0.5, boxSize) - boxSize * 0.5;
     vec3 worldPos = uFocusPos + rel;
-    worldPos.y = uFocusPos.y + mod(position.y + rise.y, 18.0) - 0.5;
+    worldPos.y = uFocusPos.y + mod(position.y + rise.y, 17.0) - 0.4;
 
     vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
     gl_Position = projectionMatrix * mvPos;
-    gl_PointSize = clamp((aScale * 230.0) / max(-mvPos.z, 1.0), 2.5, 18.0);
+    float baseSize = clamp((aScale * 135.0) / max(-mvPos.z, 1.0), 2.2, 8.2);
+    gl_PointSize = bmRamp > 0.001 ? baseSize : 0.0;
 
-    vHeat = 0.5 + 0.5 * sin(uTime * 5.2 + aPhase * 8.0);
-    float hFade = smoothstep(0.0, 1.8, worldPos.y - uFocusPos.y) * (1.0 - smoothstep(13.0, 17.5, worldPos.y - uFocusPos.y));
-    vAlpha = hFade * (0.65 + 0.35 * vHeat);
+    vHeat = 0.5 + 0.5 * sin(uTime * 5.6 + aPhase * 8.0);
+    float h = worldPos.y - uFocusPos.y;
+    float hFade = smoothstep(0.0, 1.6, h) * (1.0 - smoothstep(12.5, 16.5, h));
+    float heroClear = mix(0.42, 1.0, smoothstep(1.4, 4.2, length(rel.xz)));
+    vAlpha = hFade * heroClear * (0.68 + 0.32 * vHeat) * bmRamp;
   }
 `;
 
 const EMBER_FRAG = /* glsl */ `
-  uniform float uBloodMoon;
   varying float vHeat;
   varying float vAlpha;
 
   void main() {
+    if (vAlpha <= 0.005) discard;
     vec2 uv = gl_PointCoord - vec2(0.5);
     float d = length(uv);
     if (d > 0.5) discard;
-    float core = pow(1.0 - d * 2.0, 1.4);
-    vec3 col = mix(vec3(0.88, 0.08, 0.22), vec3(1.0, 0.45, 0.28), vHeat * core);
-    gl_FragColor = vec4(col, core * vAlpha * uBloodMoon * 0.95);
+    float core = pow(max(1.0 - d * 2.0, 0.0), 1.8);
+    // HDR crimson-scarlet outer spark to white-hot rose core (exceeds 1.05 bloom cleanly)
+    vec3 col = mix(vec3(2.8, 0.24, 0.22), vec3(3.6, 2.25, 2.2), smoothstep(0.28, 0.92, core * (0.65 + 0.35 * vHeat)));
+    col = clamp(col, vec3(0.0), vec3(5.0));
+    gl_FragColor = vec4(col, clamp(core * vAlpha * 0.92, 0.0, 1.0));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+// Subtle rising cyan Sheikah spark wisps localized to the central spawn pad (ref-006)
+const WISP_VERT = /* glsl */ `
+  attribute float aScale;
+  attribute float aPhase;
+
+  uniform float uTime;
+
+  varying float vAlpha;
+  varying float vHeightT;
+
+  void main() {
+    float cycle = fract(aPhase * 0.15915 + uTime * (0.24 + fract(aPhase * 1.73) * 0.14));
+    float swirlAngle = atan(position.z, position.x) + uTime * 0.35 + cycle * 0.9;
+    float radius = length(position.xz) + sin(uTime * 1.9 + aPhase) * 0.12;
+    vec3 worldPos = vec3(
+      cos(swirlAngle) * radius,
+      0.08 + cycle * 2.85,
+      sin(swirlAngle) * radius
+    );
+
+    vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
+    gl_Position = projectionMatrix * mvPos;
+    gl_PointSize = clamp((aScale * 130.0) / max(-mvPos.z, 1.0), 2.5, 7.5);
+
+    vHeightT = cycle;
+    float fadeIn = smoothstep(0.0, 0.18, cycle);
+    float fadeOut = 1.0 - smoothstep(0.58, 1.0, cycle);
+    float shimmer = 0.72 + 0.28 * sin(uTime * 5.2 + aPhase * 6.0);
+    vAlpha = fadeIn * fadeOut * shimmer;
+  }
+`;
+
+const WISP_FRAG = /* glsl */ `
+  uniform float uBloodMoon;
+  varying float vAlpha;
+  varying float vHeightT;
+
+  void main() {
+    vec2 uv = gl_PointCoord - vec2(0.5);
+    // Slightly vertically elongated rising Sheikah wisp spark
+    vec2 st = vec2(uv.x * 1.45, uv.y * 0.92);
+    float d = length(st);
+    if (d > 0.5) discard;
+    float core = pow(max(1.0 - d * 2.0, 0.0), 1.65);
+
+    vec3 dayCyan = mix(vec3(0.04, 1.55, 2.55), vec3(0.65, 2.35, 3.0), smoothstep(0.48, 0.96, core));
+    vec3 bmCyan = mix(vec3(0.18, 1.40, 2.45), vec3(0.95, 2.10, 2.9), smoothstep(0.48, 0.96, core));
+    vec3 col = clamp(mix(dayCyan, bmCyan, uBloodMoon * 0.45), vec3(0.0), vec3(4.5));
+    float alpha = clamp(core * vAlpha * 0.85, 0.0, 1.0);
+    gl_FragColor = vec4(col, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -205,8 +345,12 @@ export class WorldParticles {
 
   private readonly motePoints: THREE.Points;
   private readonly moteMat: THREE.ShaderMaterial;
+  private readonly ashPoints: THREE.Points;
+  private readonly ashMat: THREE.ShaderMaterial;
   private readonly emberPoints: THREE.Points;
   private readonly emberMat: THREE.ShaderMaterial;
+  private readonly wispPoints: THREE.Points;
+  private readonly wispMat: THREE.ShaderMaterial;
 
   private readonly butterflyMesh: THREE.InstancedMesh;
   private readonly butterflyMat: THREE.ShaderMaterial;
@@ -220,6 +364,7 @@ export class WorldParticles {
   private readonly uFocusPos = { value: new THREE.Vector3(0, 0, 0) };
   private readonly dummy = new THREE.Object3D();
   private readonly tmpColor = new THREE.Color();
+  private readonly whiteColor = new THREE.Color('#ffffff');
 
   constructor(scene: THREE.Scene, lighting: BotWLightingUniforms) {
     this.scene = scene;
@@ -260,16 +405,50 @@ export class WorldParticles {
     this.motePoints.frustumCulled = false;
     this.group.add(this.motePoints);
 
-    // 2. Rising Blood Moon Crimson Ash & Malice Embers
+    // 2. Rising Blood Moon Black Ash Flecks (ref-013/14/15 obsidian ash against crimson haze)
+    const ashGeo = new THREE.BufferGeometry();
+    const ashPos = new Float32Array(BLOOD_ASH_COUNT * 3);
+    const ashScales = new Float32Array(BLOOD_ASH_COUNT);
+    const ashPhases = new Float32Array(BLOOD_ASH_COUNT);
+    for (let i = 0; i < BLOOD_ASH_COUNT; i++) {
+      ashPos[i * 3 + 0] = (rng() - 0.5) * 24;
+      ashPos[i * 3 + 1] = rng() * 12;
+      ashPos[i * 3 + 2] = (rng() - 0.5) * 24;
+      ashScales[i] = 0.72 + rng() * 0.95;
+      ashPhases[i] = rng() * Math.PI * 2;
+    }
+    ashGeo.setAttribute('position', new THREE.BufferAttribute(ashPos, 3));
+    ashGeo.setAttribute('aScale', new THREE.BufferAttribute(ashScales, 1));
+    ashGeo.setAttribute('aPhase', new THREE.BufferAttribute(ashPhases, 1));
+
+    this.ashMat = new THREE.ShaderMaterial({
+      vertexShader: ASH_VERT,
+      fragmentShader: ASH_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      uniforms: {
+        uTime: lighting.uTime,
+        uFocusPos: this.uFocusPos,
+        uWindDir: lighting.uWindDir,
+        uBloodMoon: lighting.uBloodMoon,
+      },
+    });
+    this.ashPoints = new THREE.Points(ashGeo, this.ashMat);
+    this.ashPoints.frustumCulled = false;
+    this.ashPoints.renderOrder = 3;
+    this.group.add(this.ashPoints);
+
+    // 3. Rising Blood Moon HDR Crimson & White-Hot Ember Sparks (ref-013/14/15)
     const emberGeo = new THREE.BufferGeometry();
     const emberPos = new Float32Array(BLOOD_EMBER_COUNT * 3);
     const emberScales = new Float32Array(BLOOD_EMBER_COUNT);
     const emberPhases = new Float32Array(BLOOD_EMBER_COUNT);
     for (let i = 0; i < BLOOD_EMBER_COUNT; i++) {
-      emberPos[i * 3 + 0] = (rng() - 0.5) * 54;
-      emberPos[i * 3 + 1] = rng() * 18;
-      emberPos[i * 3 + 2] = (rng() - 0.5) * 54;
-      emberScales[i] = 0.7 + rng() * 1.4;
+      emberPos[i * 3 + 0] = (rng() - 0.5) * 50;
+      emberPos[i * 3 + 1] = rng() * 17;
+      emberPos[i * 3 + 2] = (rng() - 0.5) * 50;
+      emberScales[i] = 0.55 + rng() * 0.95;
       emberPhases[i] = rng() * Math.PI * 2;
     }
     emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
@@ -281,6 +460,7 @@ export class WorldParticles {
       fragmentShader: EMBER_FRAG,
       transparent: true,
       depthWrite: false,
+      toneMapped: false,
       blending: THREE.AdditiveBlending,
       uniforms: {
         uTime: lighting.uTime,
@@ -291,7 +471,43 @@ export class WorldParticles {
     });
     this.emberPoints = new THREE.Points(emberGeo, this.emberMat);
     this.emberPoints.frustumCulled = false;
+    this.emberPoints.renderOrder = 4;
     this.group.add(this.emberPoints);
+
+    // 4. Localized Rising Cyan Sheikah Spark Wisps around the Spawn Circle (ref-006)
+    const wispGeo = new THREE.BufferGeometry();
+    const wispPos = new Float32Array(SHEIKAH_WISP_COUNT * 3);
+    const wispScales = new Float32Array(SHEIKAH_WISP_COUNT);
+    const wispPhases = new Float32Array(SHEIKAH_WISP_COUNT);
+    for (let i = 0; i < SHEIKAH_WISP_COUNT; i++) {
+      const a = (i / SHEIKAH_WISP_COUNT) * Math.PI * 2 + rng() * 0.25;
+      const r = 2.05 + rng() * 1.18;
+      wispPos[i * 3 + 0] = Math.cos(a) * r;
+      wispPos[i * 3 + 1] = 0.1;
+      wispPos[i * 3 + 2] = Math.sin(a) * r;
+      wispScales[i] = 0.55 + rng() * 0.65;
+      wispPhases[i] = rng() * Math.PI * 2;
+    }
+    wispGeo.setAttribute('position', new THREE.BufferAttribute(wispPos, 3));
+    wispGeo.setAttribute('aScale', new THREE.BufferAttribute(wispScales, 1));
+    wispGeo.setAttribute('aPhase', new THREE.BufferAttribute(wispPhases, 1));
+
+    this.wispMat = new THREE.ShaderMaterial({
+      vertexShader: WISP_VERT,
+      fragmentShader: WISP_FRAG,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: lighting.uTime,
+        uBloodMoon: lighting.uBloodMoon,
+      },
+    });
+    this.wispPoints = new THREE.Points(wispGeo, this.wispMat);
+    this.wispPoints.frustumCulled = false;
+    this.wispPoints.renderOrder = 2;
+    this.group.add(this.wispPoints);
 
     // 3. Soft Muted Hyrule Meadow Moths / Butterflies (strictly low-contrast decor)
     const bGeo = buildButterflyGeometry();
@@ -430,7 +646,7 @@ export class WorldParticles {
       p.rotY = rng() * Math.PI * 2;
       p.rotZ = rng() * Math.PI * 2;
       p.spin = (rng() - 0.5) * 12;
-      p.color.copy(i % 3 === 0 ? new THREE.Color('#ffffff') : baseCol);
+      p.color.copy(i % 3 === 0 ? this.whiteColor : baseCol);
     }
   }
 
@@ -607,8 +823,12 @@ export class WorldParticles {
   dispose(): void {
     this.motePoints.geometry.dispose();
     this.moteMat.dispose();
+    this.ashPoints.geometry.dispose();
+    this.ashMat.dispose();
     this.emberPoints.geometry.dispose();
     this.emberMat.dispose();
+    this.wispPoints.geometry.dispose();
+    this.wispMat.dispose();
     this.butterflyMesh.geometry.dispose();
     this.butterflyMat.dispose();
     this.burstMesh.geometry.dispose();

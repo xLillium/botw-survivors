@@ -224,6 +224,7 @@ export interface HudSnapshot {
   weaponDamageStats: WeaponDamageStat[];
   muted: boolean;
   mouseFollow: boolean;
+  lowQuality?: boolean;
   bloodMoonActive: boolean;
   showcaseState?: HeroAnimState;
   showcaseAutoCycle?: boolean;
@@ -400,6 +401,7 @@ export interface UICallbacks {
   onReturnTitle: () => void;
   onToggleMute: () => void;
   onToggleMouseFollow: () => void;
+  onToggleLowQuality?: () => void;
   onShowcaseSetState?: (state: HeroAnimState) => void;
   onShowcaseSetAngle?: (deg: number) => void;
   onShowcaseToggleCycle?: () => void;
@@ -413,6 +415,7 @@ export interface IHeroController {
   forceState(state: HeroAnimState | null): void;
   getCurrentState(): HeroAnimState;
   setHurtFlash(intensity: number): void;
+  setBloodMoonIntensity?(intensity: number): void;
   setWeaponVisual(weaponId: WeaponId, evolved: boolean): void;
   getHandWorldPosition(target: THREE.Vector3): THREE.Vector3;
   setFootstepCallback?(cb: (worldPos: THREE.Vector3) => void): void;
@@ -426,6 +429,7 @@ export interface IWorldManager {
   getBiomePhase(): BiomePhase;
   setBiomePhase(phase: BiomePhase, instant?: boolean): void;
   setBloodMoonIntensity(intensity: number): void;
+  setLowQuality?(enabled: boolean): void;
   getWindDirection(): THREE.Vector2;
   getSunDirection(): THREE.Vector3;
   setShowcaseLighting(enabled: boolean): void;
@@ -467,6 +471,7 @@ export interface IEnemyManager {
     isCrit?: boolean,
   ): EnemyHitResult[];
   clearAll(): void;
+  setBloodMoonIntensity?(intensity: number): void;
   update(
     dt: number,
     elapsed: number,

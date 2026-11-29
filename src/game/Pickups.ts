@@ -71,6 +71,7 @@ export class PickupManager {
   private readonly matChestBody: THREE.MeshToonMaterial;
   private readonly matChestGold: THREE.MeshToonMaterial;
   private readonly matPot: THREE.MeshToonMaterial;
+  private readonly matPotTrim: THREE.MeshToonMaterial;
   private readonly matBarrel: THREE.MeshToonMaterial;
   private readonly matBeam: THREE.MeshBasicMaterial;
   private readonly matShardClay: THREE.MeshToonMaterial;
@@ -107,23 +108,62 @@ export class PickupManager {
     this.shardGeo = new THREE.TetrahedronGeometry(0.16, 0);
     this.beamGeo = new THREE.CylinderGeometry(0.35, 0.65, 8.5, 12, 1, true);
 
-    this.matGreen = new THREE.MeshToonMaterial({ color: 0x35e67a, emissive: 0x0b5e2b, emissiveIntensity: 0.45 });
-    this.matBlue = new THREE.MeshToonMaterial({ color: 0x3bc4ff, emissive: 0x0d5080, emissiveIntensity: 0.55 });
-    this.matRed = new THREE.MeshToonMaterial({ color: 0xff4b66, emissive: 0x7a1222, emissiveIntensity: 0.55 });
-    this.matGold = new THREE.MeshToonMaterial({ color: 0xffd54f, emissive: 0x8a5b00, emissiveIntensity: 0.65 });
-    this.matApple = new THREE.MeshToonMaterial({ color: 0xe63946, emissive: 0x521216, emissiveIntensity: 0.35 });
+    // Selective HDR emissive pickups (luminance > 1.25 so XP gems, hearts/apples, rupees & chests
+    // sparkle cleanly with soft pmndrs Bloom against the muted olive meadow)
+    this.matGreen = new THREE.MeshToonMaterial({
+      color: 0x35e67a,
+      emissive: 0x22e870,
+      emissiveIntensity: 1.55,
+      toneMapped: false,
+    });
+    this.matBlue = new THREE.MeshToonMaterial({
+      color: 0x3bc4ff,
+      emissive: 0x2cd4ff,
+      emissiveIntensity: 1.7,
+      toneMapped: false,
+    });
+    this.matRed = new THREE.MeshToonMaterial({
+      color: 0xff4b66,
+      emissive: 0xff6b70,
+      emissiveIntensity: 2.35,
+      toneMapped: false,
+    });
+    this.matGold = new THREE.MeshToonMaterial({
+      color: 0xffd54f,
+      emissive: 0xffbf30,
+      emissiveIntensity: 1.85,
+      toneMapped: false,
+    });
+    this.matApple = new THREE.MeshToonMaterial({
+      color: 0xff3b47,
+      emissive: 0xff545a,
+      emissiveIntensity: 1.85,
+      toneMapped: false,
+    });
     this.matStem = new THREE.MeshToonMaterial({ color: 0x56c568 });
-    this.matMagnet = new THREE.MeshToonMaterial({ color: 0x38e8ff, emissive: 0x1680b8, emissiveIntensity: 0.75 });
+    this.matMagnet = new THREE.MeshToonMaterial({
+      color: 0x38e8ff,
+      emissive: 0x38e8ff,
+      emissiveIntensity: 1.95,
+      toneMapped: false,
+    });
     this.matChestBody = new THREE.MeshToonMaterial({ color: 0x5c3c24 });
-    this.matChestGold = new THREE.MeshToonMaterial({ color: 0xf4c44e, emissive: 0x7a5508, emissiveIntensity: 0.5 });
+    this.matChestGold = new THREE.MeshToonMaterial({
+      color: 0xffca4a,
+      emissive: 0xffae24,
+      emissiveIntensity: 1.65,
+      toneMapped: false,
+    });
     this.matPot = new THREE.MeshToonMaterial({ color: 0xb96c45 });
+    this.matPotTrim = new THREE.MeshToonMaterial({ color: 0xc99a44 });
     this.matBarrel = new THREE.MeshToonMaterial({ color: 0x7a5230 });
     this.matBeam = new THREE.MeshBasicMaterial({
-      color: 0xffe07d,
+      color: new THREE.Color(1.75, 1.35, 0.55),
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.28,
       side: THREE.DoubleSide,
       depthWrite: false,
+      toneMapped: false,
       blending: THREE.AdditiveBlending,
     });
     this.matShardClay = new THREE.MeshToonMaterial({ color: 0xc97b50 });
@@ -254,7 +294,7 @@ export class PickupManager {
       const mesh = new THREE.Mesh(this.potGeo, this.matPot);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      const band = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.045, 6, 14), this.matChestGold);
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.045, 6, 14), this.matPotTrim);
       band.rotation.x = Math.PI * 0.5;
       band.position.y = 0.58;
       g.add(mesh, band);
@@ -493,6 +533,7 @@ export class PickupManager {
     this.matChestBody.dispose();
     this.matChestGold.dispose();
     this.matPot.dispose();
+    this.matPotTrim.dispose();
     this.matBarrel.dispose();
     this.matBeam.dispose();
     this.matShardClay.dispose();

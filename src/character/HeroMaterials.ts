@@ -12,11 +12,12 @@ export interface HeroCelOptions {
   emissiveIntensity?: number;
   doubleSided?: boolean;
   hairSheen?: boolean;
+  bladeGleam?: boolean;
 }
 
 /**
  * Shared lighting & feedback uniforms across all Kael cel-shaded materials.
- * Allows instant hit-flash, level-up golden aura, and biome sun tinting.
+ * Allows instant hit-flash, level-up golden aura, Blood Moon rim/shadow mood, and biome sun tinting.
  */
 export interface HeroSharedUniforms {
   uSunDir: { value: THREE.Vector3 };
@@ -24,6 +25,7 @@ export interface HeroSharedUniforms {
   uAmbientColor: { value: THREE.Color };
   uHitFlash: { value: number };
   uGlowAmount: { value: number };
+  uBloodMoon: { value: number };
   uTime: { value: number };
 }
 
@@ -34,6 +36,7 @@ export function createHeroSharedUniforms(): HeroSharedUniforms {
     uAmbientColor: { value: new THREE.Color(0x6b92c4) },
     uHitFlash: { value: 0 },
     uGlowAmount: { value: 0 },
+    uBloodMoon: { value: 0 },
     uTime: { value: 0 },
   };
 }
@@ -66,6 +69,7 @@ const CEL_FRAG = /* glsl */ `
   uniform vec3 uEmissiveColor;
   uniform float uEmissiveIntensity;
   uniform float uHairSheen;
+  uniform float uBladeGleam;
   uniform float uScarfPattern;
   uniform vec3 uScarfStripeColor;
 
@@ -74,6 +78,7 @@ const CEL_FRAG = /* glsl */ `
   uniform vec3 uAmbientColor;
   uniform float uHitFlash;
   uniform float uGlowAmount;
+  uniform float uBloodMoon;
 
   varying vec3 vNormalWorld;
   varying vec3 vViewDir;
@@ -81,12 +86,18 @@ const CEL_FRAG = /* glsl */ `
   varying vec2 vUv;
 
   void main() {
-    vec3 N = normalize(vNormalWorld);
+    float nLen = length(vNormalWorld);
+    vec3 N = nLen > 1e-4 ? vNormalWorld / nLen : vec3(0.0, 1.0, 0.0);
     if (!gl_FrontFacing) {
       N = -N;
     }
-    vec3 L = normalize(uSunDir);
-    vec3 V = normalize(cameraPosition - vWorldPos);
+    float lLen = length(uSunDir);
+    vec3 L = lLen > 1e-4 ? uSunDir / lLen : vec3(0.4, 0.8, 0.4);
+    vec3 viewRaw = cameraPosition - vWorldPos;
+    float camDist = max(length(viewRaw), 0.001);
+    vec3 V = viewRaw / camDist;
+
+    float bm = clamp(uBloodMoon, 0.0, 1.0);
 
     vec3 baseCol = uBaseColor;
     vec3 shCol = uShadowColor;
@@ -107,63 +118,97 @@ const CEL_FRAG = /* glsl */ `
     float litBand = smoothstep(0.10, 0.22, ndotl);
     float midBand = smoothstep(-0.30, -0.14, ndotl);
 
-    // Cool sky-tinted shadow -> crisp midtone -> warm golden sunlit band
-    vec3 shadowCol = mix(baseCol * 0.58, shCol, 0.60);
-    vec3 midCol = baseCol * mix(vec3(0.94, 0.96, 1.0), vec3(1.0), 0.58);
-    vec3 warmLitCol = baseCol * mix(vec3(1.0), uSunColor * 1.12, 0.48);
+    // Cool sky-tinted shadow in daylight -> cool moonlit plum-indigo shadow in Blood Moon (never pure black)
+    vec3 dayShadowCol = mix(baseCol * 0.58, shCol, 0.60);
+    vec3 bmShadowCol = mix(baseCol * vec3(0.36, 0.30, 0.54) + vec3(0.032, 0.016, 0.048), shCol * vec3(0.72, 0.56, 0.88), 0.45);
+    vec3 shadowCol = mix(dayShadowCol, bmShadowCol, bm * 0.78);
+
+    vec3 midCol = baseCol * mix(vec3(0.94, 0.96, 1.0), vec3(0.92, 0.94, 1.02), bm);
+    vec3 sunTint = mix(uSunColor * 1.06, vec3(0.92, 0.96, 1.04), bm * 0.65);
+    vec3 warmLitCol = baseCol * mix(vec3(1.0), sunTint, 0.45);
 
     vec3 color = mix(shadowCol, midCol, midBand);
     color = mix(color, warmLitCol, litBand);
 
     // Upward sky bounce fill so undersides look painterly & sunlit, never muddy
     float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-    color += uAmbientColor * baseCol * (0.14 * hemi);
+    vec3 activeAmbient = mix(uAmbientColor, vec3(0.28, 0.42, 0.68), bm * 0.75);
+    color += activeAmbient * baseCol * (0.12 * hemi);
 
     // Crisp cel specular (metallic / leather / hair halo sheen)
-    vec3 H = normalize(L + V);
-    float ndoth = max(dot(N, H), 0.0);
+    vec3 halfRaw = L + V;
+    float hLen = length(halfRaw);
+    vec3 H = hLen > 1e-4 ? halfRaw / hLen : V;
+    float ndoth = max(dot(N, H), 0.0001);
+    float bladeSpec = 0.0;
     if (uSpecIntensity > 0.001) {
       float spec = smoothstep(0.84, 0.92, pow(ndoth, uSpecShininess));
-      color += uSunColor * spec * uSpecIntensity;
+      color += sunTint * spec * uSpecIntensity * 0.72;
+      bladeSpec = spec * uBladeGleam;
     }
     if (uHairSheen > 0.5) {
-      // Stylized BotW sunlit anime hair halo band
+      // Stylized BotW sunlit anime hair halo band (warm gold in daylight, pale moonlit gold in Blood Moon)
       float band = smoothstep(0.58, 0.80, pow(ndoth, 10.0)) * smoothstep(-0.05, 0.45, N.y);
-      color += vec3(1.0, 0.96, 0.76) * band * 0.36;
+      vec3 hairSheenCol = mix(vec3(1.0, 0.94, 0.68), vec3(0.90, 0.96, 1.0), bm * 0.45);
+      color += hairSheenCol * band * 0.28;
     }
 
-    // Crisp BotW sunlit Fresnel rim light with subtle gameplay figure-ground pop
-    float camDist = length(cameraPosition - vWorldPos);
+    // Crisp BotW sunlit gold rim in daylight (ref-010) & cool-cyan moonlit separation + subtle crimson bounce in Blood Moon
     float gameplayBoost = smoothstep(6.5, 13.5, camDist);
     float ndotv = clamp(dot(N, V), 0.0, 1.0);
     float fresnel = 1.0 - ndotv;
     float rimEdgeLow = mix(0.52, 0.36, gameplayBoost);
     float rimEdgeHigh = mix(0.76, 0.68, gameplayBoost);
-    float rimMask = smoothstep(rimEdgeLow, rimEdgeHigh, pow(fresnel, max(1.35, uRimPower - gameplayBoost * 0.45)));
+    float rimMask = smoothstep(rimEdgeLow, rimEdgeHigh, pow(max(fresnel, 0.0001), max(1.35, uRimPower - gameplayBoost * 0.45)));
     float sunRimBias = clamp(dot(N, L) * 0.55 + 0.65, 0.35, 1.0);
+    float upperMask = smoothstep(-0.1, 0.75, N.y);
     float topSilhouette = smoothstep(0.15, 0.85, N.y) * gameplayBoost;
-    color += uRimColor * rimMask * (uRimIntensity * (1.0 + gameplayBoost * 0.42)) * sunRimBias;
-    // Gentle sunlit crown/shoulder lift in gameplay so Link stays #1 focal point in grayscale
-    color += mix(uRimColor, vec3(1.0, 0.98, 0.90), 0.45) * topSilhouette * 0.14;
+
+    // Daylight warm sunlit gold rim
+    vec3 dayRimCol = mix(uRimColor, vec3(1.0, 0.90, 0.62), 0.32);
+    color += dayRimCol * rimMask * (uRimIntensity * (1.0 + gameplayBoost * 0.38)) * sunRimBias * (1.0 - bm * 0.82);
+    color += mix(dayRimCol, vec3(1.0, 0.96, 0.84), 0.45) * topSilhouette * 0.12 * (1.0 - bm * 0.75);
+
+    // Blood Moon: crisp cool-cyan moonlit upper separation + subtle crimson ground/rim bounce so Link stays #1 readable actor
+    if (bm > 0.001) {
+      float moonRim = smoothstep(0.28, 0.74, fresnel) * (0.45 + 0.55 * upperMask);
+      float crimsonBounce = smoothstep(0.34, 0.82, fresnel) * (1.0 - upperMask);
+      color += vec3(0.32, 0.86, 1.00) * moonRim * (0.58 + gameplayBoost * 0.26) * bm;
+      color += vec3(0.92, 0.14, 0.20) * crimsonBounce * 0.42 * bm;
+      color += vec3(0.45, 0.88, 1.00) * topSilhouette * 0.15 * bm;
+    }
+
     // Subtle dark silhouette edge anchor on grazing rims (especially double-sided cloth) at gameplay distance
     float edgeInk = (1.0 - smoothstep(0.08, 0.24, ndotv)) * gameplayBoost * 0.42;
-    color = mix(color, vec3(0.08, 0.06, 0.07), edgeInk);
+    color = mix(color, mix(vec3(0.08, 0.06, 0.07), vec3(0.05, 0.02, 0.04), bm), edgeInk);
 
-    // Emissive accents
-    color += uEmissiveColor * uEmissiveIntensity;
-
-    // Level-up golden aura rim boost
-    if (uGlowAmount > 0.001) {
-      float auraRim = pow(fresnel, 1.7);
-      color += vec3(1.0, 0.86, 0.35) * (0.24 + auraRim * 0.88) * uGlowAmount;
-    }
-
-    // Hurt warm white-coral flash
+    // Hurt warm white-coral flash (kept below bloom threshold)
     if (uHitFlash > 0.001) {
-      color = mix(color, vec3(1.0, 0.90, 0.82), clamp(uHitFlash * 0.88, 0.0, 0.92));
+      color = mix(color, vec3(0.88, 0.74, 0.64), clamp(uHitFlash * 0.82, 0.0, 0.86));
     }
 
-    gl_FragColor = vec4(color, 1.0);
+    // Level-up golden aura: subtle rim-only edge (zero flat body wash) kept below bloom threshold
+    if (uGlowAmount > 0.001) {
+      float auraRim = pow(max(fresnel, 0.0001), 2.8);
+      color += vec3(1.0, 0.84, 0.34) * (auraRim * 0.42) * uGlowAmount;
+    }
+
+    // Soft shoulder compression so normal shaded tunic/skin/hair/cloth stay strictly <= 0.90 linear and NEVER bloom
+    float maxCh = max(color.r, max(color.g, color.b));
+    if (maxCh > 0.76) {
+      float excess = maxCh - 0.76;
+      float compressed = 0.76 + (excess / (1.0 + excess * 7.0)) * 0.14;
+      color *= compressed / maxCh;
+    }
+
+    // Intentional HDR emissives & sword gleam added AFTER non-emissive cap so only blade/Sheikah accents bloom (> 1.25)
+    color += uEmissiveColor * uEmissiveIntensity;
+    if (bladeSpec > 0.001) {
+      vec3 gleamCol = mix(vec3(1.15, 1.28, 1.45), vec3(0.65, 1.38, 1.65), bm);
+      color += gleamCol * bladeSpec * 0.88;
+    }
+
+    gl_FragColor = vec4(clamp(color, vec3(0.0), vec3(4.0)), 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -192,6 +237,7 @@ export function createCelMaterial(
       uEmissiveColor: { value: emissiveColor },
       uEmissiveIntensity: { value: opts.emissiveIntensity ?? 0.0 },
       uHairSheen: { value: opts.hairSheen ? 1.0 : 0.0 },
+      uBladeGleam: { value: opts.bladeGleam ? 1.0 : 0.0 },
       uScarfPattern: { value: 0.0 },
       uScarfStripeColor: { value: new THREE.Color(0xf6cf62) },
       uSunDir: shared.uSunDir,
@@ -199,6 +245,7 @@ export function createCelMaterial(
       uAmbientColor: shared.uAmbientColor,
       uHitFlash: shared.uHitFlash,
       uGlowAmount: shared.uGlowAmount,
+      uBloodMoon: shared.uBloodMoon,
     },
     vertexShader: CEL_VERT,
     fragmentShader: CEL_FRAG,
@@ -435,6 +482,7 @@ export function createHeroPalette(): HeroPaletteMaterials {
       specIntensity: 0.82,
       specShininess: 36,
       rimIntensity: 0.72,
+      bladeGleam: true,
     }),
     sheikahBody: createCelMaterial(shared, {
       color: 0x424c59,
@@ -445,7 +493,8 @@ export function createHeroPalette(): HeroPaletteMaterials {
       rimIntensity: 0.52,
     }),
     sheikahGlow: new THREE.MeshBasicMaterial({
-      color: 0x45f0ff,
+      color: new THREE.Color(0.32, 1.55, 2.02),
+      toneMapped: false,
     }),
     shieldBlue: createCelMaterial(shared, {
       color: 0x2665b5,
@@ -461,12 +510,12 @@ export function createHeroPalette(): HeroPaletteMaterials {
       rimColor: 0xffb899,
       rimIntensity: 0.4,
     }),
-    sclera: new THREE.MeshBasicMaterial({ color: 0xfcfaf5 }),
+    sclera: new THREE.MeshBasicMaterial({ color: 0xedeae2 }),
     irisOuter: new THREE.MeshBasicMaterial({ color: 0x145d9e }),
     irisInner: new THREE.MeshBasicMaterial({ color: 0x22b3cc }),
     irisHighlight: new THREE.MeshBasicMaterial({ color: 0x8af7eb }),
     pupil: new THREE.MeshBasicMaterial({ color: 0x131d30 }),
-    catchlight: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    catchlight: new THREE.MeshBasicMaterial({ color: 0xf4f2eb }),
     eyelash: new THREE.MeshBasicMaterial({ color: 0x3b261c }),
     brow: createCelMaterial(shared, {
       color: 0xa6742e,
@@ -476,19 +525,21 @@ export function createHeroPalette(): HeroPaletteMaterials {
     mouthLine: new THREE.MeshBasicMaterial({ color: 0x8c4e3e }),
     mouthInner: new THREE.MeshBasicMaterial({ color: 0x8a3034 }),
     ancientBowGlow: new THREE.MeshBasicMaterial({
-      color: 0x42ecff,
+      color: new THREE.Color(0.36, 1.58, 2.05),
       transparent: true,
       opacity: 0.92,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      toneMapped: false,
     }),
     ancientBowCore: new THREE.MeshBasicMaterial({
-      color: 0xe6ffff,
+      color: new THREE.Color(1.48, 1.88, 2.05),
       transparent: true,
       opacity: 0.98,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      toneMapped: false,
     }),
   };
 }

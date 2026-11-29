@@ -85,8 +85,11 @@ const TMP_EYE = new THREE.Vector3();
 const TMP_DIR = new THREE.Vector3();
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const COLOR_CYAN = new THREE.Color(0x2be8ff);
-const COLOR_CRIMSON = new THREE.Color(0xff2454);
+const COLOR_CYAN_HDR = new THREE.Color(0.32, 1.65, 2.05);
+const COLOR_CRIMSON_HDR = new THREE.Color(3.2, 0.36, 0.56);
 const COLOR_WHITE = new THREE.Color(0xffffff);
+const COLOR_WHITE_HDR = new THREE.Color(1.9, 2.0, 2.15);
+const COLOR_BEAM_WARN_HDR = new THREE.Color(2.4, 0.52, 0.14);
 const COLOR_DANGER_OUTER = new THREE.Color(0xff5500);
 const COLOR_DANGER_FILL = new THREE.Color(0xff7a00);
 const COLOR_DANGER_CHARGE = new THREE.Color(0xffd250);
@@ -111,6 +114,7 @@ export class EnemyManager implements IEnemyManager {
   private projectileMat: THREE.MeshBasicMaterial;
   private projectileHaloMat: THREE.MeshBasicMaterial;
   private laserBeamGeo: THREE.CylinderGeometry;
+  private bloodMoonIntensity = 0;
 
   constructor(scene: THREE.Scene, getGroundHeight: (x: number, z: number) => number) {
     this.scene = scene;
@@ -118,17 +122,27 @@ export class EnemyManager implements IEnemyManager {
     this.res = createSharedEnemyResources();
 
     this.projectileGeo = new THREE.OctahedronGeometry(0.32, 1);
-    // Warm saturated BotW danger palette for enemy projectiles (distinct from friendly cyan Sheikah weapons)
-    this.projectileMat = new THREE.MeshBasicMaterial({ color: 0xff5500 });
+    // Warm saturated BotW danger palette for enemy projectiles with crisp selective HDR bloom
+    this.projectileMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(1.9, 0.55, 0.08),
+      toneMapped: false,
+    });
     this.projectileHaloMat = new THREE.MeshBasicMaterial({
-      color: 0xffa624,
+      color: new THREE.Color(1.45, 0.72, 0.12),
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.62,
       side: THREE.DoubleSide,
       depthWrite: false,
+      toneMapped: false,
     });
     // Cylinder of height 1 aligned along +Y so we orient from eye to target cleanly
     this.laserBeamGeo = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
+  }
+
+  public setBloodMoonIntensity(intensity: number): void {
+    const bm = Number.isFinite(intensity) ? Math.max(0, Math.min(1, intensity)) : 0;
+    this.bloodMoonIntensity = bm;
+    this.res.setBloodMoonIntensity(bm);
   }
 
   public spawnEnemy(
@@ -764,7 +778,9 @@ export class EnemyManager implements IEnemyManager {
   ): number {
     if (rec.laserState === 'idle') {
       if (rec.rig.guardianGlowMat) {
-        rec.rig.guardianGlowMat.color.copy(COLOR_CYAN);
+        rec.rig.guardianGlowMat.color
+          .copy(COLOR_CYAN_HDR)
+          .lerp(COLOR_CRIMSON_HDR, this.bloodMoonIntensity * 0.72);
       }
       rec.attackCooldown -= dt;
       if (rec.attackCooldown <= 0 && distToPlayer < 21) {
@@ -788,7 +804,7 @@ export class EnemyManager implements IEnemyManager {
       const p = Math.min(1, rec.laserTimer / 1.3);
 
       if (rec.rig.guardianGlowMat) {
-        rec.rig.guardianGlowMat.color.copy(COLOR_CYAN).lerp(COLOR_CRIMSON, p);
+        rec.rig.guardianGlowMat.color.copy(COLOR_CYAN_HDR).lerp(COLOR_CRIMSON_HDR, p);
       }
       this.positionLaserVisuals(
         rec,
@@ -796,7 +812,7 @@ export class EnemyManager implements IEnemyManager {
         rec.laserTarget,
         0.055 + p * 0.04,
         0.78,
-        p > 0.65 ? 0xff5500 : 0x36eeff,
+        p > 0.65 ? COLOR_BEAM_WARN_HDR : COLOR_CYAN_HDR,
         p * 0.8,
         elapsed,
       );
@@ -814,7 +830,7 @@ export class EnemyManager implements IEnemyManager {
       const flash = Math.sin(elapsed * 48) > 0;
       const lockP = Math.min(1, rec.laserTimer / 0.35);
       if (rec.rig.guardianGlowMat) {
-        rec.rig.guardianGlowMat.color.copy(flash ? COLOR_WHITE : COLOR_CRIMSON);
+        rec.rig.guardianGlowMat.color.copy(flash ? COLOR_WHITE_HDR : COLOR_CRIMSON_HDR);
       }
       this.positionLaserVisuals(
         rec,
@@ -822,7 +838,7 @@ export class EnemyManager implements IEnemyManager {
         rec.laserTarget,
         0.11,
         0.95,
-        flash ? 0xffffff : 0xff4414,
+        flash ? COLOR_WHITE_HDR : COLOR_BEAM_WARN_HDR,
         0.82 + lockP * 0.18,
         elapsed,
       );
@@ -840,9 +856,9 @@ export class EnemyManager implements IEnemyManager {
     rec.laserTimer += dt;
     const fade = 1 - Math.min(1, rec.laserTimer / 0.38);
     if (rec.rig.guardianGlowMat) {
-      rec.rig.guardianGlowMat.color.copy(COLOR_CYAN);
+      rec.rig.guardianGlowMat.color.copy(COLOR_CYAN_HDR);
     }
-    this.positionLaserVisuals(rec, TMP_EYE, rec.laserTarget, 0.42 * fade + 0.08, fade, 0x62f4ff, 1.0, elapsed);
+    this.positionLaserVisuals(rec, TMP_EYE, rec.laserTarget, 0.42 * fade + 0.08, fade, COLOR_CYAN_HDR, 1.0, elapsed);
 
     if (!rec.laserHitApplied) {
       rec.laserHitApplied = true;
@@ -878,11 +894,12 @@ export class EnemyManager implements IEnemyManager {
   private ensureGuardianLaserMeshes(rec: EnemyRecord): void {
     if (!rec.laserBeamMesh) {
       const mat = new THREE.MeshBasicMaterial({
-        color: 0x36eeff,
+        color: COLOR_CYAN_HDR.clone(),
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.85,
         side: THREE.DoubleSide,
         depthWrite: false,
+        toneMapped: false,
       });
       const beam = new THREE.Mesh(this.laserBeamGeo, mat);
       this.scene.add(beam);
@@ -914,7 +931,7 @@ export class EnemyManager implements IEnemyManager {
     target: THREE.Vector3,
     radius: number,
     opacity: number,
-    colorHex: number,
+    beamColor: THREE.Color,
     progress: number,
     elapsed: number,
   ): void {
@@ -928,7 +945,7 @@ export class EnemyManager implements IEnemyManager {
       rec.laserBeamMesh.scale.set(radius, len, radius);
       TMP_DIR.divideScalar(len);
       rec.laserBeamMesh.quaternion.setFromUnitVectors(UP_AXIS, TMP_DIR);
-      rec.laserBeamMat.color.setHex(colorHex);
+      rec.laserBeamMat.color.copy(beamColor);
       rec.laserBeamMat.opacity = opacity;
     }
 
@@ -1027,8 +1044,8 @@ export class EnemyManager implements IEnemyManager {
   }
 
   private spawnDeathPuff(pos: THREE.Vector3, colorHex: number, scale: number): void {
-    // Cap concurrent puffs to protect 60fps during massive multi-kills
-    if (this.deathPuffs.length > 36) {
+    // Cap concurrent puffs tightly so rapid multi-kills never bury Link in opaque blobs
+    if (this.deathPuffs.length > 22) {
       const oldest = this.deathPuffs.shift();
       if (oldest) {
         this.scene.remove(oldest.group);
@@ -1042,23 +1059,24 @@ export class EnemyManager implements IEnemyManager {
     const mat = new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.62,
+      depthWrite: false,
     });
     const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
+      color: colorHex,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.52,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
 
     const particles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; baseScale: number }> = [];
-    const count = scale > 1.8 ? 8 : 5;
+    const count = scale > 1.8 ? 6 : 4;
     for (let i = 0; i < count; i++) {
       const a = (i / count) * Math.PI * 2 + rng() * 0.5;
       const speed = (2.1 + rng() * 2.2) * scale;
       const mesh = new THREE.Mesh(this.res.geos.lowSphere, mat);
-      const baseScale = (0.22 + rng() * 0.16) * scale;
+      const baseScale = (0.14 + rng() * 0.09) * scale;
       mesh.scale.setScalar(baseScale);
       group.add(mesh);
       particles.push({
@@ -1084,7 +1102,7 @@ export class EnemyManager implements IEnemyManager {
       mat,
       ringMat,
       age: 0,
-      maxAge: 0.42,
+      maxAge: 0.34,
     });
   }
 
@@ -1132,17 +1150,17 @@ export class EnemyManager implements IEnemyManager {
       }
 
       const easeOut = 1 - (1 - t) * (1 - t);
-      puff.mat.opacity = 1 - t;
-      puff.ringMat.opacity = (1 - t) * 0.85;
-      const ringS = 0.4 + easeOut * 1.9;
+      puff.mat.opacity = (1 - t) * 0.62;
+      puff.ringMat.opacity = (1 - t) * 0.52;
+      const ringS = 0.35 + easeOut * 1.45;
       puff.ring.scale.set(ringS, 1, ringS);
 
       for (let j = 0; j < puff.particles.length; j++) {
         const pt = puff.particles[j];
         pt.mesh.position.addScaledVector(pt.vel, dt);
         pt.vel.y -= 7.2 * dt;
-        const s = pt.baseScale * (1 - t * 0.65);
-        pt.mesh.scale.setScalar(Math.max(0.02, s));
+        const s = pt.baseScale * (1 - t * 0.82);
+        pt.mesh.scale.setScalar(Math.max(0.015, s));
       }
     }
 

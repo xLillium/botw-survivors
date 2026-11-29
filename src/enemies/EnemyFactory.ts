@@ -728,8 +728,11 @@ function buildHinox(rig: EnemyRig, res: SharedEnemyResources): void {
 function buildGuardian(rig: EnemyRig, res: SharedEnemyResources): void {
   const { bodyGroup, flashMeshes, ownedMaterials } = rig;
 
-  // Dedicated glow material per Guardian so its runes & eye shift cyan -> crimson during laser lock-on!
-  const guardianGlowMat = new THREE.MeshBasicMaterial({ color: 0x2be8ff });
+  // Dedicated HDR glow material per Guardian so its runes & eye bloom and shift cyan -> crimson during laser lock-on!
+  const guardianGlowMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0.32, 1.65, 2.05),
+    toneMapped: false,
+  });
   ownedMaterials.push(guardianGlowMat);
   rig.guardianGlowMat = guardianGlowMat;
 
