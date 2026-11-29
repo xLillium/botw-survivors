@@ -6,7 +6,14 @@ import type {
   EnemyUpdateCallbacks,
   IEnemyManager,
 } from '../types';
-import { createSharedEnemyResources, type SharedEnemyResources } from './EnemyMaterials';
+import {
+  conformDiscToTerrain,
+  createDangerTelegraphMaterial,
+  createSharedEnemyResources,
+  createTerrainConformingDisc,
+  type SharedEnemyResources,
+  type TerrainConformingDisc,
+} from './EnemyMaterials';
 import {
   createEnemyRig,
   ENEMY_BASE_STATS,
@@ -26,16 +33,18 @@ interface EnemyRecord {
   // Hinox slam state
   slamState: 'idle' | 'telegraph' | 'recover';
   slamTimer: number;
+  slamDisc?: TerrainConformingDisc;
   slamRingMesh?: THREE.Mesh;
-  slamRingMat?: THREE.MeshBasicMaterial;
+  slamRingMat?: THREE.ShaderMaterial;
   // Guardian laser state
   laserState: 'idle' | 'tracking' | 'locked' | 'firing';
   laserTimer: number;
   laserTarget: THREE.Vector3;
   laserBeamMesh?: THREE.Mesh;
   laserBeamMat?: THREE.MeshBasicMaterial;
+  laserReticleDisc?: TerrainConformingDisc;
   laserReticleMesh?: THREE.Mesh;
-  laserReticleMat?: THREE.MeshBasicMaterial;
+  laserReticleMat?: THREE.ShaderMaterial;
   laserHitApplied: boolean;
 }
 
@@ -60,8 +69,11 @@ interface DeathPuff {
 }
 
 interface ShockwaveRing {
+  disc: TerrainConformingDisc;
   mesh: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
+  centerX: number;
+  centerZ: number;
   age: number;
   maxAge: number;
   maxRadius: number;
@@ -75,6 +87,9 @@ const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const COLOR_CYAN = new THREE.Color(0x2be8ff);
 const COLOR_CRIMSON = new THREE.Color(0xff2454);
 const COLOR_WHITE = new THREE.Color(0xffffff);
+const COLOR_DANGER_OUTER = new THREE.Color(0xff5500);
+const COLOR_DANGER_FILL = new THREE.Color(0xff7a00);
+const COLOR_DANGER_CHARGE = new THREE.Color(0xffd250);
 
 export class EnemyManager implements IEnemyManager {
   private readonly scene: THREE.Scene;
@@ -103,11 +118,12 @@ export class EnemyManager implements IEnemyManager {
     this.res = createSharedEnemyResources();
 
     this.projectileGeo = new THREE.OctahedronGeometry(0.32, 1);
-    this.projectileMat = new THREE.MeshBasicMaterial({ color: 0xff5ce6 });
+    // Warm saturated BotW danger palette for enemy projectiles (distinct from friendly cyan Sheikah weapons)
+    this.projectileMat = new THREE.MeshBasicMaterial({ color: 0xff5500 });
     this.projectileHaloMat = new THREE.MeshBasicMaterial({
-      color: 0x62f5ff,
+      color: 0xffa624,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.82,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -312,6 +328,7 @@ export class EnemyManager implements IEnemyManager {
 
     for (const sw of this.shockwaves) {
       this.scene.remove(sw.mesh);
+      sw.disc.geometry.dispose();
       sw.mat.dispose();
     }
     this.shockwaves.length = 0;
@@ -391,7 +408,7 @@ export class EnemyManager implements IEnemyManager {
         moveX /= mLen;
         moveZ /= mLen;
       } else if (e.kind === 'hinox') {
-        moveScale = this.updateHinoxAttack(rec, clampedDt, dist, playerPos, playerRadius, callbacks);
+        moveScale = this.updateHinoxAttack(rec, clampedDt, elapsed, dist, playerPos, playerRadius, callbacks);
       } else if (e.kind === 'guardian') {
         moveScale = this.updateGuardianLaser(rec, clampedDt, elapsed, dist, playerPos, playerRadius, callbacks);
       }
@@ -530,7 +547,7 @@ export class EnemyManager implements IEnemyManager {
           rig.rightWing.rotation.z = 0.1 - flap * 0.72;
         }
         // Subtle shadow shrink when higher up
-        const shadowScale = Math.max(0.32, (instance.radius * 1.05) * (1.2 - hover * 0.22));
+        const shadowScale = Math.max(0.38, (instance.radius * 1.18) * (1.2 - hover * 0.22));
         rig.shadow.scale.set(shadowScale, 1, shadowScale);
         break;
       }
@@ -570,7 +587,9 @@ export class EnemyManager implements IEnemyManager {
         }
         if (rig.staffOrb) {
           rig.staffOrb.rotation.y = elapsed * 4.8;
-          const pulse = 1 + Math.sin(elapsed * 8) * 0.16;
+          // Imminent cast telegraph: swell staff orb brightly in final 0.55s before firing
+          const castCharge = rec.attackCooldown < 0.55 ? 1 - Math.max(0, rec.attackCooldown) / 0.55 : 0;
+          const pulse = 1 + Math.sin(elapsed * (8 + castCharge * 18)) * 0.16 + castCharge * 0.58;
           rig.staffOrb.scale.set(0.18 * pulse, 0.22 * pulse, 0.18 * pulse);
         }
         break;
@@ -641,6 +660,7 @@ export class EnemyManager implements IEnemyManager {
   private updateHinoxAttack(
     rec: EnemyRecord,
     dt: number,
+    elapsed: number,
     distToPlayer: number,
     playerPos: THREE.Vector3,
     playerRadius: number,
@@ -654,22 +674,36 @@ export class EnemyManager implements IEnemyManager {
         rec.slamState = 'telegraph';
         rec.slamTimer = 0;
 
-        // Create expanding warning ring on ground
+        // Create terrain-conforming multi-ring warm danger telegraph on ground
         if (!rec.slamRingMesh) {
-          const mat = new THREE.MeshBasicMaterial({
-            color: 0xff4c24,
-            transparent: true,
-            opacity: 0.45,
-            side: THREE.DoubleSide,
-            depthWrite: false,
+          const disc = createTerrainConformingDisc(36, 8, 0.0);
+          const mat = createDangerTelegraphMaterial({
+            outerColor: 0xff5500,
+            fillColor: 0xff7a00,
+            chargeColor: 0xffd250,
           });
-          const mesh = new THREE.Mesh(this.res.geos.shadowDisc, mat);
-          mesh.position.y = 0.09;
-          rec.rig.root.add(mesh);
+          const mesh = new THREE.Mesh(disc.geometry, mat);
+          mesh.renderOrder = 3;
+          mesh.frustumCulled = false;
+          this.scene.add(mesh);
+          rec.slamDisc = disc;
           rec.slamRingMesh = mesh;
           rec.slamRingMat = mat;
         }
         rec.slamRingMesh.visible = true;
+        if (rec.slamDisc && rec.slamRingMat) {
+          conformDiscToTerrain(
+            rec.slamDisc,
+            rec.instance.pos.x,
+            rec.instance.pos.z,
+            SLAM_RADIUS,
+            this.getGroundHeight,
+            0.16,
+          );
+          rec.slamRingMat.uniforms.uProgress.value = 0;
+          rec.slamRingMat.uniforms.uTime.value = elapsed;
+          rec.slamRingMat.uniforms.uOpacity.value = 0.88;
+        }
       }
       return 1.0;
     }
@@ -677,10 +711,18 @@ export class EnemyManager implements IEnemyManager {
     if (rec.slamState === 'telegraph') {
       rec.slamTimer += dt;
       const t = Math.min(1, rec.slamTimer / 1.05);
-      if (rec.slamRingMesh && rec.slamRingMat) {
-        const r = 0.8 + t * (SLAM_RADIUS - 0.8);
-        rec.slamRingMesh.scale.set(r, 1, r);
-        rec.slamRingMat.opacity = 0.25 + t * 0.4;
+      if (rec.slamDisc && rec.slamRingMesh && rec.slamRingMat) {
+        conformDiscToTerrain(
+          rec.slamDisc,
+          rec.instance.pos.x,
+          rec.instance.pos.z,
+          SLAM_RADIUS,
+          this.getGroundHeight,
+          0.16,
+        );
+        rec.slamRingMat.uniforms.uProgress.value = t;
+        rec.slamRingMat.uniforms.uTime.value = elapsed;
+        rec.slamRingMat.uniforms.uOpacity.value = 0.86 + t * 0.14;
       }
 
       if (rec.slamTimer >= 1.05) {
@@ -690,7 +732,7 @@ export class EnemyManager implements IEnemyManager {
         rec.slamTimer = 0;
         rec.attackCooldown = 4.6;
 
-        this.spawnShockwave(rec.instance.pos, SLAM_RADIUS, 0xff8c24);
+        this.spawnShockwave(rec.instance.pos, SLAM_RADIUS, 0xff7a00);
         callbacks.onCameraShake?.(0.55);
 
         const dx = playerPos.x - rec.instance.pos.x;
@@ -748,7 +790,16 @@ export class EnemyManager implements IEnemyManager {
       if (rec.rig.guardianGlowMat) {
         rec.rig.guardianGlowMat.color.copy(COLOR_CYAN).lerp(COLOR_CRIMSON, p);
       }
-      this.positionLaserVisuals(rec, TMP_EYE, rec.laserTarget, 0.055 + p * 0.04, 0.72, p > 0.65 ? 0xff2856 : 0x36eeff);
+      this.positionLaserVisuals(
+        rec,
+        TMP_EYE,
+        rec.laserTarget,
+        0.055 + p * 0.04,
+        0.78,
+        p > 0.65 ? 0xff5500 : 0x36eeff,
+        p * 0.8,
+        elapsed,
+      );
 
       if (rec.laserTimer >= 1.3) {
         rec.laserState = 'locked';
@@ -758,13 +809,23 @@ export class EnemyManager implements IEnemyManager {
     }
 
     if (rec.laserState === 'locked') {
-      // Brief 0.35s freeze on target with frantic crimson flash so player can dodge-dash!
+      // Brief 0.35s freeze on target with frantic crimson/orange flash so player can dodge-dash!
       rec.laserTimer += dt;
       const flash = Math.sin(elapsed * 48) > 0;
+      const lockP = Math.min(1, rec.laserTimer / 0.35);
       if (rec.rig.guardianGlowMat) {
         rec.rig.guardianGlowMat.color.copy(flash ? COLOR_WHITE : COLOR_CRIMSON);
       }
-      this.positionLaserVisuals(rec, TMP_EYE, rec.laserTarget, 0.11, 0.95, flash ? 0xffffff : 0xff1e4d);
+      this.positionLaserVisuals(
+        rec,
+        TMP_EYE,
+        rec.laserTarget,
+        0.11,
+        0.95,
+        flash ? 0xffffff : 0xff4414,
+        0.82 + lockP * 0.18,
+        elapsed,
+      );
 
       if (rec.laserTimer >= 0.35) {
         rec.laserState = 'firing';
@@ -781,7 +842,7 @@ export class EnemyManager implements IEnemyManager {
     if (rec.rig.guardianGlowMat) {
       rec.rig.guardianGlowMat.color.copy(COLOR_CYAN);
     }
-    this.positionLaserVisuals(rec, TMP_EYE, rec.laserTarget, 0.42 * fade + 0.08, fade, 0x62f4ff);
+    this.positionLaserVisuals(rec, TMP_EYE, rec.laserTarget, 0.42 * fade + 0.08, fade, 0x62f4ff, 1.0, elapsed);
 
     if (!rec.laserHitApplied) {
       rec.laserHitApplied = true;
@@ -829,15 +890,17 @@ export class EnemyManager implements IEnemyManager {
       rec.laserBeamMat = mat;
     }
     if (!rec.laserReticleMesh) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xff2856,
-        transparent: true,
-        opacity: 0.85,
-        side: THREE.DoubleSide,
-        depthWrite: false,
+      const disc = createTerrainConformingDisc(28, 5, 0.0);
+      const mat = createDangerTelegraphMaterial({
+        outerColor: 0xff5500,
+        fillColor: 0xff7a00,
+        chargeColor: 0xffd250,
       });
-      const reticle = new THREE.Mesh(this.res.geos.ringThin, mat);
+      const reticle = new THREE.Mesh(disc.geometry, mat);
+      reticle.renderOrder = 3;
+      reticle.frustumCulled = false;
       this.scene.add(reticle);
+      rec.laserReticleDisc = disc;
       rec.laserReticleMesh = reticle;
       rec.laserReticleMat = mat;
     }
@@ -852,6 +915,8 @@ export class EnemyManager implements IEnemyManager {
     radius: number,
     opacity: number,
     colorHex: number,
+    progress: number,
+    elapsed: number,
   ): void {
     const targetGroundY = this.getGroundHeight(target.x, target.z);
     TMP_VEC.set(target.x, targetGroundY + 0.55, target.z);
@@ -867,13 +932,28 @@ export class EnemyManager implements IEnemyManager {
       rec.laserBeamMat.opacity = opacity;
     }
 
-    if (rec.laserReticleMesh && rec.laserReticleMat) {
-      rec.laserReticleMesh.position.set(target.x, targetGroundY + 0.12, target.z);
-      const rScale = rec.laserState === 'firing' ? 2.5 : 1.35;
-      rec.laserReticleMesh.scale.set(rScale, 1, rScale);
-      rec.laserReticleMesh.rotation.z += 0.12;
-      rec.laserReticleMat.color.setHex(colorHex);
-      rec.laserReticleMat.opacity = opacity;
+    if (rec.laserReticleDisc && rec.laserReticleMesh && rec.laserReticleMat) {
+      const blastR = rec.laserState === 'firing' ? 2.85 : 2.6;
+      conformDiscToTerrain(
+        rec.laserReticleDisc,
+        target.x,
+        target.z,
+        blastR,
+        this.getGroundHeight,
+        0.16,
+      );
+      rec.laserReticleMat.uniforms.uProgress.value = progress;
+      rec.laserReticleMat.uniforms.uTime.value = elapsed;
+      rec.laserReticleMat.uniforms.uOpacity.value = opacity;
+      if (rec.laserState === 'firing') {
+        rec.laserReticleMat.uniforms.uOuterColor.value.copy(COLOR_CYAN);
+        rec.laserReticleMat.uniforms.uFillColor.value.copy(COLOR_CYAN);
+        rec.laserReticleMat.uniforms.uChargeColor.value.copy(COLOR_WHITE);
+      } else {
+        rec.laserReticleMat.uniforms.uOuterColor.value.copy(COLOR_DANGER_OUTER);
+        rec.laserReticleMat.uniforms.uFillColor.value.copy(COLOR_DANGER_FILL);
+        rec.laserReticleMat.uniforms.uChargeColor.value.copy(COLOR_DANGER_CHARGE);
+      }
     }
   }
 
@@ -1009,22 +1089,29 @@ export class EnemyManager implements IEnemyManager {
   }
 
   private spawnShockwave(center: THREE.Vector3, maxRadius: number, colorHex: number): void {
+    const disc = createTerrainConformingDisc(28, 2, 0.78);
     const mat = new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: true,
       opacity: 0.92,
       side: THREE.DoubleSide,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
-    const mesh = new THREE.Mesh(this.res.geos.ringThin, mat);
-    const groundY = this.getGroundHeight(center.x, center.z);
-    mesh.position.set(center.x, groundY + 0.14, center.z);
-    mesh.scale.set(0.5, 1, 0.5);
+    const mesh = new THREE.Mesh(disc.geometry, mat);
+    mesh.renderOrder = 4;
+    mesh.frustumCulled = false;
+    conformDiscToTerrain(disc, center.x, center.z, 0.5, this.getGroundHeight, 0.16);
     this.scene.add(mesh);
 
     this.shockwaves.push({
+      disc,
       mesh,
       mat,
+      centerX: center.x,
+      centerZ: center.z,
       age: 0,
       maxAge: 0.45,
       maxRadius,
@@ -1065,13 +1152,14 @@ export class EnemyManager implements IEnemyManager {
       const t = sw.age / sw.maxAge;
       if (t >= 1) {
         this.scene.remove(sw.mesh);
+        sw.disc.geometry.dispose();
         sw.mat.dispose();
         this.shockwaves.splice(i, 1);
         continue;
       }
       const easeOut = 1 - (1 - t) * (1 - t);
       const r = 0.5 + easeOut * sw.maxRadius;
-      sw.mesh.scale.set(r, 1, r);
+      conformDiscToTerrain(sw.disc, sw.centerX, sw.centerZ, r, this.getGroundHeight, 0.16);
       sw.mat.opacity = (1 - t) * 0.92;
     }
   }
@@ -1103,7 +1191,8 @@ export class EnemyManager implements IEnemyManager {
   private cleanupRecordVisuals(record: EnemyRecord): void {
     this.scene.remove(record.rig.root);
     if (record.slamRingMesh) {
-      record.rig.root.remove(record.slamRingMesh);
+      this.scene.remove(record.slamRingMesh);
+      record.slamDisc?.geometry.dispose();
       record.slamRingMat?.dispose();
     }
     if (record.laserBeamMesh) {
@@ -1112,6 +1201,7 @@ export class EnemyManager implements IEnemyManager {
     }
     if (record.laserReticleMesh) {
       this.scene.remove(record.laserReticleMesh);
+      record.laserReticleDisc?.geometry.dispose();
       record.laserReticleMat?.dispose();
     }
     for (const mat of record.rig.ownedMaterials) {

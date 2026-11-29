@@ -132,11 +132,22 @@ const CEL_FRAG = /* glsl */ `
       color += vec3(1.0, 0.96, 0.76) * band * 0.36;
     }
 
-    // Crisp BotW sunlit Fresnel rim light
-    float fresnel = 1.0 - max(dot(N, V), 0.0);
-    float rimMask = smoothstep(0.52, 0.76, pow(fresnel, uRimPower));
-    float sunRimBias = clamp(dot(N, L) * 0.55 + 0.65, 0.30, 1.0);
-    color += uRimColor * rimMask * uRimIntensity * sunRimBias;
+    // Crisp BotW sunlit Fresnel rim light with subtle gameplay figure-ground pop
+    float camDist = length(cameraPosition - vWorldPos);
+    float gameplayBoost = smoothstep(6.5, 13.5, camDist);
+    float ndotv = clamp(dot(N, V), 0.0, 1.0);
+    float fresnel = 1.0 - ndotv;
+    float rimEdgeLow = mix(0.52, 0.36, gameplayBoost);
+    float rimEdgeHigh = mix(0.76, 0.68, gameplayBoost);
+    float rimMask = smoothstep(rimEdgeLow, rimEdgeHigh, pow(fresnel, max(1.35, uRimPower - gameplayBoost * 0.45)));
+    float sunRimBias = clamp(dot(N, L) * 0.55 + 0.65, 0.35, 1.0);
+    float topSilhouette = smoothstep(0.15, 0.85, N.y) * gameplayBoost;
+    color += uRimColor * rimMask * (uRimIntensity * (1.0 + gameplayBoost * 0.42)) * sunRimBias;
+    // Gentle sunlit crown/shoulder lift in gameplay so Link stays #1 focal point in grayscale
+    color += mix(uRimColor, vec3(1.0, 0.98, 0.90), 0.45) * topSilhouette * 0.14;
+    // Subtle dark silhouette edge anchor on grazing rims (especially double-sided cloth) at gameplay distance
+    float edgeInk = (1.0 - smoothstep(0.08, 0.24, ndotv)) * gameplayBoost * 0.42;
+    color = mix(color, vec3(0.08, 0.06, 0.07), edgeInk);
 
     // Emissive accents
     color += uEmissiveColor * uEmissiveIntensity;
@@ -197,18 +208,27 @@ export function createCelMaterial(
 
 const OUTLINE_VERT = /* glsl */ `
   uniform float uOutlineWidth;
+  varying float vGameplayDist;
 
   void main() {
-    vec3 displaced = position + normalize(normal) * uOutlineWidth;
+    vec4 mvOrigin = modelViewMatrix * vec4(position, 1.0);
+    float dist = max(-mvOrigin.z, 1.0);
+    // Keep delicate ink lines in title/showcase close-up, expand smoothly at top-down gameplay distance
+    vGameplayDist = smoothstep(6.5, 13.5, dist);
+    float distScale = mix(1.0, clamp(dist * 0.165, 1.0, 2.85), vGameplayDist);
+    vec3 displaced = position + normalize(normal) * (uOutlineWidth * distScale);
     gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
   }
 `;
 
 const OUTLINE_FRAG = /* glsl */ `
   uniform vec3 uOutlineColor;
+  varying float vGameplayDist;
 
   void main() {
-    gl_FragColor = vec4(uOutlineColor, 1.0);
+    // Deepen outline to crisp charcoal ink at gameplay distance for clear grayscale silhouette pop
+    vec3 inkColor = mix(uOutlineColor, uOutlineColor * 0.48, vGameplayDist);
+    gl_FragColor = vec4(inkColor, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -315,15 +335,15 @@ export function createHeroPalette(): HeroPaletteMaterials {
     cheekBlush: new THREE.MeshBasicMaterial({
       color: 0xf58a7a,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.15,
       depthWrite: false,
     }),
     hair: createCelMaterial(shared, {
-      color: 0xf0c966,
-      shadowColor: 0xb08036,
-      rimColor: 0xfff8cc,
-      rimPower: 2.1,
-      rimIntensity: 0.55,
+      color: 0xf4d26a,
+      shadowColor: 0xa8782d,
+      rimColor: 0xfffce0,
+      rimPower: 1.9,
+      rimIntensity: 0.68,
       hairSheen: true,
     }),
     hairTie: createCelMaterial(shared, {
@@ -332,11 +352,11 @@ export function createHeroPalette(): HeroPaletteMaterials {
       rimIntensity: 0.35,
     }),
     tunic: createCelMaterial(shared, {
-      color: 0x2496db,
-      shadowColor: 0x18558c,
-      rimColor: 0xc2f0ff,
-      rimPower: 2.2,
-      rimIntensity: 0.6,
+      color: 0x1fa0dc,
+      shadowColor: 0x13538a,
+      rimColor: 0xd8f7ff,
+      rimPower: 1.95,
+      rimIntensity: 0.72,
       doubleSided: true,
     }),
     tunicTrim: createCelMaterial(shared, {

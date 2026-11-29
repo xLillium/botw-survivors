@@ -12,8 +12,8 @@ export interface ShowcaseCameraParams {
 export class CameraController {
   public readonly camera: THREE.PerspectiveCamera;
 
-  private readonly currentPos = new THREE.Vector3(0, 14, 14);
-  private readonly currentLookAt = new THREE.Vector3(0, 1, 0);
+  private readonly currentPos = new THREE.Vector3(0, 9.3, 9.9);
+  private readonly currentLookAt = new THREE.Vector3(0, 0.9, 0);
   private readonly desiredPos = new THREE.Vector3();
   private readonly desiredLookAt = new THREE.Vector3();
   private readonly lookAhead = new THREE.Vector3();
@@ -25,6 +25,7 @@ export class CameraController {
   private targetFov = 46;
   private fovPulse = 0;
   private zoomPulse = 0;
+  private swarmZoom = 1.0;
   private initialized = false;
 
   constructor(aspect: number) {
@@ -52,6 +53,8 @@ export class CameraController {
     this.currentLookAt.copy(lookAt);
     this.currentFov = fov;
     this.targetFov = fov;
+    this.swarmZoom = 1.0;
+    this.lookAhead.set(0, 0, 0);
     this.camera.fov = fov;
     this.camera.position.copy(pos);
     this.camera.lookAt(lookAt);
@@ -67,6 +70,7 @@ export class CameraController {
     heroVel: THREE.Vector3,
     isDashing: boolean,
     showcaseParams?: ShowcaseCameraParams,
+    enemyCount = 0,
   ): void {
     const clampedDt = Math.min(dt, 0.05);
     this.shakeTime += clampedDt * 38;
@@ -74,11 +78,20 @@ export class CameraController {
     this.fovPulse *= Math.exp(-clampedDt * 6.5);
     this.zoomPulse *= Math.exp(-clampedDt * 5.5);
 
+    const aspect = this.camera.aspect;
+    // 0 on landscape/desktop (aspect >= 0.85), ramps smoothly toward 1 on portrait mobile (e.g. 390x844 -> ~0.86)
+    const portraitFactor = THREE.MathUtils.clamp((0.85 - aspect) / 0.45, 0, 1);
+
     if (phase === 'title') {
-      // Dramatic sunlit BotW hilltop low-angle orbit framing hero on the left-center
-      const orbitAngle = 0.28 + Math.sin(elapsed * 0.22) * 0.42;
-      const dist = 4.9 + Math.sin(elapsed * 0.35) * 0.25;
-      const height = 1.65 + Math.sin(elapsed * 0.6) * 0.09;
+      // Dramatic sunlit BotW hilltop low-angle orbit; center hero on narrow portrait screens so Link is never clipped
+      this.swarmZoom = 1.0;
+      this.lookAhead.set(0, 0, 0);
+      const orbitAmp = THREE.MathUtils.lerp(0.42, 0.24, portraitFactor);
+      const orbitAngle = 0.28 + Math.sin(elapsed * 0.22) * orbitAmp;
+      const dist = 4.9 + portraitFactor * 0.7 + Math.sin(elapsed * 0.35) * 0.25;
+      const height = 1.65 - portraitFactor * 0.08 + Math.sin(elapsed * 0.6) * 0.09;
+      const landscapeBlend = THREE.MathUtils.clamp((aspect - 0.85) / 0.35, 0, 1);
+      const titleLookOffsetX = -0.55 * landscapeBlend;
 
       this.desiredPos.set(
         heroPos.x + Math.sin(orbitAngle) * dist,
@@ -86,12 +99,14 @@ export class CameraController {
         heroPos.z + Math.cos(orbitAngle) * dist,
       );
       this.desiredLookAt.set(
-        heroPos.x - 0.55,
-        heroPos.y + 1.28 + Math.sin(elapsed * 0.8) * 0.03,
+        heroPos.x + titleLookOffsetX,
+        heroPos.y + (1.28 - portraitFactor * 0.08) + Math.sin(elapsed * 0.8) * 0.03,
         heroPos.z,
       );
-      this.targetFov = 40;
+      this.targetFov = 40 + portraitFactor * 2.0;
     } else if (phase === 'showcase' && showcaseParams) {
+      this.swarmZoom = 1.0;
+      this.lookAhead.set(0, 0, 0);
       const rad = THREE.MathUtils.degToRad(showcaseParams.angleDeg);
       const dist = showcaseParams.distance;
       this.desiredPos.set(
@@ -106,17 +121,40 @@ export class CameraController {
       );
       this.targetFov = 38;
     } else {
-      // Smooth BotW ~48-degree pitch isometric/3rd-person action cam
-      const leadX = THREE.MathUtils.clamp(heroVel.x * 0.26, -3.2, 3.2);
-      const leadZ = THREE.MathUtils.clamp(heroVel.z * 0.26, -3.2, 3.2);
-      const leadSmooth = 1 - Math.exp(-clampedDt * 4.5);
+      // Closer ~43-degree pitch BotW survivors follow camera (~34% closer than legacy 15.4/13.6)
+      const isModal = phase === 'levelup' || phase === 'chest';
+
+      // Smooth velocity look-ahead clamped radially with deadzone to eliminate jitter
+      const speedSq = heroVel.x * heroVel.x + heroVel.z * heroVel.z;
+      const maxLead = THREE.MathUtils.lerp(2.4, 1.4, portraitFactor);
+      let leadX = 0;
+      let leadZ = 0;
+      if (!isModal && speedSq > 0.04) {
+        leadX = heroVel.x * 0.22;
+        leadZ = heroVel.z * 0.22;
+        const leadMagSq = leadX * leadX + leadZ * leadZ;
+        if (leadMagSq > maxLead * maxLead) {
+          const inv = maxLead / Math.sqrt(leadMagSq);
+          leadX *= inv;
+          leadZ *= inv;
+        }
+      }
+      const isAccelerating = leadX * leadX + leadZ * leadZ > 0.01;
+      const leadSmooth = 1 - Math.exp(-clampedDt * (isAccelerating ? 5.0 : 3.4));
       this.lookAhead.x += (leadX - this.lookAhead.x) * leadSmooth;
       this.lookAhead.z += (leadZ - this.lookAhead.z) * leadSmooth;
 
-      const isModal = phase === 'levelup' || phase === 'chest';
-      const zoomFactor = isModal ? 0.84 : 1.0;
-      const baseHeight = (15.4 + this.zoomPulse * 0.65) * zoomFactor;
-      const baseBack = (13.6 + this.zoomPulse * 0.55) * zoomFactor;
+      // Subtle dynamic zoom-out (+0% to +25%) as active enemy count scales from 8 to 90+
+      const swarmT = THREE.MathUtils.clamp((enemyCount - 8) / 82, 0, 1);
+      const targetSwarmZoom = 1.0 + Math.pow(swarmT, 0.85) * 0.25;
+      const swarmRate = targetSwarmZoom > this.swarmZoom ? 1.8 : 1.1;
+      this.swarmZoom += (targetSwarmZoom - this.swarmZoom) * (1 - Math.exp(-clampedDt * swarmRate));
+
+      const zoomFactor = isModal ? 0.88 : 1.0;
+      const portraitDistMult = 1.0 + portraitFactor * 0.04;
+      const distScale = zoomFactor * this.swarmZoom * portraitDistMult;
+      const baseHeight = (9.3 + this.zoomPulse * 0.5) * distScale;
+      const baseBack = (9.9 + this.zoomPulse * 0.45) * distScale;
 
       this.desiredLookAt.set(
         heroPos.x + this.lookAhead.x,
@@ -129,7 +167,8 @@ export class CameraController {
         this.desiredLookAt.z + baseBack,
       );
 
-      this.targetFov = (isDashing ? 50.5 : isModal ? 43 : 46.5) + this.fovPulse;
+      const portraitFovBoost = portraitFactor * 2.5;
+      this.targetFov = (isDashing ? 50.5 : isModal ? 43 : 46.5) + portraitFovBoost + this.fovPulse;
     }
 
     if (!this.initialized) {

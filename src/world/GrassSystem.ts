@@ -11,7 +11,7 @@ import {
 import type { BotWLightingUniforms } from './ToonShaders';
 
 const GRASS_BLADE_COUNT = 16500;
-const WILDFLOWER_COUNT = 1400;
+const WILDFLOWER_COUNT = 520;
 
 const GRASS_VERT = /* glsl */ `
   attribute vec3 aBladeMeta; // x = hueTint, y = phaseOffset, z = bendStiffness
@@ -87,29 +87,30 @@ const GRASS_FRAG = /* glsl */ `
   varying vec3 vWorldPos;
 
   void main() {
-    // Signature BotW grass gradient: cool deep emerald root -> lush mid-green -> sunlit chartreuse tip
-    vec3 rootCol = vec3(0.10, 0.42, 0.22);
-    vec3 midCol = mix(vec3(0.24, 0.67, 0.27), vec3(0.36, 0.74, 0.24), vHueTint);
-    vec3 tipCol = mix(vec3(0.62, 0.88, 0.27), vec3(0.79, 0.92, 0.34), vHueTint);
+    // Linear-space BotW warm olive meadow gradient matching terrain (#5b6131 -> #7c7f3c -> #989446)
+    // Kept calm in luminance so grass blends into the meadow without spiky pale-tip noise
+    vec3 rootCol = vec3(0.11, 0.12, 0.032);
+    vec3 midCol = mix(vec3(0.18, 0.19, 0.040), vec3(0.23, 0.23, 0.048), vHueTint);
+    vec3 tipCol = mix(vec3(0.27, 0.265, 0.056), vec3(0.33, 0.315, 0.068), vHueTint);
 
-    vec3 col = mix(rootCol, midCol, smoothstep(0.0, 0.52, vHeightT));
-    col = mix(col, tipCol, smoothstep(0.42, 1.0, vHeightT));
+    vec3 col = mix(rootCol, midCol, smoothstep(0.0, 0.54, vHeightT));
+    col = mix(col, tipCol, smoothstep(0.46, 1.0, vHeightT));
 
-    // Sunlit traveling wind-wave shimmer across blade tips
-    float waveHighlight = vWindCrest * smoothstep(0.35, 1.0, vHeightT);
-    col = mix(col, col * uSunColor * 1.24, 0.38 + waveHighlight * 0.32);
+    // Gentle sunlit wind-wave shimmer across blade tips
+    float waveHighlight = vWindCrest * smoothstep(0.45, 1.0, vHeightT);
+    col = mix(col, col * uSunColor * 1.05, 0.24 + waveHighlight * 0.20);
 
     // Subtle cool root ambient occlusion tinted with BotW atmospheric shadow
-    col = mix(col * mix(vec3(0.65), uShadowColor * 1.35, 0.55), col, smoothstep(0.0, 0.36, vHeightT));
+    col = mix(col * mix(vec3(0.76), uShadowColor * 1.15, 0.35), col, smoothstep(0.0, 0.34, vHeightT));
 
-    // Rim catchlight at grass tips
-    col += uRimColor * pow(vHeightT, 3.0) * (0.08 + 0.14 * vWindCrest);
+    // Soft catchlight at grass tips (low amplitude to avoid high-frequency white spikes)
+    col += uRimColor * pow(vHeightT, 3.0) * (0.018 + 0.03 * vWindCrest);
 
     // Blood moon eerie moody crimson-violet meadow cast
     if (uBloodMoon > 0.001) {
       float lum = dot(col, vec3(0.299, 0.587, 0.114));
-      vec3 bmCol = mix(vec3(lum) * vec3(0.72, 0.28, 0.38), col * vec3(0.84, 0.44, 0.50), 0.5);
-      col = mix(col, bmCol, uBloodMoon * 0.78);
+      vec3 bmCol = mix(vec3(lum) * vec3(0.60, 0.22, 0.32), col * vec3(0.74, 0.38, 0.46), 0.5);
+      col = mix(col, bmCol, uBloodMoon * 0.80);
     }
 
     // Smooth aerial-perspective fog
@@ -176,11 +177,11 @@ const FLOWER_FRAG = /* glsl */ `
   varying vec3 vWorldPos;
 
   void main() {
-    vec3 stemCol = vec3(0.18, 0.55, 0.24);
-    vec3 col = mix(stemCol, vColor * mix(vec3(1.0), uSunColor, 0.35) * 1.15, smoothstep(0.45, 0.72, vTip));
+    vec3 stemCol = vec3(0.16, 0.175, 0.042);
+    vec3 col = mix(stemCol, vColor * mix(vec3(1.0), uSunColor, 0.30) * 0.82, smoothstep(0.45, 0.72, vTip));
 
     if (uBloodMoon > 0.001) {
-      col = mix(col, col * vec3(0.95, 0.45, 0.56), uBloodMoon * 0.65);
+      col = mix(col, col * vec3(0.80, 0.36, 0.46), uBloodMoon * 0.72);
     }
 
     float dist = length(cameraPosition - vWorldPos);
@@ -262,20 +263,20 @@ function buildWildflowerGeometry(): THREE.BufferGeometry {
   const indices: number[] = [];
 
   // Thin stem quad
-  positions.push(-0.025, 0, 0, 0.025, 0, 0, -0.02, 0.55, 0.04, 0.02, 0.55, 0.04);
+  positions.push(-0.022, 0, 0, 0.022, 0, 0, -0.018, 0.44, 0.03, 0.018, 0.44, 0.03);
   uvs.push(0, 0, 1, 0, 0, 0.55, 1, 0.55);
   indices.push(0, 1, 2, 1, 3, 2);
 
-  // Star-like tilted blossom crown (5 triangles fan)
+  // Delicate low-profile meadow blossom crown (5 triangles fan)
   const cx = 0;
-  const cy = 0.58;
-  const cz = 0.04;
+  const cy = 0.46;
+  const cz = 0.03;
   const centerIdx = 4;
-  positions.push(cx, cy + 0.03, cz);
+  positions.push(cx, cy + 0.02, cz);
   uvs.push(0.5, 1.0);
 
   const petals = 5;
-  const r = 0.145;
+  const r = 0.095;
   for (let i = 0; i < petals; i++) {
     const a = (i / petals) * Math.PI * 2;
     positions.push(cx + Math.cos(a) * r, cy + (i % 2 === 0 ? 0.01 : -0.015), cz + Math.sin(a) * r);
@@ -425,8 +426,8 @@ export class GrassSystem {
       if (patch < 0.16 && rand() > 0.35) continue;
 
       const y = sampleGroundHeight(x, z);
-      const heightScale = (0.58 + rand() * 0.68) * (0.78 + patch * 0.42);
-      const widthScale = 0.8 + rand() * 0.55;
+      const heightScale = (0.48 + rand() * 0.52) * (0.78 + patch * 0.36);
+      const widthScale = 0.85 + rand() * 0.50;
 
       dummy.position.set(x, y - 0.03, z);
       dummy.rotation.set((rand() - 0.5) * 0.14, rand() * Math.PI * 2, (rand() - 0.5) * 0.14);
@@ -443,13 +444,13 @@ export class GrassSystem {
     }
     this.grassMesh.count = placed;
 
-    // Stylized BotW Meadow Wildflowers (Silent Princess cyan, Hyrule cream daisy, buttercup gold, coral rose)
+    // Soft, muted meadow wildflowers (no cyan/coral dots that compete with XP gems or enemies)
     const palette = [
-      new THREE.Color('#fff9dc'), // Hyrule cream daisy
-      new THREE.Color('#ffe052'), // Sunlit buttercup
-      new THREE.Color('#80e8ff'), // Silent Princess glow-blue
-      new THREE.Color('#ff968a'), // Warm meadow blossom
-      new THREE.Color('#fff2f6'), // Pale sakura petal
+      new THREE.Color('#b8b08a'), // Soft meadow cream
+      new THREE.Color('#b5a468'), // Muted dry-gold buttercup
+      new THREE.Color('#a89d72'), // Warm pale oat
+      new THREE.Color('#9ea36c'), // Soft sage-olive bud
+      new THREE.Color('#b89c78'), // Warm muted chamomile
     ];
 
     let fPlaced = 0;

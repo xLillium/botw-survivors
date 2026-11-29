@@ -90,13 +90,13 @@ export class WorldManager implements IWorldManager {
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
 
-    const deepEmerald = new THREE.Color('#2d8b46');
-    const lushGrass = new THREE.Color('#47b349');
-    const sunlitMeadow = new THREE.Color('#86d444');
-    const dirtPath = new THREE.Color('#d9be82');
-    const dirtEdge = new THREE.Color('#a4ad5c');
-    const shrineStone = new THREE.Color('#cbc4b4');
-    const highlandSage = new THREE.Color('#5a9c52');
+    const deepOlive = new THREE.Color('#5b6131');
+    const meadowOlive = new THREE.Color('#7c7f3c');
+    const sunlitMeadow = new THREE.Color('#929044');
+    const dirtPath = new THREE.Color('#917346');
+    const dirtEdge = new THREE.Color('#837641');
+    const shrineStone = new THREE.Color('#4a5d63');
+    const highlandSage = new THREE.Color('#5c6e44');
     const tmp = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -112,9 +112,9 @@ export class WorldManager implements IWorldManager {
       const meadowMix = THREE.MathUtils.clamp(nMacro * 0.65 + nDetail * 0.25 + elevGlow * 0.3, 0, 1);
 
       if (meadowMix < 0.45) {
-        tmp.copy(deepEmerald).lerp(lushGrass, meadowMix / 0.45);
+        tmp.copy(deepOlive).lerp(meadowOlive, meadowMix / 0.45);
       } else {
-        tmp.copy(lushGrass).lerp(sunlitMeadow, (meadowMix - 0.45) / 0.55);
+        tmp.copy(meadowOlive).lerp(sunlitMeadow, (meadowMix - 0.45) / 0.55);
       }
 
       // Outer valley foothills shift gently toward cooler alpine sage

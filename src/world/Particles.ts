@@ -7,9 +7,9 @@ import { rng } from '../utils/rng';
 // Ambient Particles (Golden Sunlit Dust Motes + Blood Moon Malice Embers)
 // ============================================================================
 
-const AMBIENT_MOTE_COUNT = 320;
+const AMBIENT_MOTE_COUNT = 160;
 const BLOOD_EMBER_COUNT = 260;
-const BUTTERFLY_COUNT = 26;
+const BUTTERFLY_COUNT = 12;
 const BURST_POOL_SIZE = 280;
 
 const MOTE_VERT = /* glsl */ `
@@ -36,11 +36,11 @@ const MOTE_VERT = /* glsl */ `
 
     vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
     gl_Position = projectionMatrix * mvPos;
-    gl_PointSize = clamp((aScale * 185.0) / max(-mvPos.z, 1.0), 2.0, 14.0);
+    gl_PointSize = clamp((aScale * 110.0) / max(-mvPos.z, 1.0), 1.5, 6.5);
 
     float twinkle = 0.55 + 0.45 * sin(uTime * 2.4 + aPhase * 5.0);
     float edgeFade = 1.0 - smoothstep(18.0, 25.0, length(rel.xz));
-    vAlpha = twinkle * edgeFade * 0.82;
+    vAlpha = twinkle * edgeFade * 0.42;
   }
 `;
 
@@ -140,8 +140,9 @@ const BUTTERFLY_FRAG = /* glsl */ `
   varying vec3 vColor;
 
   void main() {
-    vec3 col = mix(vColor, vColor * vec3(0.85, 0.35, 0.45), uBloodMoon * 0.65);
-    gl_FragColor = vec4(col * 1.15, 1.0);
+    vec3 col = mix(vColor, vColor * vec3(0.75, 0.34, 0.42), uBloodMoon * 0.65);
+    float alpha = mix(0.62, 0.22, uBloodMoon);
+    gl_FragColor = vec4(col * 0.78, alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -234,7 +235,7 @@ export class WorldParticles {
       motePos[i * 3 + 0] = (rng() - 0.5) * 50;
       motePos[i * 3 + 1] = rng() * 14;
       motePos[i * 3 + 2] = (rng() - 0.5) * 50;
-      moteScales[i] = 0.55 + rng() * 1.15;
+      moteScales[i] = 0.45 + rng() * 0.65;
       motePhases[i] = rng() * Math.PI * 2;
     }
     moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
@@ -246,13 +247,13 @@ export class WorldParticles {
       fragmentShader: MOTE_FRAG,
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       uniforms: {
         uTime: lighting.uTime,
         uFocusPos: this.uFocusPos,
         uWindDir: lighting.uWindDir,
-        uColor: { value: new THREE.Color('#fff1b3') },
-        uOpacity: { value: 0.9 },
+        uColor: { value: new THREE.Color('#d4ceb0') },
+        uOpacity: { value: 0.34 },
       },
     });
     this.motePoints = new THREE.Points(moteGeo, this.moteMat);
@@ -292,25 +293,25 @@ export class WorldParticles {
     this.emberPoints.frustumCulled = false;
     this.group.add(this.emberPoints);
 
-    // 3. Stylized Hyrule Butterflies
+    // 3. Soft Muted Hyrule Meadow Moths / Butterflies (strictly low-contrast decor)
     const bGeo = buildButterflyGeometry();
     const bColors = new Float32Array(BUTTERFLY_COUNT * 3);
     const bPhases = new Float32Array(BUTTERFLY_COUNT);
     const bPalette = [
-      new THREE.Color('#ff9d2e'), // Sunset Monarch
-      new THREE.Color('#5be0ff'), // Winterwing Cyan
-      new THREE.Color('#ffe552'), // Electric Darner Gold
-      new THREE.Color('#ff7b9c'), // Meadow Coral
+      new THREE.Color('#c8c1a4'), // Soft muted cream
+      new THREE.Color('#a4ab86'), // Warm meadow sage
+      new THREE.Color('#bfb38e'), // Soft pale parchment
+      new THREE.Color('#9ea688'), // Muted olive-cream
     ];
 
     for (let i = 0; i < BUTTERFLY_COUNT; i++) {
       const a = (i / BUTTERFLY_COUNT) * Math.PI * 2;
-      const dist = 5 + (i % 7) * 4.5;
+      const dist = 10 + (i % 6) * 5.0;
       this.butterflies.push({
         anchorX: Math.cos(a) * dist,
         anchorZ: Math.sin(a) * dist,
         orbitR: 2.2 + (i % 4) * 1.3,
-        speed: 0.65 + (i % 5) * 0.16,
+        speed: 0.55 + (i % 5) * 0.14,
         phase: i * 1.37,
         heightOffset: 1.0 + (i % 4) * 0.45,
       });
@@ -327,6 +328,8 @@ export class WorldParticles {
       vertexShader: BUTTERFLY_VERT,
       fragmentShader: BUTTERFLY_FRAG,
       side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
       uniforms: {
         uTime: lighting.uTime,
         uBloodMoon: lighting.uBloodMoon,
@@ -513,9 +516,9 @@ export class WorldParticles {
     const safeDt = Math.min(dt, 0.05);
     this.uFocusPos.value.copy(focusPos);
 
-    // Dim golden daytime pollen slightly during Blood Moon
+    // Dim soft daytime pollen during Blood Moon
     const bm = this.lighting.uBloodMoon.value;
-    this.moteMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(0.92, 0.22, bm);
+    this.moteMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(0.34, 0.08, bm);
 
     // 1. Update Fluttering Hyrule Butterflies smoothly around focus area
     for (let i = 0; i < BUTTERFLY_COUNT; i++) {
@@ -542,7 +545,7 @@ export class WorldParticles {
 
       this.dummy.position.set(x, y, z);
       this.dummy.rotation.set(0.18, yaw, Math.sin(t * 3.0) * 0.22);
-      this.dummy.scale.setScalar(1.1);
+      this.dummy.scale.setScalar(0.62);
       this.dummy.updateMatrix();
       this.butterflyMesh.setMatrixAt(i, this.dummy.matrix);
     }

@@ -200,11 +200,12 @@ export function createEnemyRig(
   const ownedMaterials: THREE.Material[] = [];
   const ownedGeometries: THREE.BufferGeometry[] = [];
 
-  // Ground-anchored drop shadow disc
+  // Ground-anchored soft radial contact shadow disc
   const shadow = new THREE.Mesh(res.geos.shadowDisc, res.shadowMat);
-  const shadowRadius = stats.radius * (isElite ? 1.2 : 1.05);
+  const shadowRadius = stats.radius * (isElite ? 1.32 : 1.18);
   shadow.scale.set(shadowRadius, 1, shadowRadius);
-  shadow.position.y = 0.04;
+  shadow.position.y = 0.045;
+  shadow.renderOrder = 1;
   root.add(shadow);
 
   let ring: THREE.Mesh | undefined;
@@ -298,15 +299,17 @@ function buildChuchu(
   // Inner luminous translucent core blob
   addMesh(bodyGroup, res.geos.lowSphere, coreMat, [0, 0.38, 0], [0.34, 0.3, 0.34]);
 
-  // Glossy specular bubble highlight on upper-left cheek
-  addMesh(bodyGroup, res.geos.lowSphere, res.mats.eyeWhite, [-0.2, 0.72, 0.24], [0.09, 0.13, 0.06], [0.2, -0.3, 0.3]);
-
-  // Big expressive round white eyes + dark pupils (facing +Z)
+  // BotW yellow-magenta-violet ringed eyes (ref-016), rotated -PI/2 around Y so texture center faces +Z
+  // Note: scale[0] becomes Z depth after -PI/2 Y rotation, scale[1] is Y height, scale[2] is X width
   for (const side of [-1, 1]) {
-    addMesh(bodyGroup, res.geos.eyeSphere, res.mats.eyeWhite, [side * 0.22, 0.45, 0.5], [1.15, 1.25, 0.75]);
-    addMesh(bodyGroup, res.geos.pupilSphere, res.mats.eyePupil, [side * 0.21, 0.45, 0.59], [1.0, 1.15, 0.7]);
-    // Tiny eye catchlight sparkle
-    addMesh(bodyGroup, res.geos.pupilSphere, res.mats.eyeWhite, [side * 0.24, 0.49, 0.63], [0.32, 0.32, 0.32]);
+    addMesh(
+      bodyGroup,
+      res.geos.eyeSphere,
+      res.mats.chuchuEye,
+      [side * 0.22, 0.46, 0.49],
+      [0.78, 1.26, 1.2],
+      [0, -Math.PI / 2 + side * 0.22, 0],
+    );
   }
 
   // Elemental personality accents
@@ -367,38 +370,38 @@ function buildBoko(rig: EnemyRig, res: SharedEnemyResources, isElite: boolean): 
   // Ragged cloth loincloth wrap
   addMesh(bodyGroup, res.geos.unitCylinder, res.mats.bokoCloth, [0, 0.45, 0], [0.43, 0.24, 0.37], [0, 0, 0], flashMeshes);
 
-  // Head group
+  // Head group (hunched forward goblin posture matching ref-007)
   const head = new THREE.Group();
-  head.position.set(0, 1.24, 0.06);
+  head.position.set(0, 1.2, 0.12);
   bodyGroup.add(head);
   rig.head = head;
 
   // Cranium
-  addMesh(head, res.geos.unitSphere, skinMat, [0, 0, 0], [0.34, 0.3, 0.32], [0, 0, 0], flashMeshes);
+  addMesh(head, res.geos.unitSphere, skinMat, [0, 0, 0], [0.35, 0.3, 0.33], [0, 0, 0], flashMeshes);
   // Wide goblin snout
-  addMesh(head, res.geos.unitSphere, res.mats.bokoBelly, [0, -0.06, 0.28], [0.24, 0.15, 0.18], [0, 0, 0], flashMeshes);
+  addMesh(head, res.geos.unitSphere, res.mats.bokoBelly, [0, -0.06, 0.28], [0.25, 0.15, 0.19], [0, 0, 0], flashMeshes);
   // Cute fierce tusks
   for (const side of [-1, 1]) {
     addMesh(head, res.geos.unitCone, res.mats.bokoHorn, [side * 0.13, 0.02, 0.36], [0.045, 0.14, 0.045], [0.35, 0, -side * 0.2]);
   }
   // Single iconic curved horn on forehead
-  addMesh(head, res.geos.unitCone, res.mats.bokoHorn, [0, 0.32, 0.06], [0.09, 0.32, 0.09], [0.35, 0, 0]);
-  // Big floppy pointed ears!
+  addMesh(head, res.geos.unitCone, res.mats.bokoHorn, [0, 0.32, 0.06], [0.095, 0.34, 0.095], [0.35, 0, 0]);
+  // Wide sweeping pointed goblin ears (strong overhead silhouette landmark, ref-007)
   for (const side of [-1, 1]) {
     addMesh(
       head,
       res.geos.unitCone,
       skinMat,
-      [side * 0.44, 0.05, -0.02],
-      [0.12, 0.42, 0.08],
-      [0, 0, -side * 1.25],
+      [side * 0.48, 0.08, -0.02],
+      [0.15, 0.48, 0.09],
+      [0, 0, -side * 1.28],
       flashMeshes,
     );
   }
-  // Expressive goblin eyes
+  // High-contrast goblin eyes
   for (const side of [-1, 1]) {
-    addMesh(head, res.geos.eyeSphere, res.mats.eyeGold, [side * 0.14, 0.06, 0.28], [0.78, 0.78, 0.55]);
-    addMesh(head, res.geos.pupilSphere, res.mats.eyePupil, [side * 0.14, 0.06, 0.34], [0.75, 0.85, 0.5]);
+    addMesh(head, res.geos.eyeSphere, res.mats.eyeGold, [side * 0.14, 0.06, 0.28], [0.85, 0.85, 0.58]);
+    addMesh(head, res.geos.pupilSphere, res.mats.eyePupil, [side * 0.14, 0.06, 0.35], [0.78, 0.88, 0.5]);
   }
 
   // Articulated arms
@@ -458,8 +461,8 @@ function buildKeese(rig: EnemyRig, res: SharedEnemyResources): void {
     addMesh(bodyGroup, res.geos.unitCone, res.mats.keeseBody, [side * 0.18, 0.31, -0.02], [0.09, 0.24, 0.07], [0, 0, -side * 0.35], flashMeshes);
   }
   // Iconic single HUGE glowing golden-amber eye with vertical slit pupil!
-  addMesh(bodyGroup, res.geos.eyeSphere, res.mats.eyeGold, [0, 0.03, 0.27], [1.45, 1.45, 0.72]);
-  addMesh(bodyGroup, res.geos.unitBox, res.mats.eyePupil, [0, 0.03, 0.37], [0.06, 0.22, 0.04]);
+  addMesh(bodyGroup, res.geos.eyeSphere, res.mats.eyeGold, [0, 0.03, 0.27], [1.52, 1.52, 0.75]);
+  addMesh(bodyGroup, res.geos.unitBox, res.mats.eyePupil, [0, 0.03, 0.37], [0.06, 0.23, 0.04]);
   // Tiny fangs under eye
   for (const side of [-1, 1]) {
     addMesh(bodyGroup, res.geos.unitCone, res.mats.eyeWhite, [side * 0.08, -0.18, 0.26], [0.03, 0.09, 0.03], [Math.PI, 0, 0]);
@@ -497,8 +500,12 @@ function buildStalKnight(rig: EnemyRig, res: SharedEnemyResources): void {
     const w = 0.38 - i * 0.02;
     addMesh(bodyGroup, res.geos.unitBox, bone, [0, y, 0.04], [w, 0.055, 0.24], [0, 0, 0], flashMeshes);
   }
-  // Collarbone shoulders
+  // Collarbone shoulders + darker articulated joint accents for crisp tonal separation
   addMesh(bodyGroup, res.geos.unitBox, bone, [0, 1.14, 0], [0.56, 0.07, 0.12], [0, 0, 0], flashMeshes);
+  addMesh(bodyGroup, res.geos.unitCylinder, res.mats.boneJoint, [0, 1.24, 0], [0.075, 0.14, 0.075]);
+  for (const side of [-1, 1]) {
+    addMesh(bodyGroup, res.geos.lowSphere, res.mats.boneJoint, [side * 0.31, 1.12, 0], [0.095, 0.095, 0.095]);
+  }
 
   // Expressive Ivory Skull Head
   const head = new THREE.Group();
@@ -613,45 +620,61 @@ function buildHinox(rig: EnemyRig, res: SharedEnemyResources): void {
   const { bodyGroup, flashMeshes } = rig;
   const skin = res.mats.hinoxSkin;
 
-  // Massive towering rotund cyclops torso
-  addMesh(bodyGroup, res.geos.unitSphere, skin, [0, 1.72, 0], [1.18, 1.24, 1.02], [0, 0, 0], flashMeshes);
-  // Warm tan giant belly
-  addMesh(bodyGroup, res.geos.unitSphere, res.mats.hinoxBelly, [0, 1.54, 0.56], [0.84, 0.88, 0.58], [0, 0, 0], flashMeshes);
-  // Ragged giant loincloth
-  addMesh(bodyGroup, res.geos.unitCylinder, res.mats.hinoxLoincloth, [0, 0.96, 0], [1.14, 0.55, 0.98], [0, 0, 0], flashMeshes);
+  // Massive towering rotund cyclops torso (ref-012 weathered burgundy-umber hide)
+  addMesh(bodyGroup, res.geos.unitSphere, skin, [0, 1.72, 0], [1.22, 1.24, 1.04], [0, 0, 0], flashMeshes);
+  // Distinct lighter dusty-ochre belly patch
+  addMesh(bodyGroup, res.geos.unitSphere, res.mats.hinoxBelly, [0, 1.54, 0.56], [0.86, 0.88, 0.58], [0, 0, 0], flashMeshes);
+  // Weathered olive-grey tattered loincloth & draped shoulder rags (ref-012)
+  addMesh(bodyGroup, res.geos.unitCylinder, res.mats.hinoxLoincloth, [0, 0.96, 0], [1.18, 0.58, 1.02], [0, 0, 0], flashMeshes);
+  for (const side of [-1, 1]) {
+    addMesh(
+      bodyGroup,
+      res.geos.unitBox,
+      res.mats.hinoxLoincloth,
+      [side * 0.92, 2.38, -0.04],
+      [0.44, 0.62, 0.54],
+      [0.08, 0, -side * 0.24],
+      flashMeshes,
+    );
+  }
 
-  // Iconic BotW Hinox Loot Necklace across chest!
+  // Iconic BotW Hinox Loot Necklace across chest (braided rope tucked cleanly below chin)
   const necklace = new THREE.Group();
-  necklace.position.set(0, 2.38, 0.72);
+  necklace.position.set(0, 2.2, 0.68);
   bodyGroup.add(necklace);
-  addMesh(necklace, res.geos.unitCylinder, res.mats.bokoCloth, [0, 0.16, -0.1], [0.85, 0.07, 0.55]);
+  addMesh(necklace, res.geos.unitCylinder, res.mats.hinoxRope, [0, 0.12, -0.1], [0.76, 0.055, 0.48]);
   // Hanging mini golden blade
-  addMesh(necklace, res.geos.unitBox, res.mats.hinoxGoldLoot, [-0.46, -0.18, 0.12], [0.12, 0.54, 0.06], [0, 0, 0.25]);
+  addMesh(necklace, res.geos.unitBox, res.mats.hinoxGoldLoot, [-0.44, -0.18, 0.14], [0.12, 0.52, 0.06], [0, 0, 0.25]);
   // Hanging blue shield charm
-  addMesh(necklace, res.geos.unitBox, res.mats.hinoxBlueLoot, [0.46, -0.16, 0.12], [0.32, 0.38, 0.08], [0, 0, -0.22]);
+  addMesh(necklace, res.geos.unitBox, res.mats.hinoxBlueLoot, [0.44, -0.16, 0.14], [0.32, 0.36, 0.08], [0, 0, -0.22]);
   // Center glowing ruby amulet
-  addMesh(necklace, res.geos.octahedron, res.mats.hinoxRubyLoot, [0, -0.22, 0.24], [0.18, 0.24, 0.14]);
+  addMesh(necklace, res.geos.octahedron, res.mats.hinoxRubyLoot, [0, -0.2, 0.24], [0.17, 0.23, 0.14]);
 
-  // Cyclops Head + Horned Brow + Single Huge Expressive Eye
+  // Cyclops Head + Horned Brow + Single Vivid Gold-Violet Cyclops Eye (ref-012)
   const head = new THREE.Group();
-  head.position.set(0, 2.86, 0.14);
+  head.position.set(0, 2.84, 0.18);
   bodyGroup.add(head);
   rig.head = head;
 
-  addMesh(head, res.geos.unitSphere, skin, [0, 0, 0], [0.72, 0.64, 0.68], [0, 0, 0], flashMeshes);
+  addMesh(head, res.geos.unitSphere, skin, [0, 0, 0], [0.74, 0.64, 0.68], [0, 0, 0], flashMeshes);
   // Heavy furrowed brow ridge
-  addMesh(head, res.geos.unitBox, skin, [0, 0.34, 0.5], [0.88, 0.18, 0.32], [0.12, 0, 0], flashMeshes);
+  addMesh(head, res.geos.unitBox, skin, [0, 0.34, 0.5], [0.9, 0.18, 0.32], [0.14, 0, 0], flashMeshes);
   // Single curved cyclops horn + twin side brow horns
   addMesh(head, res.geos.unitCone, res.mats.hinoxHorn, [0, 0.68, 0.16], [0.22, 0.56, 0.22], [0.25, 0, 0]);
   for (const side of [-1, 1]) {
     addMesh(head, res.geos.unitCone, res.mats.hinoxHorn, [side * 0.52, 0.42, 0.24], [0.13, 0.34, 0.13], [0.2, 0, -side * 0.65]);
     // Big floppy giant ears
-    addMesh(head, res.geos.unitCone, skin, [side * 0.82, 0.04, -0.04], [0.2, 0.56, 0.14], [0, 0, -side * 1.3], flashMeshes);
+    addMesh(head, res.geos.unitCone, skin, [side * 0.84, 0.04, -0.04], [0.22, 0.58, 0.14], [0, 0, -side * 1.3], flashMeshes);
   }
-  // HUGE Single Expressive Cyclops Eye!
-  addMesh(head, res.geos.unitSphere, res.mats.eyeWhite, [0, 0.08, 0.56], [0.34, 0.3, 0.2]);
-  addMesh(head, res.geos.unitSphere, res.mats.eyeAmberGlow, [0, 0.08, 0.72], [0.19, 0.19, 0.1]);
-  addMesh(head, res.geos.unitSphere, res.mats.eyePupil, [0, 0.08, 0.79], [0.1, 0.1, 0.06]);
+  // HUGE Single Vivid Gold-Violet Cyclops Eye (rotated -PI/2 around Y so texture center faces +Z)
+  addMesh(
+    head,
+    res.geos.unitSphere,
+    res.mats.hinoxEye,
+    [0, 0.08, 0.55],
+    [0.24, 0.34, 0.37],
+    [0, -Math.PI / 2, 0],
+  );
   // Big lower jaw with tusk fangs
   addMesh(head, res.geos.unitBox, res.mats.hinoxBelly, [0, -0.34, 0.4], [0.56, 0.22, 0.32], [0, 0, 0], flashMeshes);
   for (const side of [-1, 1]) {

@@ -172,6 +172,7 @@ export class UIManager implements IUIManager {
   // Timed banner & flash states
   private manualBannerTimer = 0;
   private lastSnapshotBannerKey = '';
+  private lastBossVisible = false;
   private flashDuration = 0;
   private flashAge = 0;
   private flashMaxOpacity = 0;
@@ -577,10 +578,19 @@ export class UIManager implements IUIManager {
       phase === 'chest' ||
       phase === 'paused';
 
+    const inModal =
+      phase === 'levelup' ||
+      phase === 'chest' ||
+      phase === 'paused' ||
+      phase === 'gameover' ||
+      phase === 'victory';
+
     this.titleEl.classList.toggle('botw-hidden', phase !== 'title');
     this.hudEl.classList.toggle('botw-hidden', !inRun);
     this.xpTrackEl.classList.toggle('botw-hidden', !inRun);
-    this.pauseBtn.classList.toggle('botw-hidden', phase !== 'playing' && phase !== 'paused');
+    // Hide top-right mute/pause controls while modals are open so they never overlap modal cards on mobile
+    this.topRightEl.classList.toggle('botw-hidden', inModal);
+    this.pauseBtn.classList.toggle('botw-hidden', phase !== 'playing');
     this.pauseBackdrop.classList.toggle('botw-hidden', phase !== 'paused');
     this.summaryBackdrop.classList.toggle(
       'botw-hidden',
@@ -779,10 +789,37 @@ export class UIManager implements IUIManager {
 
   private updateBanner(snapshot: HudSnapshot, dt: number): void {
     const bossVisible = Boolean(snapshot.activeBoss && snapshot.activeBoss.hp > 0);
+    const bossJustAppeared = bossVisible && !this.lastBossVisible;
+    this.lastBossVisible = bossVisible;
     this.bannerEl.classList.toggle('has-boss', bossVisible);
+
+    // Never show transient banners outside active gameplay (e.g. during level-up, pause, chest, or summary)
+    if (snapshot.phase !== 'playing') {
+      this.manualBannerTimer = 0;
+      this.lastSnapshotBannerKey = '';
+      this.bannerEl.classList.remove('is-visible');
+      return;
+    }
+
+    // Clear stale pre-boss banners when a boss enters so the Boss HP bar owns the top strip cleanly
+    if (bossJustAppeared && !snapshot.waveBanner) {
+      this.manualBannerTimer = 0;
+      this.lastSnapshotBannerKey = '';
+      this.bannerEl.classList.remove('is-visible');
+    }
+
+    // Suppress duplicate transient boss banner whenever the Boss HP bar is active
+    const bossNameLower = snapshot.activeBoss?.name.trim().toLowerCase() ?? '';
+    const isDuplicateBossBanner = (title: string): boolean =>
+      bossVisible && bossNameLower.length > 0 && title.trim().toLowerCase() === bossNameLower;
 
     if (this.manualBannerTimer > 0) {
       this.manualBannerTimer = Math.max(0, this.manualBannerTimer - dt);
+      if (isDuplicateBossBanner(this.bannerTitleEl.textContent ?? '')) {
+        this.manualBannerTimer = 0;
+        this.bannerEl.classList.remove('is-visible');
+        return;
+      }
       if (this.manualBannerTimer === 0 && !snapshot.waveBanner) {
         this.bannerEl.classList.remove('is-visible');
       }
@@ -790,7 +827,7 @@ export class UIManager implements IUIManager {
     }
 
     const wb = snapshot.waveBanner;
-    if (wb && snapshot.phase === 'playing') {
+    if (wb && !isDuplicateBossBanner(wb.title)) {
       const key = `${wb.title}|${wb.subtitle ?? ''}|${wb.accent ?? ''}`;
       if (key !== this.lastSnapshotBannerKey) {
         this.lastSnapshotBannerKey = key;
@@ -1025,9 +1062,9 @@ export class UIManager implements IUIManager {
     }
   }
 
-  public showBanner(title: string, subtitle?: string, accent?: string, duration = 3.2): void {
+  public showBanner(title: string, subtitle?: string, accent?: string, duration = 2.0): void {
     this.applyBannerContent(title, subtitle, accent);
-    this.manualBannerTimer = Math.max(0.5, duration);
+    this.manualBannerTimer = Math.min(2.2, Math.max(1.4, duration));
     this.bannerEl.classList.add('is-visible');
   }
 

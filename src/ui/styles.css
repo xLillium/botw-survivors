@@ -175,11 +175,20 @@
 }
 
 .botw-hp-caption {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(11, 15, 20, 0.76);
+  border: 1px solid rgba(233, 196, 106, 0.3);
   font-size: 11px;
-  color: rgba(245, 242, 232, 0.8);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  font-weight: 600;
+  color: #f8f5ec;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.04em;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.38);
 }
 
 @keyframes botw-heartbeat {
@@ -302,6 +311,7 @@
   display: flex;
   justify-content: space-between;
   align-items: baseline;
+  gap: 10px;
   margin-bottom: 5px;
 }
 
@@ -318,6 +328,8 @@
   font-size: 11px;
   color: #fda4af;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .botw-boss-track {
@@ -345,7 +357,7 @@
   align-items: center;
   gap: 8px;
   pointer-events: auto;
-  z-index: 45;
+  z-index: 36;
 }
 
 .botw-icon-btn {
@@ -515,28 +527,31 @@
   50% { filter: drop-shadow(0 0 14px rgba(255, 51, 85, 1)); }
 }
 
-/* ---------- Dramatic Event Banner ---------- */
+/* ---------- Compact Top-Strip Event Banner ---------- */
 
 .botw-banner {
   position: fixed;
-  top: 96px;
+  top: 62px;
   left: 50%;
-  transform: translateX(-50%) translateY(-10px);
+  transform: translateX(-50%) translateY(-6px);
   width: max-content;
-  max-width: min(880px, 92vw);
-  padding: 11px 48px;
-  background: linear-gradient(90deg, rgba(16, 20, 25, 0.12) 0%, rgba(16, 20, 25, 0.88) 18%, rgba(16, 20, 25, 0.88) 82%, rgba(16, 20, 25, 0.12) 100%);
-  border-top: 1px solid rgba(233, 196, 106, 0.65);
-  border-bottom: 1px solid rgba(233, 196, 106, 0.65);
+  max-width: min(560px, 88vw);
+  padding: 5px 20px;
+  border-radius: 999px;
+  background: rgba(13, 17, 23, 0.86);
+  border: 1px solid rgba(233, 196, 106, 0.56);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   text-align: center;
   opacity: 0;
   pointer-events: none;
-  transition: top 0.25s ease, opacity 0.4s ease, transform 0.4s ease;
+  transition: top 0.2s ease, opacity 0.22s ease, transform 0.22s ease;
   z-index: 28;
 }
 
 .botw-banner.has-boss {
-  top: 146px;
+  top: 122px;
 }
 
 .botw-banner.is-visible {
@@ -546,13 +561,13 @@
 
 .botw-banner-title {
   font-family: var(--botw-font-serif);
-  font-size: clamp(16px, 1.5vw, 19px);
+  font-size: clamp(12px, 1.05vw, 14px);
   font-weight: 700;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   white-space: nowrap;
   color: var(--botw-gold-bright);
-  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.85);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
 }
 
 @media (max-width: 720px) {
@@ -562,14 +577,14 @@
 }
 
 .botw-banner.is-bloodmoon {
-  border-top-color: rgba(255, 42, 75, 0.85);
-  border-bottom-color: rgba(255, 42, 75, 0.85);
-  background: linear-gradient(90deg, rgba(45, 8, 16, 0.12) 0%, rgba(64, 10, 22, 0.9) 22%, rgba(64, 10, 22, 0.9) 78%, rgba(45, 8, 16, 0.12) 100%);
+  border-color: rgba(255, 42, 75, 0.82);
+  background: rgba(52, 9, 19, 0.9);
+  box-shadow: 0 4px 18px rgba(153, 12, 36, 0.48);
 }
 
 .botw-banner.is-bloodmoon .botw-banner-title {
   color: #fecdd3;
-  text-shadow: 0 0 18px rgba(255, 42, 75, 0.95);
+  text-shadow: 0 0 14px rgba(255, 42, 75, 0.9);
 }
 
 /* ---------- Floating Damage Numbers ---------- */
@@ -1198,9 +1213,9 @@
 }
 
 .botw-banner-sub {
-  margin-top: 4px;
-  font-size: 12px;
-  letter-spacing: 0.16em;
+  margin-top: 1px;
+  font-size: 10px;
+  letter-spacing: 0.11em;
   text-transform: uppercase;
   color: rgba(245, 242, 232, 0.86);
 }
@@ -1224,5 +1239,265 @@
 
 .botw-dmg-row {
   grid-template-columns: 148px 1fr 112px;
+}
+
+/* ---------- Responsive Layout: Tablet & Narrow Mobile (<= 640px) ---------- */
+
+@media (max-width: 960px) {
+  .botw-top-pill {
+    gap: 10px;
+    padding: 5px 14px;
+  }
+
+  .botw-timer {
+    font-size: 18px;
+  }
+}
+
+@media (max-width: 640px) {
+  /* Row 1 Left: Level Medallion + Hearts + HP Pill (100% unobstructed) */
+  .botw-hud-tl {
+    top: 12px;
+    left: 10px;
+    gap: 7px;
+    max-width: calc(100vw - 98px);
+  }
+
+  .botw-level-medallion {
+    width: 36px;
+    height: 36px;
+  }
+
+  .botw-level-label {
+    font-size: 8px;
+  }
+
+  .botw-level-num {
+    font-size: 14px;
+  }
+
+  .botw-hearts-wrap {
+    gap: 3px;
+    padding-top: 1px;
+  }
+
+  .botw-hearts-row {
+    gap: 2px;
+    max-width: 100%;
+  }
+
+  .botw-heart-svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .botw-hp-caption {
+    font-size: 10px;
+    padding: 1px 7px;
+  }
+
+  /* Row 1 Right: Mute & Pause (cleanly separated from hearts & Row 2 pill) */
+  .botw-hud-tr {
+    top: 12px;
+    right: 10px;
+    gap: 6px;
+  }
+
+  .botw-icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .botw-icon-btn svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  /* Row 2 Center: Compact Timer / Biome / Kills / Rupees + Boss HP Bar below Row 1 */
+  .botw-hud-tc {
+    top: 60px;
+    left: 10px;
+    right: 10px;
+    transform: none;
+    width: auto;
+    gap: 5px;
+  }
+
+  .botw-top-pill {
+    max-width: 100%;
+    padding: 4px 10px;
+    gap: 7px;
+    flex-wrap: nowrap;
+  }
+
+  .botw-timer {
+    font-size: 14px;
+    letter-spacing: 0.05em;
+  }
+
+  .botw-divider {
+    height: 12px;
+  }
+
+  .botw-biome-badge {
+    font-size: 9.5px;
+    letter-spacing: 0.05em;
+    padding: 2px 7px;
+    white-space: nowrap;
+  }
+
+  .botw-stat-chip {
+    font-size: 11px;
+    gap: 3px;
+    white-space: nowrap;
+  }
+
+  .botw-inline-icon {
+    width: 13px;
+    height: 13px;
+  }
+
+  .botw-boss-bar {
+    width: 100%;
+    max-width: 370px;
+    padding: 5px 10px 7px;
+  }
+
+  .botw-boss-header {
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+
+  .botw-boss-name {
+    font-size: 11px;
+    letter-spacing: 0.1em;
+  }
+
+  .botw-boss-sub {
+    font-size: 10px;
+    margin-left: 5px;
+  }
+
+  .botw-boss-hp-text {
+    font-size: 10px;
+  }
+
+  .botw-boss-track {
+    height: 7px;
+  }
+
+  /* Compact event banner tucked below Row 2 pill / Boss bar */
+  .botw-banner {
+    top: 92px;
+    max-width: calc(100vw - 20px);
+    padding: 4px 14px;
+    border-radius: 12px;
+  }
+
+  .botw-banner.has-boss {
+    top: 142px;
+  }
+
+  .botw-banner-title {
+    font-size: 11px;
+    letter-spacing: 0.11em;
+  }
+
+  .botw-banner-sub {
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
+  }
+
+  /* Hide desktop keyboard hints on narrow mobile viewports */
+  .botw-controls-legend {
+    display: none;
+  }
+
+  .botw-card-key {
+    display: none;
+  }
+
+  /* Compact bottom-left inventory slots on phone screens */
+  .botw-hud-bl {
+    left: 10px;
+    bottom: 10px;
+    gap: 4px;
+  }
+
+  .botw-slot-row {
+    gap: 4px;
+  }
+
+  .botw-slot-tag {
+    width: 36px;
+    font-size: 8px;
+    padding-right: 2px;
+  }
+
+  .botw-slot {
+    width: 34px;
+    height: 34px;
+    border-radius: 5px;
+  }
+
+  .botw-slot-icon {
+    width: 22px;
+    height: 22px;
+  }
+
+  .botw-slot-lvl {
+    font-size: 8px;
+    padding: 0 2px;
+  }
+
+  /* Title & Modal spacing for 390x844 portrait */
+  .botw-title-screen {
+    padding: 26px 16px 24px;
+  }
+
+  .botw-title-emblem {
+    width: 132px;
+    height: 42px;
+  }
+
+  .botw-title-main {
+    font-size: clamp(26px, 8vw, 38px);
+    letter-spacing: 0.14em;
+  }
+
+  .botw-modal-backdrop {
+    padding: 14px;
+  }
+
+  .botw-levelup-box {
+    width: 100%;
+    max-height: calc(100vh - 28px);
+    overflow-y: auto;
+    padding: 18px 14px 16px;
+  }
+
+  .botw-modal-title {
+    font-size: 20px;
+    margin-bottom: 12px;
+  }
+
+  .botw-cards-grid {
+    gap: 10px;
+  }
+
+  .botw-upgrade-card {
+    padding: 12px;
+  }
+
+  .botw-card-icon-wrap {
+    width: 52px;
+    height: 52px;
+    margin: 8px 0;
+    padding: 8px;
+  }
+
+  .botw-card-desc {
+    font-size: 12px;
+  }
 }
 

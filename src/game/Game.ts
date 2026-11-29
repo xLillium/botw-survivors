@@ -364,7 +364,7 @@ export class Game {
 
     this.ui.hideLevelUp();
     this.ui.hideChest();
-    this.showBanner('GREAT PLATEAU MORNING', 'Survive the wild echoes of Hyrule', '#e9c46a', 3.4);
+    this.showBanner('GREAT PLATEAU MORNING', 'Survive the wild echoes of Hyrule', '#e9c46a', 2.0);
     this.audio.setPhaseMusic('playing', 'morning');
   }
 
@@ -411,9 +411,10 @@ export class Game {
     }
   }
 
-  private showBanner(title: string, subtitle?: string, accent?: string, duration = 3.6): void {
-    this.activeBanner = { title, subtitle, accent, timer: duration };
-    this.ui.showBanner(title, subtitle, accent, duration);
+  private showBanner(title: string, subtitle?: string, accent?: string, duration = 2.0): void {
+    const clampedDuration = Math.min(2.2, Math.max(1.6, duration));
+    this.activeBanner = { title, subtitle, accent, timer: clampedDuration };
+    this.ui.showBanner(title, subtitle, accent, clampedDuration);
   }
 
   private triggerLevelUpFlow(): void {
@@ -443,7 +444,7 @@ export class Game {
         `WEAPON EVOLVED: ${WEAPON_META[choice.weaponId].evolvedName.toUpperCase()}`,
         'Ancient Champion power awakens!',
         '#ffd966',
-        4.2,
+        2.2,
       );
       this.ui.triggerScreenFlash('#ffe066', 0.38, 0.45);
     } else {
@@ -533,7 +534,7 @@ export class Game {
       this.cameraController.addShake(enemy.isBoss ? 0.55 : 0.25);
       if (enemy.isBoss) {
         this.activeBossMeta = null;
-        this.showBanner('ANCIENT FOE VANQUISHED!', 'Claim the Shrine Treasure Chest!', '#ffd966', 4.0);
+        this.showBanner('ANCIENT FOE VANQUISHED!', 'Claim the Shrine Treasure Chest!', '#ffd966', 2.2);
       }
     }
   }
@@ -794,6 +795,8 @@ export class Game {
           this.player.pos,
           this.player.vel,
           this.player.isDashing,
+          undefined,
+          this.enemies.getActiveCount(),
         );
       } else {
         this.runTimeSec += rawDt;
@@ -805,7 +808,7 @@ export class Game {
           this.world.spawnLevelUpBurst?.(this.player.pos);
           this.audio.playSfx('victory');
           this.audio.setPhaseMusic('victory', 'morning');
-          this.showBanner('DAWN OVER HYRULE', 'You survived the Wild Echoes!', '#ffd966', 6.0);
+          this.activeBanner = null;
         } else {
           this.updatePlayerMovement(rawDt);
 
@@ -830,7 +833,8 @@ export class Game {
               },
               onBossSpawn: (_kind, name, subtitle) => {
                 this.activeBossMeta = { name, subtitle };
-                this.showBanner(name, subtitle, '#ff5c7c', 4.5);
+                // Suppress duplicate transient boss banner; the Boss HP bar displays name + subtitle
+                this.activeBanner = null;
                 this.audio.playSfx('bossSpawn');
                 this.cameraController.addShake(0.5);
               },
@@ -954,7 +958,7 @@ export class Game {
               onMagnetCollected: (worldPos) => {
                 this.audio.playSfx('rupeePickup');
                 this.world.spawnHitSparks?.(worldPos, 0x38e8ff);
-                this.showBanner('MAGNESIS SURGE', 'All Spirit Shards drawn to you!', '#38e8ff', 2.4);
+                this.showBanner('MAGNESIS SURGE', 'All Spirit Shards drawn to you!', '#38e8ff', 1.9);
               },
               onChestCollected: () => {
                 if (this.phase === 'playing') {
@@ -978,6 +982,8 @@ export class Game {
             this.player.pos,
             this.player.vel,
             this.player.isDashing,
+            undefined,
+            this.enemies.getActiveCount(),
           );
         }
       }
@@ -992,6 +998,8 @@ export class Game {
         this.player.pos,
         this.player.vel,
         false,
+        undefined,
+        this.enemies.getActiveCount(),
       );
     }
 
@@ -1041,7 +1049,8 @@ export class Game {
             onBloodMoonStart: () => this.audio.playSfx('bloodMoon'),
             onBossSpawn: (_k, name, subtitle) => {
               this.activeBossMeta = { name, subtitle };
-              this.showBanner(name, subtitle, '#ff5c7c', 4.5);
+              // Suppress duplicate transient boss banner; the Boss HP bar displays name + subtitle
+              this.activeBanner = null;
               this.audio.playSfx('bossSpawn');
             },
           },

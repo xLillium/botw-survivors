@@ -87,9 +87,9 @@ function buildSculptedBoulderGeometry(): THREE.BufferGeometry {
   geo.computeVertexNormals();
   return paintVerticalVertexColors(
     geo,
-    new THREE.Color('#6f736d'),
-    new THREE.Color('#95978d'),
-    new THREE.Color('#699c4e'), // Lush moss cap on top of boulder!
+    new THREE.Color('#646862'),
+    new THREE.Color('#84857a'),
+    new THREE.Color('#6e7d40'), // Warm olive moss cap harmonizing with meadow
     0.06,
   );
 }
@@ -189,9 +189,9 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
 
   return paintVerticalVertexColors(
     merged,
-    new THREE.Color('#216c42'), // Deep lush shaded jade
-    new THREE.Color('#42a846'), // Vibrant Hyrule leaf emerald
-    new THREE.Color('#a4e046'), // Sunlit chartreuse leaf-tip highlights!
+    new THREE.Color('#294d38'), // Deep painted forest green underside
+    new THREE.Color('#447849'), // BotW canopy foliage green (#458557 family)
+    new THREE.Color('#7e9143'), // Warm sunlit olive-green crown
     0.05,
   );
 }
@@ -218,36 +218,62 @@ export class HyruleProps {
     // Shared BotW cel-shaded materials
     const stoneMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#dfd8c7',
+        color: '#a48556', // Weathered BotW ruin sandstone (#b77e37 family)
         map: stoneTex,
         uvScale: 1.5,
-        rimStrength: 0.26,
+        rimStrength: 0.24,
+        playerCutaway: true,
+        cutawayRadius: 2.35,
       }),
     );
 
     const mossyStoneMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#c9cbbd',
+        color: '#8e805a',
         map: stoneTex,
         uvScale: 1.2,
-        rimStrength: 0.28,
+        rimStrength: 0.24,
+        playerCutaway: true,
+        cutawayRadius: 2.35,
       }),
     );
 
     const darkSlateMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#5a636e',
+        color: '#2d4e5c', // BotW dark teal Sheikah stone (#2c5b6d–#364f59)
         map: stoneTex,
         uvScale: 1.0,
-        rimStrength: 0.3,
+        rimStrength: 0.26,
+        playerCutaway: true,
+        cutawayRadius: 2.2,
+      }),
+    );
+
+    const sheikahBaseMat = this.trackMat(
+      createBotWToonMaterial(lighting, {
+        color: '#354e58', // Dark teal-slate Sheikah base/pedestal stone
+        map: stoneTex,
+        uvScale: 1.2,
+        rimStrength: 0.24,
+        playerCutaway: true,
+        cutawayRadius: 2.2,
+      }),
+    );
+
+    const sheikahDaisMat = this.trackMat(
+      createBotWToonMaterial(lighting, {
+        color: '#354e58', // Flush ground dais stone (no cutaway under hero)
+        map: stoneTex,
+        uvScale: 1.2,
+        rimStrength: 0.22,
       }),
     );
 
     const sheikahCyanMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#5ef2ff',
-        emissive: '#2ce2ff',
-        emissiveIntensity: 1.35,
+        color: '#5be1ff',
+        emissive: '#38e8ff',
+        emissiveIntensity: 1.45,
         pulseSpeed: 2.3,
         rimStrength: 0.6,
       }),
@@ -256,11 +282,11 @@ export class HyruleProps {
 
     const lanternFlameMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#ffde73',
-        emissive: '#ffaa33',
-        emissiveIntensity: 1.65,
+        color: '#fea900',
+        emissive: '#e87800',
+        emissiveIntensity: 1.25,
         pulseSpeed: 4.5,
-        rimStrength: 0.5,
+        rimStrength: 0.45,
       }),
     );
     this.runeGlowMats.push(lanternFlameMat);
@@ -271,7 +297,7 @@ export class HyruleProps {
         map: shrineTex,
         uvScale: 1.0,
         emissive: '#22c4e8',
-        emissiveIntensity: 0.24,
+        emissiveIntensity: 0.28,
         pulseSpeed: 1.9,
         rimStrength: 0.16,
       }),
@@ -280,19 +306,19 @@ export class HyruleProps {
 
     const woodMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#9c724c',
+        color: '#8c6644',
         map: barkTex,
         uvScale: 1.2,
-        rimStrength: 0.24,
+        rimStrength: 0.22,
       }),
     );
 
     const trunkMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#8f6c50',
+        color: '#826146',
         map: barkTex,
         uvScale: 1.6,
-        rimStrength: 0.24,
+        rimStrength: 0.22,
         playerCutaway: true,
         cutawayRadius: 1.85,
       }),
@@ -305,7 +331,7 @@ export class HyruleProps {
         map: grassTex,
         uvScale: 1.0,
         windSway: 0.24,
-        rimStrength: 0.42,
+        rimStrength: 0.36,
         rimPower: 2.8,
         playerCutaway: true,
         cutawayRadius: 3.35,
@@ -314,12 +340,12 @@ export class HyruleProps {
 
     const canopyAutumnGoldMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#f2cf7e', // Occasional Akkala golden-amber accent tree!
+        color: '#d9b062', // Soft Akkala golden-amber accent tree
         useVertexColors: true,
         map: grassTex,
         uvScale: 1.0,
         windSway: 0.24,
-        rimStrength: 0.44,
+        rimStrength: 0.36,
         rimPower: 2.8,
         playerCutaway: true,
         cutawayRadius: 3.35,
@@ -332,26 +358,26 @@ export class HyruleProps {
         useVertexColors: true,
         map: stoneTex,
         uvScale: 1.4,
-        rimStrength: 0.26,
+        rimStrength: 0.24,
       }),
     );
 
     const mossDrapMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#5aa84c',
+        color: '#5a6e3a',
         windSway: 0.14,
-        rimStrength: 0.35,
+        rimStrength: 0.28,
       }),
     );
 
     // 1. Central Ancient Sheikah Shrine Plaza (0, 0)
-    this.buildCentralShrinePlaza(stoneMat, darkSlateMat, shrineDiscMat, sheikahCyanMat, lanternFlameMat);
+    this.buildCentralShrinePlaza(sheikahDaisMat, sheikahBaseMat, darkSlateMat, shrineDiscMat, sheikahCyanMat, lanternFlameMat);
 
     // 2. Iconic Showcase Backdrop & Ruined Hyrule Archways / Sheikah Pillars
-    this.buildRuinedArchwaysAndPillars(stoneMat, mossyStoneMat, darkSlateMat, sheikahCyanMat, mossDrapMat);
+    this.buildRuinedArchwaysAndPillars(stoneMat, mossyStoneMat, sheikahBaseMat, darkSlateMat, sheikahCyanMat, mossDrapMat);
 
     // 3. Hyrule Wooden Trail Signposts & Ancient Stone Lanterns
-    this.buildSignpostsAndLanterns(stoneMat, darkSlateMat, woodMat, lanternFlameMat);
+    this.buildSignpostsAndLanterns(sheikahBaseMat, darkSlateMat, woodMat, lanternFlameMat);
 
     // 4. BotW Cel-Shaded Trees (Playable meadow + Lush perimeter highland rim)
     this.buildTrees(trunkMat, canopyEmeraldMat, canopyAutumnGoldMat);
@@ -377,7 +403,8 @@ export class HyruleProps {
   }
 
   private buildCentralShrinePlaza(
-    stoneMat: THREE.Material,
+    daisMat: THREE.Material,
+    sheikahBaseMat: THREE.Material,
     darkSlateMat: THREE.Material,
     shrineDiscMat: THREE.Material,
     cyanMat: THREE.Material,
@@ -388,7 +415,7 @@ export class HyruleProps {
 
     // Compact iconic octagonal stone shrine dais flush with y=0 so lush grass frames the hero up close!
     const outerDaisGeo = this.trackGeo(new THREE.CylinderGeometry(3.35, 3.85, 0.22, 16));
-    const outerDais = new THREE.Mesh(outerDaisGeo, stoneMat);
+    const outerDais = new THREE.Mesh(outerDaisGeo, daisMat);
     outerDais.position.y = -0.095;
     outerDais.receiveShadow = true;
     plaza.add(outerDais);
@@ -396,7 +423,7 @@ export class HyruleProps {
     // Inner bevel stone trim ring
     const trimGeo = this.trackGeo(new THREE.TorusGeometry(3.15, 0.11, 6, 32));
     trimGeo.rotateX(Math.PI / 2);
-    const trim = new THREE.Mesh(trimGeo, darkSlateMat);
+    const trim = new THREE.Mesh(trimGeo, daisMat);
     trim.position.y = 0.03;
     plaza.add(trim);
 
@@ -414,7 +441,8 @@ export class HyruleProps {
     runeRing.position.y = 0.055;
     plaza.add(runeRing);
 
-    // 4 low ancient Sheikah Pedestal Monoliths framing the outer meadow plaza (clear of showcase figure-8!)
+    // 4 ancient Sheikah Pedestal Monoliths pushed outside the central combat lane (r = 17.0)
+    // so early-fight camera framing stays completely unobstructed while preserving plaza landmarks
     const pedBaseGeo = this.trackGeo(new THREE.BoxGeometry(1.45, 0.55, 1.45));
     const pedShaftGeo = this.trackGeo(new THREE.CylinderGeometry(0.46, 0.62, 2.35, 6));
     const pedCapGeo = this.trackGeo(new THREE.CylinderGeometry(0.68, 0.54, 0.34, 6));
@@ -423,15 +451,15 @@ export class HyruleProps {
 
     const cornerAngles = [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75];
     for (const a of cornerAngles) {
-      const px = Math.cos(a) * 9.8;
-      const pz = Math.sin(a) * 9.8;
+      const px = Math.cos(a) * 17.0;
+      const pz = Math.sin(a) * 17.0;
       const py = sampleGroundHeight(px, pz);
 
       const ped = new THREE.Group();
       ped.position.set(px, py, pz);
       ped.rotation.y = -a + Math.PI / 4;
 
-      const base = new THREE.Mesh(pedBaseGeo, stoneMat);
+      const base = new THREE.Mesh(pedBaseGeo, sheikahBaseMat);
       base.position.y = 0.25;
       base.castShadow = true;
       base.receiveShadow = true;
@@ -447,7 +475,7 @@ export class HyruleProps {
       runeStrip.position.y = 1.68;
       ped.add(runeStrip);
 
-      const cap = new THREE.Mesh(pedCapGeo, stoneMat);
+      const cap = new THREE.Mesh(pedCapGeo, sheikahBaseMat);
       cap.position.y = 2.86;
       cap.castShadow = true;
       ped.add(cap);
@@ -608,12 +636,13 @@ export class HyruleProps {
   private buildRuinedArchwaysAndPillars(
     stoneMat: THREE.Material,
     mossyStoneMat: THREE.Material,
+    sheikahBaseMat: THREE.Material,
     darkSlateMat: THREE.Material,
     cyanMat: THREE.Material,
     mossDrapMat: THREE.Material,
   ): void {
-    // 1. ICONIC SHOWCASE VISTA ARCHWAY (directly north of central shrine plaza!)
-    this.buildArchway(0, -20.5, 0.04, 9.8, 6.8, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, mossDrapMat, true);
+    // 1. ICONIC SHOWCASE VISTA ARCHWAY (north of central shrine plaza, clear of early combat lane)
+    this.buildArchway(0, -22.5, 0.04, 9.8, 6.8, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, mossDrapMat, true);
 
     // 2. Cardinal & Quadrant Landmark Ruined Arches across Hyrule Field
     this.buildArchway(44, -26, -0.58, 10.2, 6.2, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, mossDrapMat, true);
@@ -621,10 +650,10 @@ export class HyruleProps {
     this.buildArchway(38, 42, 0.72, 10.0, 5.8, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, mossDrapMat, true);
     this.buildArchway(-40, 44, -0.68, 10.0, 6.0, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, mossDrapMat, true);
 
-    // 3. Sculpted Ancient Mossy Sheikah Pillars flanking the showcase vista & outer trails
+    // 3. Sculpted Ancient Dark-Teal Sheikah Pillars flanking the showcase vista & outer trails
     const pillars: Array<[number, number, number, number, number]> = [
-      [-12.5, -19.5, 4.6, 0.04, -0.05],
-      [13.0, -22.0, 5.2, -0.03, 0.04],
+      [-14.0, -21.5, 4.6, 0.04, -0.05],
+      [14.5, -23.5, 5.2, -0.03, 0.04],
       [-23.0, -34.0, 5.8, 0.05, 0.03],
       [25.5, -35.0, 4.9, -0.04, -0.03],
       [26.0, 14.0, 4.4, 0.03, -0.05],
@@ -637,27 +666,27 @@ export class HyruleProps {
     ];
 
     for (const [x, z, h, tx, tz] of pillars) {
-      this.buildSheikahPillar(x, z, h, tx, tz, stoneMat, darkSlateMat, cyanMat);
+      this.buildSheikahPillar(x, z, h, tx, tz, sheikahBaseMat, darkSlateMat, cyanMat);
     }
   }
 
   private buildSignpostsAndLanterns(
-    stoneMat: THREE.Material,
+    sheikahBaseMat: THREE.Material,
     darkSlateMat: THREE.Material,
     woodMat: THREE.Material,
     flameMat: THREE.Material,
   ): void {
-    // Charming Hyrule Wooden Trail Signposts along the winding dirt paths
+    // Charming Hyrule Wooden Trail Signposts along the outer winding dirt paths (clear of central fight ring)
     const postGeo = this.trackGeo(new THREE.CylinderGeometry(0.11, 0.14, 2.35, 6));
     const boardGeo = this.trackGeo(new THREE.BoxGeometry(1.45, 0.36, 0.12));
     const arrowTipGeo = this.trackGeo(new THREE.ConeGeometry(0.22, 0.34, 4));
     arrowTipGeo.rotateZ(-Math.PI / 2);
 
     const signCoords: Array<[number, number, number]> = [
-      [4.6, -13.2, 0.35],
-      [-14.8, 3.8, -1.2],
-      [16.2, -3.5, 1.85],
-      [-4.2, 16.4, 2.75],
+      [7.8, -19.5, 0.35],
+      [-22.5, 4.6, -1.2],
+      [23.0, -4.4, 1.85],
+      [-8.4, 23.5, 2.75],
     ];
 
     for (const [x, z, rotY] of signCoords) {
@@ -693,21 +722,19 @@ export class HyruleProps {
       this.addObstacle(x, z, 0.42);
     }
 
-    // Weathered Ancient Stone Shrine Lanterns flanking the North Road & Plaza approaches
+    // Ancient Dark-Teal Sheikah Stone Lanterns framing outer road approaches (r >= 22, zero central camera occlusion)
     const lBaseGeo = this.trackGeo(new THREE.CylinderGeometry(0.42, 0.55, 0.4, 6));
     const lShaftGeo = this.trackGeo(new THREE.CylinderGeometry(0.2, 0.26, 1.35, 6));
     const lFireboxGeo = this.trackGeo(new THREE.BoxGeometry(0.46, 0.46, 0.46));
     const lRoofGeo = this.trackGeo(new THREE.ConeGeometry(0.68, 0.48, 6));
 
     const lanternCoords: Array<[number, number]> = [
-      [-4.8, -12.6],
-      [4.8, -16.8],
-      [-7.2, -23.4],
-      [7.4, -23.4],
-      [13.4, 4.6],
-      [-13.4, -4.4],
-      [4.6, 13.8],
-      [-4.6, 13.8],
+      [-8.6, -24.0],
+      [8.6, -24.0],
+      [21.5, 5.2],
+      [-21.5, -5.2],
+      [10.5, 22.5],
+      [-10.5, 22.5],
     ];
 
     for (const [x, z] of lanternCoords) {
@@ -715,7 +742,7 @@ export class HyruleProps {
       const lantern = new THREE.Group();
       lantern.position.set(x, y, z);
 
-      const base = new THREE.Mesh(lBaseGeo, stoneMat);
+      const base = new THREE.Mesh(lBaseGeo, sheikahBaseMat);
       base.position.y = 0.2;
       base.castShadow = true;
       lantern.add(base);
@@ -729,7 +756,7 @@ export class HyruleProps {
       firebox.position.y = 1.92;
       lantern.add(firebox);
 
-      const roof = new THREE.Mesh(lRoofGeo, stoneMat);
+      const roof = new THREE.Mesh(lRoofGeo, sheikahBaseMat);
       roof.position.y = 2.38;
       roof.castShadow = true;
       lantern.add(roof);
@@ -897,11 +924,11 @@ export class HyruleProps {
       return (seed - 1) / 2147483646;
     };
 
-    // Scenic mossy boulders across playable Hyrule Field
+    // Scenic mossy boulders across playable Hyrule Field (clear of r < 18 central combat arena)
     let attempts = 0;
     while (boulderPlacements.length < 30 && attempts < 400) {
       attempts++;
-      const r = SHRINE_PLAZA_RADIUS + 8 + Math.sqrt(rand()) * (PLAYABLE_RADIUS - SHRINE_PLAZA_RADIUS - 12);
+      const r = SHRINE_PLAZA_RADIUS + 14.5 + Math.sqrt(rand()) * (PLAYABLE_RADIUS - SHRINE_PLAZA_RADIUS - 18.5);
       const a = rand() * Math.PI * 2;
       const x = Math.cos(a) * r;
       const z = Math.sin(a) * r;

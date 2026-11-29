@@ -71,7 +71,7 @@ export function getGrassBrushTexture(): THREE.CanvasTexture {
   const size = 256;
   const [canvas, ctx] = createCanvas(size);
 
-  ctx.fillStyle = '#e8ece4';
+  ctx.fillStyle = '#eae6d8';
   ctx.fillRect(0, 0, size, size);
 
   // Soft painterly diagonal grass dabs (wrap-safe)
@@ -89,8 +89,8 @@ export function getGrassBrushTexture(): THREE.CanvasTexture {
     const angle = -0.45 + (rand() - 0.5) * 0.55;
     const light = rand() > 0.45;
     ctx.fillStyle = light
-      ? `rgba(255, 255, 240, ${0.09 + rand() * 0.14})`
-      : `rgba(176, 198, 170, ${0.08 + rand() * 0.14})`;
+      ? `rgba(255, 248, 224, ${0.07 + rand() * 0.11})`
+      : `rgba(166, 162, 128, ${0.08 + rand() * 0.13})`;
 
     for (let ox = -1; ox <= 1; ox++) {
       for (let oy = -1; oy <= 1; oy++) {
@@ -217,12 +217,12 @@ export function getShrineRuneTexture(): THREE.CanvasTexture {
   const cx = size * 0.5;
   const cy = size * 0.5;
 
-  // Dark weathered ancient slate background
-  ctx.fillStyle = '#535862';
+  // Dark teal Sheikah stone background (#2c5b6d family) for crisp cyan rune contrast
+  ctx.fillStyle = '#25434f';
   ctx.fillRect(0, 0, size, size);
 
   // Radial masonry slabs
-  ctx.strokeStyle = 'rgba(32, 36, 44, 0.55)';
+  ctx.strokeStyle = 'rgba(14, 28, 36, 0.72)';
   ctx.lineWidth = 3;
   for (let i = 0; i < 16; i++) {
     const a = (i / 16) * Math.PI * 2;
@@ -237,16 +237,16 @@ export function getShrineRuneTexture(): THREE.CanvasTexture {
   for (const r of ringRadii) {
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(28, 34, 42, 0.65)';
+    ctx.strokeStyle = 'rgba(12, 24, 32, 0.78)';
     ctx.lineWidth = 6;
     ctx.stroke();
   }
 
   // Luminous Sheikah cyan rune channels
-  ctx.shadowColor = '#3ce8ff';
-  ctx.shadowBlur = 10;
+  ctx.shadowColor = '#38e8ff';
+  ctx.shadowBlur = 12;
   ctx.strokeStyle = '#6cf4ff';
-  ctx.lineWidth = 3.2;
+  ctx.lineWidth = 3.5;
 
   for (const r of [88, 146, 200]) {
     ctx.beginPath();
@@ -592,34 +592,34 @@ const TERRAIN_FRAG = /* glsl */ `
     float slope = 1.0 - clamp(N.y, 0.0, 1.0);
     float cliffMask = smoothstep(0.18, 0.42, slope);
 
-    vec3 baseCol = vVColor * mix(vec3(1.0), brushNear * brushFar * 1.18, 0.55);
+    vec3 baseCol = vVColor * mix(vec3(1.0), brushNear * brushFar * 1.14, 0.52);
 
     // Steep valley perimeter slopes expose warm Hyrule limestone cliff faces
-    vec3 cliffColor = vec3(0.49, 0.50, 0.46) * stoneDet * 1.15;
+    vec3 cliffColor = vec3(0.46, 0.42, 0.35) * stoneDet * 1.1;
     baseCol = mix(baseCol, cliffColor, cliffMask * 0.78);
 
     // Subtle traveling cloud & Hyrule wind dappled sunlight across the rolling meadow
     float windWave = sin(dot(vWorldPos.xz, uWindDir) * 0.16 - uTime * 1.35);
     float cloudShadow = sin(vWorldPos.x * 0.032 + uTime * 0.18) * cos(vWorldPos.z * 0.028 - uTime * 0.12);
-    float dapple = smoothstep(-0.2, 0.65, cloudShadow) * 0.09 + windWave * 0.028;
+    float dapple = smoothstep(-0.2, 0.65, cloudShadow) * 0.065 + windWave * 0.018;
 
-    // Crisp BotW cel shading with rich sunlit chartreuse bounce and cool blue-violet shadows
+    // Restrained BotW cel terrain shading so actors stay higher-contrast than the floor
     float NdotL = dot(N, L);
     float litStep = smoothstep(-0.04, 0.24, NdotL);
-    vec3 shadowTone = baseCol * mix(vec3(0.55, 0.66, 0.80), uShadowColor * 1.24, 0.68);
-    vec3 litTone = baseCol * mix(vec3(1.0), uSunColor, 0.42) * (1.06 + dapple);
+    vec3 shadowTone = baseCol * mix(vec3(0.54, 0.62, 0.74), uShadowColor * 1.15, 0.62);
+    vec3 litTone = baseCol * mix(vec3(1.0), uSunColor, 0.40) * (0.98 + dapple);
 
     vec3 col = mix(shadowTone, litTone, litStep);
 
     // Subtle warm hill-crest Fresnel highlight
     float rim = pow(1.0 - max(dot(N, V), 0.0), 3.6) * smoothstep(0.15, 0.8, NdotL);
-    col += uRimColor * rim * 0.14;
+    col += uRimColor * rim * 0.07;
 
     // Blood moon ground desaturation & eerie crimson-plum tint
     if (uBloodMoon > 0.001) {
       float lum = dot(col, vec3(0.299, 0.587, 0.114));
-      vec3 bmTone = mix(vec3(lum) * vec3(0.75, 0.34, 0.42), col * vec3(0.88, 0.52, 0.58), 0.55);
-      col = mix(col, bmTone, uBloodMoon * 0.75);
+      vec3 bmTone = mix(vec3(lum) * vec3(0.62, 0.24, 0.34), col * vec3(0.76, 0.40, 0.48), 0.50);
+      col = mix(col, bmTone, uBloodMoon * 0.78);
     }
 
     // Smooth atmospheric perspective haze into horizon
