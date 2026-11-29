@@ -4,6 +4,7 @@ import {
   type DamageNumberEvent,
   type EnemyInstance,
   type EnemyKind,
+  type EnemyUpdateCallbacks,
   type GamePhase,
   type HeroAnimState,
   type HudSnapshot,
@@ -14,7 +15,10 @@ import {
   type IWeaponManager,
   type IWorldManager,
   type PlayerState,
+  type RelicSlotState,
   type UpgradeChoice,
+  type WeaponDamageStat,
+  type WeaponUpdateCallbacks,
   WEAPON_META,
 } from '../types';
 import { HeroController } from '../character';
@@ -26,11 +30,11 @@ import { UIManager } from '../ui';
 import { AudioManager } from '../audio';
 import { InputManager } from './InputManager';
 import { CameraController } from './CameraController';
-import { WaveDirector } from './WaveDirector';
+import { WaveDirector, type WaveEventCallbacks } from './WaveDirector';
 import { Progression } from './Progression';
-import { PickupManager } from './Pickups';
+import { PickupManager, type PickupCallbacks } from './Pickups';
 import { ShowcaseMode } from '../showcase/ShowcaseMode';
-import { getSeed, resetSeed, setSeed } from '../utils/rng';
+import { getSeed, resetSeed, rng, setSeed } from '../utils/rng';
 
 export interface GameDebugAPI {
   startGame: () => void;
@@ -40,6 +44,7 @@ export interface GameDebugAPI {
   selectUpgrade: (index?: number) => void;
   openChest: () => void;
   spawnWave: (kind: EnemyKind) => void;
+  spawnSwarmCount: (targetCount: number) => number;
   triggerBloodMoon: () => void;
   setPlayerInvulnerable: (enabled: boolean) => void;
   setSeed: (seed: number) => void;
@@ -89,6 +94,20 @@ const PLAYER_RADIUS = 0.62;
 const DASH_COST = 30;
 const DASH_DURATION = 0.34;
 const DASH_COOLDOWN = 0.55;
+const GOLDEN_ANGLE = 2.399963229728653;
+
+const SWARM_BENCHMARK_ROSTER: ReadonlyArray<{ kind: EnemyKind; isElite?: boolean }> = [
+  { kind: 'chuchuBlue' },
+  { kind: 'boko' },
+  { kind: 'keese' },
+  { kind: 'stalknight' },
+  { kind: 'chuchuFire' },
+  { kind: 'chuchuBlue' },
+  { kind: 'boko' },
+  { kind: 'keese' },
+  { kind: 'stalknight' },
+  { kind: 'boko', isElite: true },
+];
 
 export class Game {
   private readonly canvas: HTMLCanvasElement;
@@ -139,8 +158,43 @@ export class Game {
   private readonly dashDir = new THREE.Vector3(0, 0, 1);
   private readonly tempVec3 = new THREE.Vector3();
   private readonly tempDmgPos = new THREE.Vector3();
+  private readonly tempProjVec3 = new THREE.Vector3();
+  private readonly tempSwarmPos = new THREE.Vector3();
+  private readonly scratchScreenPos = { x: 0, y: 0, visible: false };
+  private readonly scratchHeroScreenPos = { x: 0, y: 0, visible: false };
+  private readonly scratchDmgEvt: DamageNumberEvent = {
+    worldPos: this.tempDmgPos,
+    amount: 0,
+    isCrit: false,
+    isHeal: false,
+    color: undefined,
+  };
 
+  // Pre-allocated HUD snapshot buffers (zero per-frame allocations)
+  private cachedRelics: RelicSlotState[] = [];
+  private readonly emptyDamageStats: WeaponDamageStat[] = [];
+  private readonly hudBossBuf: { name: string; subtitle?: string; hp: number; maxHp: number } = {
+    name: '',
+    subtitle: undefined,
+    hp: 0,
+    maxHp: 0,
+  };
+  private readonly hudBannerBuf: { title: string; subtitle?: string; accent?: string } = {
+    title: '',
+    subtitle: undefined,
+    accent: undefined,
+  };
+  private readonly hudSnapshot: HudSnapshot;
+
+  // Hoisted zero-alloc hot-loop callbacks
   private readonly onResizeBound: () => void;
+  private readonly onRafBound: (now: number) => void;
+  private readonly getGroundHeightBound: (x: number, z: number) => number;
+  private readonly waveCallbacks: WaveEventCallbacks;
+  private readonly weaponCallbacks: WeaponUpdateCallbacks;
+  private readonly enemyCallbacks: EnemyUpdateCallbacks;
+  private readonly pickupCallbacks: PickupCallbacks;
+  private readonly propHitPickupCallbacks: PickupCallbacks;
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
     this.canvas = canvas;
@@ -189,17 +243,201 @@ export class Game {
       this.world.setLowQuality?.(true);
     }
     this.hero = new HeroController(this.scene);
-    const getGroundHeight = (x: number, z: number) => this.world.getGroundHeight(x, z);
+    this.getGroundHeightBound = (x: number, z: number) => this.world.getGroundHeight(x, z);
     const getObstacles = () => this.world.getObstacles();
-    this.enemies = new EnemyManager(this.scene, getGroundHeight, getObstacles);
-    this.weapons = new WeaponManager(this.scene, getGroundHeight);
-    this.pickups = new PickupManager(this.scene, getGroundHeight);
+    this.enemies = new EnemyManager(this.scene, this.getGroundHeightBound, getObstacles);
+    this.weapons = new WeaponManager(this.scene, this.getGroundHeightBound);
+    this.pickups = new PickupManager(this.scene, this.getGroundHeightBound);
     this.waveDirector = new WaveDirector();
     this.progression = new Progression();
     this.audio = new AudioManager();
     this.showcase = new ShowcaseMode(this.hero, this.world);
 
     this.player = this.createInitialPlayerState();
+    this.cachedRelics = this.progression.getRelicSlots();
+
+    this.hudSnapshot = {
+      phase: this.phase,
+      biome: 'morning',
+      timeSec: 0,
+      player: {
+        hp: 100,
+        maxHp: 100,
+        xp: 0,
+        xpToNext: this.player.xpToNext,
+        level: 1,
+        stamina: 100,
+        maxStamina: 100,
+        isDashing: false,
+        kills: 0,
+        rupees: 0,
+        might: 1,
+        moveSpeed: 8.6,
+        cooldownMult: 1,
+        areaMult: 1,
+        pickupRadius: 4.2,
+      },
+      weapons: [],
+      relics: this.cachedRelics,
+      activeBoss: null,
+      waveBanner: null,
+      heroScreenPos: this.scratchHeroScreenPos,
+      weaponDamageStats: this.emptyDamageStats,
+      muted: false,
+      mouseFollow: false,
+      lowQuality: this.lowQuality,
+      bloodMoonActive: false,
+      showcaseState: undefined,
+      showcaseAutoCycle: undefined,
+      showcaseAngleDeg: undefined,
+    };
+
+    // Hoist hot-loop callbacks ONCE so loop() allocates zero objects/closures per frame
+    this.propHitPickupCallbacks = {
+      onXpCollected: () => {},
+      onHealCollected: () => {},
+      onMagnetCollected: () => {},
+      onChestCollected: () => {},
+      onPotBroken: (p) => {
+        this.audio.playSfx('potBreak', 0.12);
+        this.world.spawnHitSparks?.(p, 0xe9c46a);
+      },
+    };
+
+    this.waveCallbacks = {
+      onBanner: (title, subtitle, accent, dur) => this.showBanner(title, subtitle, accent, dur),
+      onBiomeChange: (biome) => {
+        this.world.setBiomePhase(biome);
+        this.world.setBloodMoonIntensity(biome === 'bloodmoon' ? 1.0 : 0.0);
+        this.audio.setPhaseMusic('playing', biome);
+      },
+      onBloodMoonStart: () => {
+        this.audio.playSfx('bloodMoon');
+        this.cameraController.addShake(0.42);
+        this.ui.triggerScreenFlash('#c9184a', 0.35, 0.6);
+      },
+      onBossSpawn: (_kind, name, subtitle) => {
+        this.activeBossMeta = { name, subtitle };
+        // Suppress duplicate transient boss banner; the Boss HP bar displays name + subtitle
+        this.activeBanner = null;
+        this.audio.playSfx('bossSpawn');
+        this.cameraController.addShake(0.5);
+      },
+    };
+
+    this.weaponCallbacks = {
+      onDamageNumber: (evt) => {
+        // Hit-stop strictly on crits (and kills via handleEnemyKilled) — never on ordinary non-crit hits
+        if (evt.isCrit && !evt.isHeal) {
+          this.triggerHitStop(0.056);
+          this.cameraController.addShake(0.42);
+        }
+        this.emitDamageNumber(evt);
+      },
+      onHeroAction: (action, duration) => {
+        this.hero.triggerAction(action, duration);
+        if (action === 'spinAttack') {
+          this.cameraController.pulseFov(2.2, -0.35);
+        }
+        if (action === 'slash1' || action === 'slash2' || action === 'spinAttack') {
+          this.pickups.hitPropsInArea(
+            this.player.pos,
+            action === 'spinAttack' ? 3.6 : 2.9,
+            this.propHitPickupCallbacks,
+          );
+        }
+      },
+      onWeaponSfx: (sfx) => this.audio.playSfx(sfx, 0.08),
+      onCameraShake: (shake) => this.cameraController.addShake(shake),
+      onHitStop: (dur) => {
+        this.triggerHitStop(dur);
+      },
+      onEnemyKilled: (enemy) => this.handleEnemyKilled(enemy),
+      onPropAreaHit: (center, radius) => {
+        this.pickups.hitPropsInArea(center, radius, this.propHitPickupCallbacks);
+      },
+    };
+
+    this.enemyCallbacks = {
+      onPlayerHit: (damage) => {
+        if (this.debugInvulnerable || this.player.invulnTimer > 0 || this.player.isDashing) {
+          return;
+        }
+        this.player.hp = Math.max(0, this.player.hp - damage);
+        this.player.invulnTimer = 0.72;
+        this.hurtFlash = 1.0;
+        this.hero.triggerAction('hurt', 0.38);
+        this.cameraController.addShake(0.68);
+        this.ui.triggerScreenFlash('#ff3b5c', 0.28, 0.25);
+        this.audio.playSfx('heroHurt');
+        this.tempDmgPos.copy(this.player.pos);
+        this.tempDmgPos.y += 1.85;
+        this.scratchDmgEvt.worldPos = this.tempDmgPos;
+        this.scratchDmgEvt.amount = Math.round(damage);
+        this.scratchDmgEvt.isCrit = false;
+        this.scratchDmgEvt.isHeal = false;
+        this.scratchDmgEvt.color = '#ff4d6d';
+        this.emitDamageNumber(this.scratchDmgEvt);
+
+        if (this.player.hp <= 0) {
+          this.phase = 'gameover';
+          this.audio.playSfx('gameover');
+          this.audio.setPhaseMusic('gameover', this.world.getBiomePhase());
+        }
+      },
+      onEnemyDeath: (enemy) => this.handleEnemyKilled(enemy),
+      onDamageNumber: (evt) => this.emitDamageNumber(evt),
+      onCameraShake: (shake) => this.cameraController.addShake(shake),
+    };
+
+    this.pickupCallbacks = {
+      onXpCollected: (xp, rupees) => {
+        this.player.xp += xp;
+        this.player.rupees += rupees;
+        // Pitch-rising XP pickup chain (0..12 across D5 pentatonic; increments within 0.60s, resets when gap > 0.60s)
+        if (this.xpChainTimer > 0) {
+          this.xpChainCount = Math.min(12, this.xpChainCount + 1);
+        } else {
+          this.xpChainCount = 0;
+        }
+        this.xpChainTimer = 0.6;
+        if (this.audio.playXpChain) {
+          this.audio.playXpChain(this.xpChainCount);
+        } else {
+          this.audio.playSfx(rupees >= 10 ? 'rupeePickup' : 'xpPickup', 0.08);
+        }
+        if (this.phase === 'playing' && this.player.xp >= this.player.xpToNext) {
+          this.player.xp -= this.player.xpToNext;
+          this.triggerLevelUpFlow();
+        }
+      },
+      onHealCollected: (amount, worldPos) => {
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + amount);
+        this.audio.playSfx('heal');
+        this.tempDmgPos.copy(worldPos);
+        this.tempDmgPos.y += 1.2;
+        this.scratchDmgEvt.worldPos = this.tempDmgPos;
+        this.scratchDmgEvt.amount = Math.round(amount);
+        this.scratchDmgEvt.isCrit = false;
+        this.scratchDmgEvt.isHeal = true;
+        this.scratchDmgEvt.color = '#56e39f';
+        this.emitDamageNumber(this.scratchDmgEvt);
+      },
+      onMagnetCollected: (worldPos) => {
+        this.audio.playSfx('rupeePickup');
+        this.world.spawnHitSparks?.(worldPos, 0x38e8ff);
+        this.showBanner('MAGNESIS SURGE', 'All Spirit Shards drawn to you!', '#38e8ff', 1.9);
+      },
+      onChestCollected: () => {
+        if (this.phase === 'playing') {
+          this.openShrineChest();
+        }
+      },
+      onPotBroken: (p) => {
+        this.audio.playSfx('potBreak', 0.12);
+        this.world.spawnHitSparks?.(p, 0xe9c46a);
+      },
+    };
 
     this.hero.setFootstepCallback?.((worldPos) => {
       this.world.spawnFootstepDust?.(worldPos);
@@ -252,6 +490,7 @@ export class Game {
     });
 
     this.onResizeBound = () => this.handleResize();
+    this.onRafBound = (now: number) => this.loop(now);
     window.addEventListener('resize', this.onResizeBound);
 
     this.installDebugApi();
@@ -264,7 +503,7 @@ export class Game {
     }
 
     this.lastFrameTime = performance.now();
-    this.rafId = requestAnimationFrame((now) => this.loop(now));
+    this.rafId = requestAnimationFrame(this.onRafBound);
   }
 
   private createInitialPlayerState(): PlayerState {
@@ -295,26 +534,26 @@ export class Game {
   }
 
   private resetPlayerState(): void {
-    const fresh = this.createInitialPlayerState();
-    this.player.pos.copy(fresh.pos);
-    this.player.vel.copy(fresh.vel);
-    this.player.facingAngle = fresh.facingAngle;
-    this.player.hp = fresh.hp;
-    this.player.maxHp = fresh.maxHp;
-    this.player.xp = fresh.xp;
-    this.player.xpToNext = fresh.xpToNext;
-    this.player.level = fresh.level;
-    this.player.stamina = fresh.stamina;
-    this.player.maxStamina = fresh.maxStamina;
+    const gy = this.world.getGroundHeight(0, 0);
+    this.player.pos.set(0, gy, 0);
+    this.player.vel.set(0, 0, 0);
+    this.player.facingAngle = 0.25;
+    this.player.hp = 100;
+    this.player.maxHp = 100;
+    this.player.xp = 0;
+    this.player.xpToNext = this.progression.getXpForNextLevel(1);
+    this.player.level = 1;
+    this.player.stamina = 100;
+    this.player.maxStamina = 100;
     this.player.isDashing = false;
     this.player.dashCooldown = 0;
     this.player.invulnTimer = 0;
-    this.player.moveSpeed = fresh.moveSpeed;
-    this.player.might = fresh.might;
-    this.player.cooldownMult = fresh.cooldownMult;
-    this.player.areaMult = fresh.areaMult;
-    this.player.pickupRadius = fresh.pickupRadius;
-    this.player.bonusProjectiles = fresh.bonusProjectiles;
+    this.player.moveSpeed = 8.6;
+    this.player.might = 1.0;
+    this.player.cooldownMult = 1.0;
+    this.player.areaMult = 1.0;
+    this.player.pickupRadius = 4.2;
+    this.player.bonusProjectiles = 0;
     this.player.kills = 0;
     this.player.rupees = 0;
   }
@@ -338,6 +577,7 @@ export class Game {
     this.weapons.reset();
     this.waveDirector.reset();
     this.resetPlayerState();
+    this.cachedRelics = this.progression.getRelicSlots();
 
     this.world.setBiomePhase('morning', true);
     this.world.setBloodMoonIntensity(0);
@@ -389,6 +629,7 @@ export class Game {
     this.waveDirector.reset();
     this.resetPlayerState();
     this.progression.reset(this.weapons);
+    this.cachedRelics = this.progression.getRelicSlots();
     this.input.clearTransient();
 
     this.world.setBiomePhase('morning', true);
@@ -507,6 +748,7 @@ export class Game {
   private applyUpgradeChoice(choice: UpgradeChoice): void {
     if (this.phase !== 'levelup') return;
     const { isEvolution, healed } = this.progression.applyChoice(choice, this.player, this.weapons);
+    this.cachedRelics = this.progression.getRelicSlots();
 
     if (choice.weaponId && isEvolution) {
       this.hero.setWeaponVisual(choice.weaponId, true);
@@ -525,13 +767,12 @@ export class Game {
     if (healed > 0) {
       this.tempDmgPos.copy(this.player.pos);
       this.tempDmgPos.y += 1.9;
-      this.emitDamageNumber({
-        worldPos: this.tempDmgPos,
-        amount: Math.round(healed),
-        isCrit: false,
-        isHeal: true,
-        color: '#56e39f',
-      });
+      this.scratchDmgEvt.worldPos = this.tempDmgPos;
+      this.scratchDmgEvt.amount = Math.round(healed);
+      this.scratchDmgEvt.isCrit = false;
+      this.scratchDmgEvt.isHeal = true;
+      this.scratchDmgEvt.color = '#56e39f';
+      this.emitDamageNumber(this.scratchDmgEvt);
     }
 
     this.currentChoices = [];
@@ -548,6 +789,7 @@ export class Game {
   private openShrineChest(): void {
     const { choice, bonusRupees } = this.progression.generateChestReward();
     const { isEvolution } = this.progression.applyChoice(choice, this.player, this.weapons);
+    this.cachedRelics = this.progression.getRelicSlots();
     this.player.rupees += bonusRupees;
 
     if (choice.weaponId && isEvolution) {
@@ -569,14 +811,20 @@ export class Game {
     this.phase = 'playing';
   }
 
+  private projectWorldToScreen(
+    worldPos: THREE.Vector3,
+    out: { x: number; y: number; visible: boolean },
+  ): void {
+    this.tempProjVec3.copy(worldPos).project(this.cameraController.camera);
+    out.visible = this.tempProjVec3.z >= -1 && this.tempProjVec3.z <= 1;
+    out.x = (this.tempProjVec3.x * 0.5 + 0.5) * window.innerWidth;
+    out.y = (-this.tempProjVec3.y * 0.5 + 0.5) * window.innerHeight;
+  }
+
   private emitDamageNumber(evt: DamageNumberEvent): void {
-    const screen = this.cameraController.projectToScreen(
-      evt.worldPos,
-      window.innerWidth,
-      window.innerHeight,
-    );
-    if (screen.visible) {
-      this.ui.spawnDamageNumber(evt, { x: screen.x, y: screen.y });
+    this.projectWorldToScreen(evt.worldPos, this.scratchScreenPos);
+    if (this.scratchScreenPos.visible) {
+      this.ui.spawnDamageNumber(evt, this.scratchScreenPos);
     }
   }
 
@@ -614,12 +862,12 @@ export class Game {
   }
 
   private updatePlayerMovement(dt: number): void {
-    const heroScreen = this.cameraController.projectToScreen(
-      this.player.pos,
-      window.innerWidth,
-      window.innerHeight,
-    );
-    this.input.getMoveVector(this.moveInput, heroScreen.x, heroScreen.y);
+    if (this.input.isMouseFollowEnabled()) {
+      this.projectWorldToScreen(this.player.pos, this.scratchScreenPos);
+      this.input.getMoveVector(this.moveInput, this.scratchScreenPos.x, this.scratchScreenPos.y);
+    } else {
+      this.input.getMoveVector(this.moveInput);
+    }
 
     // Cooldowns & timers
     this.player.dashCooldown = Math.max(0, this.player.dashCooldown - dt);
@@ -740,70 +988,75 @@ export class Game {
 
   private buildHudSnapshot(): HudSnapshot {
     const boss = this.enemies.getActiveBoss();
-    const bossHud = boss
-      ? {
-          name:
-            this.activeBossMeta?.name ??
-            (boss.kind === 'guardian' ? 'ANCIENT STALKER GUARDIAN' : 'HINOX'),
-          subtitle: this.activeBossMeta?.subtitle,
-          hp: Math.max(0, Math.ceil(boss.hp)),
-          maxHp: Math.ceil(boss.maxHp),
-        }
-      : null;
+    if (boss) {
+      this.hudBossBuf.name =
+        this.activeBossMeta?.name ??
+        (boss.kind === 'guardian' ? 'ANCIENT STALKER GUARDIAN' : 'HINOX');
+      this.hudBossBuf.subtitle = this.activeBossMeta?.subtitle;
+      this.hudBossBuf.hp = Math.max(0, Math.ceil(boss.hp));
+      this.hudBossBuf.maxHp = Math.ceil(boss.maxHp);
+      this.hudSnapshot.activeBoss = this.hudBossBuf;
+    } else {
+      this.hudSnapshot.activeBoss = null;
+    }
 
     this.tempVec3.copy(this.player.pos);
     this.tempVec3.y += 1.55;
-    const heroScreen = this.cameraController.projectToScreen(
-      this.tempVec3,
-      window.innerWidth,
-      window.innerHeight,
-    );
+    this.projectWorldToScreen(this.tempVec3, this.scratchHeroScreenPos);
 
-    return {
-      phase: this.phase,
-      biome: this.world.getBiomePhase(),
-      timeSec: this.runTimeSec,
-      player: {
-        hp: Math.max(0, Math.ceil(this.player.hp)),
-        maxHp: Math.ceil(this.player.maxHp),
-        xp: Math.floor(this.player.xp),
-        xpToNext: Math.ceil(this.player.xpToNext),
-        level: this.player.level,
-        stamina: this.player.stamina,
-        maxStamina: this.player.maxStamina,
-        isDashing: this.player.isDashing,
-        kills: this.player.kills,
-        rupees: this.player.rupees,
-        might: this.player.might,
-        moveSpeed: this.player.moveSpeed,
-        cooldownMult: this.player.cooldownMult,
-        areaMult: this.player.areaMult,
-        pickupRadius: this.player.pickupRadius,
-      },
-      weapons: this.weapons.getWeaponStates(),
-      relics: this.progression.getRelicSlots(),
-      activeBoss: bossHud,
-      waveBanner: this.activeBanner
-        ? {
-            title: this.activeBanner.title,
-            subtitle: this.activeBanner.subtitle,
-            accent: this.activeBanner.accent,
-          }
-        : null,
-      heroScreenPos: heroScreen,
-      weaponDamageStats: this.weapons.getDamageStats(Math.max(1, this.runTimeSec)),
-      muted: this.audio.isMuted(),
-      mouseFollow: this.input.isMouseFollowEnabled(),
-      lowQuality: this.lowQuality,
-      bloodMoonActive: this.waveDirector.isBloodMoonActive() || this.world.getBiomePhase() === 'bloodmoon',
-      showcaseState: this.phase === 'showcase' ? this.showcase.getCurrentState() : undefined,
-      showcaseAutoCycle: this.phase === 'showcase' ? this.showcase.isAutoCycle() : undefined,
-      showcaseAngleDeg: this.phase === 'showcase' ? this.showcase.getAngleDeg() : undefined,
-    };
+    const pOut = this.hudSnapshot.player;
+    pOut.hp = Math.max(0, Math.ceil(this.player.hp));
+    pOut.maxHp = Math.ceil(this.player.maxHp);
+    pOut.xp = Math.floor(this.player.xp);
+    pOut.xpToNext = Math.ceil(this.player.xpToNext);
+    pOut.level = this.player.level;
+    pOut.stamina = this.player.stamina;
+    pOut.maxStamina = this.player.maxStamina;
+    pOut.isDashing = this.player.isDashing;
+    pOut.kills = this.player.kills;
+    pOut.rupees = this.player.rupees;
+    pOut.might = this.player.might;
+    pOut.moveSpeed = this.player.moveSpeed;
+    pOut.cooldownMult = this.player.cooldownMult;
+    pOut.areaMult = this.player.areaMult;
+    pOut.pickupRadius = this.player.pickupRadius;
+
+    this.hudSnapshot.phase = this.phase;
+    this.hudSnapshot.biome = this.world.getBiomePhase();
+    this.hudSnapshot.timeSec = this.runTimeSec;
+    this.hudSnapshot.weapons = this.weapons.getWeaponStates();
+    this.hudSnapshot.relics = this.cachedRelics;
+
+    if (this.activeBanner) {
+      this.hudBannerBuf.title = this.activeBanner.title;
+      this.hudBannerBuf.subtitle = this.activeBanner.subtitle;
+      this.hudBannerBuf.accent = this.activeBanner.accent;
+      this.hudSnapshot.waveBanner = this.hudBannerBuf;
+    } else {
+      this.hudSnapshot.waveBanner = null;
+    }
+
+    this.hudSnapshot.weaponDamageStats =
+      this.phase === 'gameover' || this.phase === 'victory'
+        ? this.weapons.getDamageStats(Math.max(1, this.runTimeSec))
+        : this.emptyDamageStats;
+    this.hudSnapshot.muted = this.audio.isMuted();
+    this.hudSnapshot.mouseFollow = this.input.isMouseFollowEnabled();
+    this.hudSnapshot.lowQuality = this.lowQuality;
+    this.hudSnapshot.bloodMoonActive =
+      this.waveDirector.isBloodMoonActive() || this.world.getBiomePhase() === 'bloodmoon';
+    this.hudSnapshot.showcaseState =
+      this.phase === 'showcase' ? this.showcase.getCurrentState() : undefined;
+    this.hudSnapshot.showcaseAutoCycle =
+      this.phase === 'showcase' ? this.showcase.isAutoCycle() : undefined;
+    this.hudSnapshot.showcaseAngleDeg =
+      this.phase === 'showcase' ? this.showcase.getAngleDeg() : undefined;
+
+    return this.hudSnapshot;
   }
 
   private loop(now: number): void {
-    this.rafId = requestAnimationFrame((t) => this.loop(t));
+    this.rafId = requestAnimationFrame(this.onRafBound);
 
     const frameDeltaMs = now - this.lastFrameTime;
     const rawDt = Math.min(frameDeltaMs / 1000, 0.05);
@@ -905,27 +1158,8 @@ export class Game {
             this.runTimeSec,
             this.player.pos,
             this.enemies,
-            (x, z) => this.world.getGroundHeight(x, z),
-            {
-              onBanner: (title, subtitle, accent, dur) => this.showBanner(title, subtitle, accent, dur),
-              onBiomeChange: (biome) => {
-                this.world.setBiomePhase(biome);
-                this.world.setBloodMoonIntensity(biome === 'bloodmoon' ? 1.0 : 0.0);
-                this.audio.setPhaseMusic('playing', biome);
-              },
-              onBloodMoonStart: () => {
-                this.audio.playSfx('bloodMoon');
-                this.cameraController.addShake(0.42);
-                this.ui.triggerScreenFlash('#c9184a', 0.35, 0.6);
-              },
-              onBossSpawn: (_kind, name, subtitle) => {
-                this.activeBossMeta = { name, subtitle };
-                // Suppress duplicate transient boss banner; the Boss HP bar displays name + subtitle
-                this.activeBanner = null;
-                this.audio.playSfx('bossSpawn');
-                this.cameraController.addShake(0.5);
-              },
-            },
+            this.getGroundHeightBound,
+            this.waveCallbacks,
           );
 
           // Adaptive music intensity based on enemy count, wave time, Blood Moon & active boss
@@ -942,147 +1176,32 @@ export class Game {
           );
           this.audio.setMusicIntensity?.(intensity);
 
-          // Auto-weapons update
-          this.weapons.update(rawDt, this.elapsedTotal, this.player, this.enemies, {
-            onDamageNumber: (evt) => {
-              // Hit-stop strictly on crits (and kills via handleEnemyKilled) — never on ordinary non-crit hits
-              if (evt.isCrit && !evt.isHeal) {
-                this.triggerHitStop(0.056);
-                this.cameraController.addShake(0.42);
-              }
-              this.emitDamageNumber(evt);
-            },
-            onHeroAction: (action, duration) => {
-              this.hero.triggerAction(action, duration);
-              if (action === 'spinAttack') {
-                this.cameraController.pulseFov(2.2, -0.35);
-              }
-              if (action === 'slash1' || action === 'slash2' || action === 'spinAttack') {
-                this.pickups.hitPropsInArea(
-                  this.player.pos,
-                  action === 'spinAttack' ? 3.6 : 2.9,
-                  {
-                    onXpCollected: () => {},
-                    onHealCollected: () => {},
-                    onMagnetCollected: () => {},
-                    onChestCollected: () => {},
-                    onPotBroken: (p) => {
-                      this.audio.playSfx('potBreak', 0.12);
-                      this.world.spawnHitSparks?.(p, 0xe9c46a);
-                    },
-                  },
-                );
-              }
-            },
-            onWeaponSfx: (sfx) => this.audio.playSfx(sfx, 0.08),
-            onCameraShake: (shake) => this.cameraController.addShake(shake),
-            onHitStop: (dur) => {
-              this.triggerHitStop(dur);
-            },
-            onEnemyKilled: (enemy) => this.handleEnemyKilled(enemy),
-            onPropAreaHit: (center, radius) => {
-              this.pickups.hitPropsInArea(center, radius, {
-                onXpCollected: () => {},
-                onHealCollected: () => {},
-                onMagnetCollected: () => {},
-                onChestCollected: () => {},
-                onPotBroken: (p) => {
-                  this.audio.playSfx('potBreak', 0.12);
-                  this.world.spawnHitSparks?.(p, 0xe9c46a);
-                },
-              });
-            },
-          });
+          // Auto-weapons update (zero-alloc hoisted callbacks)
+          this.weapons.update(
+            rawDt,
+            this.elapsedTotal,
+            this.player,
+            this.enemies,
+            this.weaponCallbacks,
+          );
 
-          // Enemies update
-          this.enemies.update(rawDt, this.elapsedTotal, this.player.pos, PLAYER_RADIUS, {
-            onPlayerHit: (damage) => {
-              if (this.debugInvulnerable || this.player.invulnTimer > 0 || this.player.isDashing) {
-                return;
-              }
-              this.player.hp = Math.max(0, this.player.hp - damage);
-              this.player.invulnTimer = 0.72;
-              this.hurtFlash = 1.0;
-              this.hero.triggerAction('hurt', 0.38);
-              this.cameraController.addShake(0.68);
-              this.ui.triggerScreenFlash('#ff3b5c', 0.28, 0.25);
-              this.audio.playSfx('heroHurt');
-              this.tempDmgPos.copy(this.player.pos);
-              this.tempDmgPos.y += 1.85;
-              this.emitDamageNumber({
-                worldPos: this.tempDmgPos,
-                amount: Math.round(damage),
-                isCrit: false,
-                color: '#ff4d6d',
-              });
+          // Enemies update (zero-alloc hoisted callbacks)
+          this.enemies.update(
+            rawDt,
+            this.elapsedTotal,
+            this.player.pos,
+            PLAYER_RADIUS,
+            this.enemyCallbacks,
+          );
 
-              if (this.player.hp <= 0) {
-                this.phase = 'gameover';
-                this.audio.playSfx('gameover');
-                this.audio.setPhaseMusic('gameover', this.world.getBiomePhase());
-              }
-            },
-            onEnemyDeath: (enemy) => this.handleEnemyKilled(enemy),
-            onDamageNumber: (evt) => this.emitDamageNumber(evt),
-            onCameraShake: (shake) => this.cameraController.addShake(shake),
-          });
-
-          // Pickups & destructible Hyrule clay pots/barrels
+          // Pickups & destructible Hyrule clay pots/barrels (zero-alloc hoisted callbacks)
           this.pickups.update(
             rawDt,
             this.elapsedTotal,
             this.player.pos,
             this.player.pickupRadius,
             this.player.isDashing,
-            {
-              onXpCollected: (xp, rupees) => {
-                this.player.xp += xp;
-                this.player.rupees += rupees;
-                // Pitch-rising XP pickup chain (0..12 across D5 pentatonic; increments within 0.60s, resets when gap > 0.60s)
-                if (this.xpChainTimer > 0) {
-                  this.xpChainCount = Math.min(12, this.xpChainCount + 1);
-                } else {
-                  this.xpChainCount = 0;
-                }
-                this.xpChainTimer = 0.6;
-                if (this.audio.playXpChain) {
-                  this.audio.playXpChain(this.xpChainCount);
-                } else {
-                  this.audio.playSfx(rupees >= 10 ? 'rupeePickup' : 'xpPickup', 0.08);
-                }
-                if (this.phase === 'playing' && this.player.xp >= this.player.xpToNext) {
-                  this.player.xp -= this.player.xpToNext;
-                  this.triggerLevelUpFlow();
-                }
-              },
-              onHealCollected: (amount, worldPos) => {
-                this.player.hp = Math.min(this.player.maxHp, this.player.hp + amount);
-                this.audio.playSfx('heal');
-                this.tempDmgPos.copy(worldPos);
-                this.tempDmgPos.y += 1.2;
-                this.emitDamageNumber({
-                  worldPos: this.tempDmgPos,
-                  amount: Math.round(amount),
-                  isCrit: false,
-                  isHeal: true,
-                  color: '#56e39f',
-                });
-              },
-              onMagnetCollected: (worldPos) => {
-                this.audio.playSfx('rupeePickup');
-                this.world.spawnHitSparks?.(worldPos, 0x38e8ff);
-                this.showBanner('MAGNESIS SURGE', 'All Spirit Shards drawn to you!', '#38e8ff', 1.9);
-              },
-              onChestCollected: () => {
-                if (this.phase === 'playing') {
-                  this.openShrineChest();
-                }
-              },
-              onPotBroken: (p) => {
-                this.audio.playSfx('potBreak', 0.12);
-                this.world.spawnHitSparks?.(p, 0xe9c46a);
-              },
-            },
+            this.pickupCallbacks,
           );
 
           // Update hero rig/animator, world grass/sky/particles, and camera
@@ -1174,7 +1293,7 @@ export class Game {
           kind,
           this.player.pos,
           this.enemies,
-          (x, z) => this.world.getGroundHeight(x, z),
+          this.getGroundHeightBound,
           {
             onBanner: (t, s, a, d) => this.showBanner(t, s, a, d),
             onBiomeChange: (b) => this.world.setBiomePhase(b),
@@ -1187,6 +1306,42 @@ export class Game {
             },
           },
         );
+      },
+      spawnSwarmCount: (targetCount: number): number => {
+        const goal = Math.max(0, Math.floor(targetCount));
+        if (this.phase !== 'playing' || goal <= 0) {
+          return this.enemies.getActiveCount();
+        }
+        const maxArena = ARENA_RADIUS - 3;
+        const maxAttempts = goal * 2 + 64;
+        let idx = 0;
+        while (this.enemies.getActiveCount() < goal && idx < maxAttempts) {
+          const entry = SWARM_BENCHMARK_ROSTER[idx % SWARM_BENCHMARK_ROSTER.length];
+          const ringFrac = ((idx % 60) + 0.5) / 60;
+          const dist = 8.5 + Math.sqrt(ringFrac) * 19.5 + (rng() - 0.5) * 1.4;
+          const angle = idx * GOLDEN_ANGLE + (rng() - 0.5) * 0.22;
+          let sx = this.player.pos.x + Math.cos(angle) * dist;
+          let sz = this.player.pos.z + Math.sin(angle) * dist;
+          const rSq = sx * sx + sz * sz;
+          if (rSq > maxArena * maxArena) {
+            const scale = maxArena / Math.sqrt(rSq);
+            sx *= scale;
+            sz *= scale;
+          }
+          const sy = this.world.getGroundHeight(sx, sz);
+          this.tempSwarmPos.set(sx, sy, sz);
+          const before = this.enemies.getActiveCount();
+          this.enemies.spawnEnemy(
+            entry.kind,
+            this.tempSwarmPos,
+            entry.isElite ? { isElite: true, hpMult: 1.4 } : undefined,
+          );
+          idx++;
+          if (this.enemies.getActiveCount() === before && idx > goal + 16) {
+            break;
+          }
+        }
+        return this.enemies.getActiveCount();
       },
       triggerBloodMoon: () => {
         if (this.phase !== 'playing') return;

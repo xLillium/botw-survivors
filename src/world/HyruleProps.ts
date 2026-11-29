@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { WorldObstacle } from '../types';
 import {
   PLAYABLE_RADIUS,
@@ -197,6 +198,37 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
   );
 }
 
+type StaticBucketKey =
+  | 'dais'
+  | 'stone'
+  | 'mossyStone'
+  | 'darkSlate'
+  | 'sheikahBase'
+  | 'cyan'
+  | 'flame'
+  | 'wood';
+
+function normalizeForBatch(
+  geo: THREE.BufferGeometry,
+  matrix: THREE.Matrix4,
+): THREE.BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo.clone();
+  if (!g.attributes.normal) {
+    g.computeVertexNormals();
+  }
+  if (!g.attributes.uv) {
+    const count = g.attributes.position.count;
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  }
+  for (const attrName of Object.keys(g.attributes)) {
+    if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+      g.deleteAttribute(attrName);
+    }
+  }
+  g.applyMatrix4(matrix);
+  return g;
+}
+
 export class HyruleProps {
   readonly group = new THREE.Group();
   private readonly scene: THREE.Scene;
@@ -205,6 +237,22 @@ export class HyruleProps {
   private readonly materials: THREE.Material[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly runeGlowMats: THREE.ShaderMaterial[] = [];
+
+  // Build-time static geometry buckets flushed into 1 merged Mesh per shared material
+  private readonly staticBuckets: Record<StaticBucketKey, THREE.BufferGeometry[]> = {
+    dais: [],
+    stone: [],
+    mossyStone: [],
+    darkSlate: [],
+    sheikahBase: [],
+    cyan: [],
+    flame: [],
+    wood: [],
+  };
+  private readonly mossMatrices: THREE.Matrix4[] = [];
+  private readonly parentObj = new THREE.Object3D();
+  private readonly childObj = new THREE.Object3D();
+  private readonly worldMat = new THREE.Matrix4();
 
   constructor(scene: THREE.Scene, lighting: BotWLightingUniforms) {
     this.scene = scene;
@@ -377,27 +425,31 @@ export class HyruleProps {
     );
 
     // 1. Central Ancient Sheikah Shrine Plaza (0, 0)
-    this.buildCentralShrinePlaza(sheikahDaisMat, sheikahBaseMat, darkSlateMat, shrineDiscMat, sheikahCyanMat, lanternFlameMat);
+    this.buildCentralShrinePlaza(shrineDiscMat);
 
     // 2. Iconic Showcase Backdrop & Ruined Hyrule Archways / Sheikah Pillars
-    this.buildRuinedArchwaysAndPillars(
-      stoneMat,
-      mossyStoneMat,
-      sheikahBaseMat,
-      darkSlateMat,
-      sheikahCyanMat,
-      lanternFlameMat,
-      mossDrapMat,
-    );
+    this.buildRuinedArchwaysAndPillars();
 
     // 3. Hyrule Wooden Trail Signposts & Ancient Stone Lanterns
-    this.buildSignpostsAndLanterns(sheikahBaseMat, darkSlateMat, woodMat, lanternFlameMat);
+    this.buildSignpostsAndLanterns();
 
     // 4. BotW Cel-Shaded Trees (Playable meadow + Lush perimeter highland rim)
     this.buildTrees(trunkMat, canopyEmeraldMat, canopyAutumnGoldMat);
 
     // 5. Weathered Mossy Boulders & Natural Perimeter Standing Stones
-    this.buildBouldersAndPerimeter(boulderMat, mossyStoneMat, sheikahCyanMat);
+    this.buildBouldersAndPerimeter(boulderMat);
+
+    // 6. Flush all batched static prop geometry into 1 merged Mesh per shared material
+    //    + 1 InstancedMesh for wind-swaying archway moss tufts (reduces ~245 static meshes to 10 draw calls!)
+    this.flushStaticBatch('dais', sheikahDaisMat, false, true, 'BatchedSheikahDais');
+    this.flushStaticBatch('stone', stoneMat, true, true, 'BatchedRuinSandstone');
+    this.flushStaticBatch('mossyStone', mossyStoneMat, true, true, 'BatchedMossyRuinsAndWalls');
+    this.flushStaticBatch('darkSlate', darkSlateMat, true, true, 'BatchedDarkSlateSheikah');
+    this.flushStaticBatch('sheikahBase', sheikahBaseMat, true, true, 'BatchedSheikahStoneBase');
+    this.flushStaticBatch('cyan', sheikahCyanMat, false, false, 'BatchedSheikahCyanRunes');
+    this.flushStaticBatch('flame', lanternFlameMat, false, false, 'BatchedSheikahLanternFlames');
+    this.flushStaticBatch('wood', woodMat, true, false, 'BatchedWoodenSignposts');
+    this.flushInstancedMoss(mossDrapMat);
 
     this.scene.add(this.group);
   }
@@ -416,58 +468,109 @@ export class HyruleProps {
     this.obstacles.push({ x, z, radius });
   }
 
-  private buildCentralShrinePlaza(
-    daisMat: THREE.Material,
-    sheikahBaseMat: THREE.Material,
-    darkSlateMat: THREE.Material,
-    shrineDiscMat: THREE.Material,
-    cyanMat: THREE.Material,
-    flameMat: THREE.Material,
+  private pushStatic(bucket: StaticBucketKey, geo: THREE.BufferGeometry, matrix: THREE.Matrix4): void {
+    this.staticBuckets[bucket].push(normalizeForBatch(geo, matrix));
+  }
+
+  private composeChild(
+    parentMat: THREE.Matrix4,
+    px: number,
+    py: number,
+    pz: number,
+    rx = 0,
+    ry = 0,
+    rz = 0,
+    sx = 1,
+    sy = 1,
+    sz = 1,
+  ): THREE.Matrix4 {
+    this.childObj.position.set(px, py, pz);
+    this.childObj.rotation.set(rx, ry, rz);
+    this.childObj.scale.set(sx, sy, sz);
+    this.childObj.updateMatrix();
+    this.worldMat.multiplyMatrices(parentMat, this.childObj.matrix);
+    return this.worldMat;
+  }
+
+  private flushStaticBatch(
+    bucket: StaticBucketKey,
+    material: THREE.Material,
+    castShadow: boolean,
+    receiveShadow: boolean,
+    name: string,
   ): void {
-    const plaza = new THREE.Group();
-    plaza.name = 'CentralShrinePlaza';
+    const pieces = this.staticBuckets[bucket];
+    if (pieces.length === 0) return;
+    const merged = mergeGeometries(pieces, false);
+    for (let i = 0; i < pieces.length; i++) {
+      pieces[i].dispose();
+    }
+    pieces.length = 0;
+    if (!merged) {
+      throw new Error(`HyruleProps: mergeGeometries failed for bucket "${bucket}"`);
+    }
+    this.trackGeo(merged);
+    const mesh = new THREE.Mesh(merged, material);
+    mesh.name = name;
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = receiveShadow;
+    this.group.add(mesh);
+  }
+
+  private flushInstancedMoss(mossDrapMat: THREE.Material): void {
+    const count = this.mossMatrices.length;
+    if (count === 0) return;
+    const mossGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.65, 0));
+    const mossMesh = new THREE.InstancedMesh(mossGeo, mossDrapMat, count);
+    mossMesh.name = 'InstancedArchwayMoss';
+    for (let i = 0; i < count; i++) {
+      mossMesh.setMatrixAt(i, this.mossMatrices[i]);
+    }
+    mossMesh.instanceMatrix.needsUpdate = true;
+    this.mossMatrices.length = 0;
+    this.group.add(mossMesh);
+  }
+
+  private buildCentralShrinePlaza(shrineDiscMat: THREE.Material): void {
+    const identity = this.parentObj.matrix.identity();
 
     // Compact iconic octagonal stone shrine dais flush with y=0 so lush grass frames the hero up close!
-    const outerDaisGeo = this.trackGeo(new THREE.CylinderGeometry(3.35, 3.85, 0.22, 16));
-    const outerDais = new THREE.Mesh(outerDaisGeo, daisMat);
-    outerDais.position.y = -0.095;
-    outerDais.receiveShadow = true;
-    plaza.add(outerDais);
+    const outerDaisGeo = new THREE.CylinderGeometry(3.35, 3.85, 0.22, 16);
+    this.pushStatic('dais', outerDaisGeo, this.composeChild(identity, 0, -0.095, 0));
+    outerDaisGeo.dispose();
 
     // Inner bevel stone trim ring
-    const trimGeo = this.trackGeo(new THREE.TorusGeometry(3.15, 0.11, 6, 32));
+    const trimGeo = new THREE.TorusGeometry(3.15, 0.11, 6, 32);
     trimGeo.rotateX(Math.PI / 2);
-    const trim = new THREE.Mesh(trimGeo, daisMat);
-    trim.position.y = 0.03;
-    plaza.add(trim);
+    this.pushStatic('dais', trimGeo, this.composeChild(identity, 0, 0.03, 0));
+    trimGeo.dispose();
 
-    // Carved Sheikah Rune Medallion flush at center (hero stands cleanly on top!)
+    // Carved Sheikah Rune Medallion flush at center (hero stands cleanly on top — iconic Travel Gate!)
     const discGeo = this.trackGeo(new THREE.CylinderGeometry(2.65, 2.75, 0.05, 32));
     const disc = new THREE.Mesh(discGeo, shrineDiscMat);
+    disc.name = 'SheikahTravelGateDisc';
     disc.position.y = 0.025;
     disc.receiveShadow = true;
-    plaza.add(disc);
+    this.group.add(disc);
 
     // Luminous HDR cyan Sheikah rings encircling the Travel Gate medallion (ref-006)
-    const runeRingGeo = this.trackGeo(new THREE.TorusGeometry(2.78, 0.055, 6, 48));
+    const runeRingGeo = new THREE.TorusGeometry(2.78, 0.055, 6, 48);
     runeRingGeo.rotateX(Math.PI / 2);
-    const runeRing = new THREE.Mesh(runeRingGeo, cyanMat);
-    runeRing.position.y = 0.058;
-    plaza.add(runeRing);
+    this.pushStatic('cyan', runeRingGeo, this.composeChild(identity, 0, 0.058, 0));
+    runeRingGeo.dispose();
 
-    const innerRingGeo = this.trackGeo(new THREE.TorusGeometry(2.02, 0.028, 6, 48));
+    const innerRingGeo = new THREE.TorusGeometry(2.02, 0.028, 6, 48);
     innerRingGeo.rotateX(Math.PI / 2);
-    const innerRing = new THREE.Mesh(innerRingGeo, cyanMat);
-    innerRing.position.y = 0.056;
-    plaza.add(innerRing);
+    this.pushStatic('cyan', innerRingGeo, this.composeChild(identity, 0, 0.056, 0));
+    innerRingGeo.dispose();
 
     // 4 ancient Sheikah Pedestal Monoliths pushed outside the central combat lane (r = 17.0)
     // so early-fight camera framing stays completely unobstructed while preserving plaza landmarks
-    const pedBaseGeo = this.trackGeo(new THREE.BoxGeometry(1.45, 0.55, 1.45));
-    const pedShaftGeo = this.trackGeo(new THREE.CylinderGeometry(0.46, 0.62, 2.35, 6));
-    const pedCapGeo = this.trackGeo(new THREE.CylinderGeometry(0.68, 0.54, 0.34, 6));
-    const pedRuneGeo = this.trackGeo(new THREE.BoxGeometry(0.16, 1.65, 1.06));
-    const pedOrbGeo = this.trackGeo(new THREE.OctahedronGeometry(0.24, 0));
+    const pedBaseGeo = new THREE.BoxGeometry(1.45, 0.55, 1.45);
+    const pedShaftGeo = new THREE.CylinderGeometry(0.46, 0.62, 2.35, 6);
+    const pedCapGeo = new THREE.CylinderGeometry(0.68, 0.54, 0.34, 6);
+    const pedRuneGeo = new THREE.BoxGeometry(0.16, 1.65, 1.06);
+    const pedOrbGeo = new THREE.OctahedronGeometry(0.24, 0);
 
     const cornerAngles = [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75];
     for (const a of cornerAngles) {
@@ -475,40 +578,26 @@ export class HyruleProps {
       const pz = Math.sin(a) * 17.0;
       const py = sampleGroundHeight(px, pz);
 
-      const ped = new THREE.Group();
-      ped.position.set(px, py, pz);
-      ped.rotation.y = -a + Math.PI / 4;
+      this.parentObj.position.set(px, py, pz);
+      this.parentObj.rotation.set(0, -a + Math.PI / 4, 0);
+      this.parentObj.scale.set(1, 1, 1);
+      this.parentObj.updateMatrix();
+      const pedMat = this.parentObj.matrix;
 
-      const base = new THREE.Mesh(pedBaseGeo, sheikahBaseMat);
-      base.position.y = 0.25;
-      base.castShadow = true;
-      base.receiveShadow = true;
-      ped.add(base);
+      this.pushStatic('sheikahBase', pedBaseGeo, this.composeChild(pedMat, 0, 0.25, 0));
+      this.pushStatic('darkSlate', pedShaftGeo, this.composeChild(pedMat, 0, 1.62, 0));
+      this.pushStatic('cyan', pedRuneGeo, this.composeChild(pedMat, 0, 1.68, 0));
+      this.pushStatic('sheikahBase', pedCapGeo, this.composeChild(pedMat, 0, 2.86, 0));
+      this.pushStatic('flame', pedOrbGeo, this.composeChild(pedMat, 0, 3.32, 0));
 
-      const shaft = new THREE.Mesh(pedShaftGeo, darkSlateMat);
-      shaft.position.y = 1.62;
-      shaft.castShadow = true;
-      shaft.receiveShadow = true;
-      ped.add(shaft);
-
-      const runeStrip = new THREE.Mesh(pedRuneGeo, cyanMat);
-      runeStrip.position.y = 1.68;
-      ped.add(runeStrip);
-
-      const cap = new THREE.Mesh(pedCapGeo, sheikahBaseMat);
-      cap.position.y = 2.86;
-      cap.castShadow = true;
-      ped.add(cap);
-
-      const orb = new THREE.Mesh(pedOrbGeo, flameMat);
-      orb.position.y = 3.32;
-      ped.add(orb);
-
-      plaza.add(ped);
       this.addObstacle(px, pz, 0.95);
     }
 
-    this.group.add(plaza);
+    pedBaseGeo.dispose();
+    pedShaftGeo.dispose();
+    pedCapGeo.dispose();
+    pedRuneGeo.dispose();
+    pedOrbGeo.dispose();
   }
 
   private buildArchway(
@@ -517,69 +606,46 @@ export class HyruleProps {
     rotY: number,
     span: number,
     height: number,
-    stoneMat: THREE.Material,
-    mossyStoneMat: THREE.Material,
-    darkSlateMat: THREE.Material,
-    cyanMat: THREE.Material,
-    flameMat: THREE.Material,
-    mossDrapMat: THREE.Material,
     brokenRight = true,
   ): void {
-    const arch = new THREE.Group();
     const baseY = sampleGroundHeight(cx, cz);
-    arch.position.set(cx, baseY - 0.15, cz);
-    arch.rotation.y = rotY;
+    this.parentObj.position.set(cx, baseY - 0.15, cz);
+    this.parentObj.rotation.set(0, rotY, 0);
+    this.parentObj.scale.set(1, 1, 1);
+    this.parentObj.updateMatrix();
+    const archMat = this.parentObj.matrix;
 
     const halfSpan = span * 0.5;
-    const colGeo = this.trackGeo(new THREE.BoxGeometry(1.55, height, 1.55));
-    const plinthGeo = this.trackGeo(new THREE.BoxGeometry(2.15, 0.85, 2.15));
-    const capitalGeo = this.trackGeo(new THREE.BoxGeometry(2.1, 0.65, 2.05));
-    const runeBandGeo = this.trackGeo(new THREE.BoxGeometry(1.66, 0.22, 1.66));
-    const sconceFrameGeo = this.trackGeo(new THREE.BoxGeometry(0.46, 0.64, 0.42));
-    const sconceLampGeo = this.trackGeo(new THREE.OctahedronGeometry(0.18, 0));
+    const colGeo = new THREE.BoxGeometry(1.55, height, 1.55);
+    const plinthGeo = new THREE.BoxGeometry(2.15, 0.85, 2.15);
+    const capitalGeo = new THREE.BoxGeometry(2.1, 0.65, 2.05);
+    const runeBandGeo = new THREE.BoxGeometry(1.66, 0.22, 1.66);
+    const sconceFrameGeo = new THREE.BoxGeometry(0.46, 0.64, 0.42);
+    const sconceLampGeo = new THREE.OctahedronGeometry(0.18, 0);
 
     // Left & right massive temple columns
     for (const side of [-1, 1]) {
       const lx = side * halfSpan;
-      const plinth = new THREE.Mesh(plinthGeo, mossyStoneMat);
-      plinth.position.set(lx, 0.42, 0);
-      plinth.castShadow = true;
-      plinth.receiveShadow = true;
-      arch.add(plinth);
+      this.pushStatic('mossyStone', plinthGeo, this.composeChild(archMat, lx, 0.42, 0));
 
       const colH = side === 1 && brokenRight ? height * 0.92 : height;
-      const col = new THREE.Mesh(colGeo, stoneMat);
-      col.scale.y = colH / height;
-      col.position.set(lx, 0.8 + colH * 0.5, 0);
-      col.castShadow = true;
-      col.receiveShadow = true;
-      arch.add(col);
+      this.pushStatic('stone', colGeo, this.composeChild(archMat, lx, 0.8 + colH * 0.5, 0, 0, 0, 0, 1, colH / height, 1));
 
       // Glowing ancient Sheikah bands
-      const band1 = new THREE.Mesh(runeBandGeo, cyanMat);
-      band1.position.set(lx, 2.1, 0);
-      arch.add(band1);
-
-      const band2 = new THREE.Mesh(runeBandGeo, cyanMat);
-      band2.position.set(lx, height * 0.65, 0);
-      arch.add(band2);
+      this.pushStatic('cyan', runeBandGeo, this.composeChild(archMat, lx, 2.1, 0));
+      this.pushStatic('cyan', runeBandGeo, this.composeChild(archMat, lx, height * 0.65, 0));
 
       // Warm HDR orange Sheikah accent sconces mounted in dark teal stone (ref-004/05)
       for (const faceZ of [-0.88, 0.88]) {
-        const sconce = new THREE.Mesh(sconceFrameGeo, darkSlateMat);
-        sconce.position.set(lx, 3.35, faceZ);
-        arch.add(sconce);
-
-        const lamp = new THREE.Mesh(sconceLampGeo, flameMat);
-        lamp.scale.set(0.85, 1.35, 0.85);
-        lamp.position.set(lx, 3.38, faceZ + Math.sign(faceZ) * 0.14);
-        arch.add(lamp);
+        this.pushStatic('darkSlate', sconceFrameGeo, this.composeChild(archMat, lx, 3.35, faceZ));
+        this.pushStatic(
+          'flame',
+          sconceLampGeo,
+          this.composeChild(archMat, lx, 3.38, faceZ + Math.sign(faceZ) * 0.14, 0, 0, 0, 0.85, 1.35, 0.85),
+        );
       }
 
-      const cap = new THREE.Mesh(capitalGeo, darkSlateMat);
-      cap.position.set(lx, 0.8 + colH + 0.28, 0);
-      cap.castShadow = true;
-      arch.add(cap);
+      this.pushStatic('darkSlate', capitalGeo, this.composeChild(archMat, lx, 0.8 + colH + 0.28, 0));
 
       // Register world-space obstacle for each column foot (leaving the archway passage wide open!)
       const cosR = Math.cos(rotY);
@@ -591,41 +657,51 @@ export class HyruleProps {
 
     // Weathered stone lintel spanning the archway
     const lintelLen = brokenRight ? span * 0.84 : span + 2.5;
-    const lintelGeo = this.trackGeo(new THREE.BoxGeometry(lintelLen, 1.18, 1.75));
-    const lintel = new THREE.Mesh(lintelGeo, mossyStoneMat);
-    lintel.position.set(brokenRight ? -span * 0.08 : 0, height + 1.35, 0);
-    lintel.rotation.z = brokenRight ? -0.045 : 0;
-    lintel.castShadow = true;
-    lintel.receiveShadow = true;
-    arch.add(lintel);
+    const lintelGeo = new THREE.BoxGeometry(lintelLen, 1.18, 1.75);
+    this.pushStatic(
+      'mossyStone',
+      lintelGeo,
+      this.composeChild(archMat, brokenRight ? -span * 0.08 : 0, height + 1.35, 0, 0, 0, brokenRight ? -0.045 : 0),
+    );
 
     // Decorative ancient slate keystone medallion
-    const crestGeo = this.trackGeo(new THREE.OctahedronGeometry(0.65, 0));
-    const crest = new THREE.Mesh(crestGeo, darkSlateMat);
-    crest.scale.set(1.1, 1.4, 0.55);
-    crest.position.set(brokenRight ? -0.5 : 0, height + 2.25, 0);
-    crest.castShadow = true;
-    arch.add(crest);
+    const crestGeo = new THREE.OctahedronGeometry(0.65, 0);
+    this.pushStatic(
+      'darkSlate',
+      crestGeo,
+      this.composeChild(archMat, brokenRight ? -0.5 : 0, height + 2.25, 0, 0, 0, 0, 1.1, 1.4, 0.55),
+    );
 
-    const crestGlowGeo = this.trackGeo(new THREE.OctahedronGeometry(0.32, 0));
-    const crestGlow = new THREE.Mesh(crestGlowGeo, cyanMat);
-    crestGlow.position.set(brokenRight ? -0.5 : 0, height + 2.25, 0.25);
-    arch.add(crestGlow);
+    const crestGlowGeo = new THREE.OctahedronGeometry(0.32, 0);
+    this.pushStatic('cyan', crestGlowGeo, this.composeChild(archMat, brokenRight ? -0.5 : 0, height + 2.25, 0.25));
+    this.pushStatic('cyan', crestGlowGeo, this.composeChild(archMat, brokenRight ? -0.5 : 0, height + 2.25, -0.25));
 
-    const crestGlowBack = new THREE.Mesh(crestGlowGeo, cyanMat);
-    crestGlowBack.position.set(brokenRight ? -0.5 : 0, height + 2.25, -0.25);
-    arch.add(crestGlowBack);
-
-    // Stylized hanging moss tufts along the lintel
-    const mossGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.65, 0));
+    // Stylized hanging moss tufts along the lintel (instanced so local pos.y preserves windSway!)
     for (let m = 0; m < 4; m++) {
-      const moss = new THREE.Mesh(mossGeo, mossDrapMat);
-      moss.position.set(-halfSpan * 0.75 + m * (span * 0.44), height + 1.85, (m % 2 === 0 ? 0.55 : -0.55));
-      moss.scale.set(1.1, 0.55, 0.8);
-      arch.add(moss);
+      const mWorld = this.composeChild(
+        archMat,
+        -halfSpan * 0.75 + m * (span * 0.44),
+        height + 1.85,
+        m % 2 === 0 ? 0.55 : -0.55,
+        0,
+        0,
+        0,
+        1.1,
+        0.55,
+        0.8,
+      );
+      this.mossMatrices.push(mWorld.clone());
     }
 
-    this.group.add(arch);
+    colGeo.dispose();
+    plinthGeo.dispose();
+    capitalGeo.dispose();
+    runeBandGeo.dispose();
+    sconceFrameGeo.dispose();
+    sconceLampGeo.dispose();
+    lintelGeo.dispose();
+    crestGeo.dispose();
+    crestGlowGeo.dispose();
   }
 
   private buildSheikahPillar(
@@ -634,61 +710,42 @@ export class HyruleProps {
     height: number,
     tiltX: number,
     tiltZ: number,
-    stoneMat: THREE.Material,
-    darkSlateMat: THREE.Material,
-    cyanMat: THREE.Material,
   ): void {
     const y = sampleGroundHeight(x, z);
-    const pillar = new THREE.Group();
-    pillar.position.set(x, y - 0.15, z);
-    pillar.rotation.set(tiltX, hash2D(Math.round(x), Math.round(z)) * Math.PI * 2, tiltZ);
+    this.parentObj.position.set(x, y - 0.15, z);
+    this.parentObj.rotation.set(tiltX, hash2D(Math.round(x), Math.round(z)) * Math.PI * 2, tiltZ);
+    this.parentObj.scale.set(1, 1, 1);
+    this.parentObj.updateMatrix();
+    const pillarMat = this.parentObj.matrix;
 
-    const baseGeo = this.trackGeo(new THREE.CylinderGeometry(0.85, 1.05, 0.7, 6));
-    const base = new THREE.Mesh(baseGeo, stoneMat);
-    base.position.y = 0.35;
-    base.castShadow = true;
-    base.receiveShadow = true;
-    pillar.add(base);
-
-    const bodyGeo = this.trackGeo(new THREE.CylinderGeometry(0.56, 0.78, height, 6));
-    const body = new THREE.Mesh(bodyGeo, darkSlateMat);
-    body.position.y = 0.65 + height * 0.5;
-    body.castShadow = true;
-    body.receiveShadow = true;
-    pillar.add(body);
-
-    const ringGeo = this.trackGeo(new THREE.TorusGeometry(0.68, 0.08, 6, 12));
+    const baseGeo = new THREE.CylinderGeometry(0.85, 1.05, 0.7, 6);
+    const bodyGeo = new THREE.CylinderGeometry(0.56, 0.78, height, 6);
+    const ringGeo = new THREE.TorusGeometry(0.68, 0.08, 6, 12);
     ringGeo.rotateX(Math.PI / 2);
-    const ring = new THREE.Mesh(ringGeo, cyanMat);
-    ring.position.y = height * 0.68;
-    pillar.add(ring);
+    const slitGeo = new THREE.BoxGeometry(0.14, height * 0.58, 1.38);
 
-    const slitGeo = this.trackGeo(new THREE.BoxGeometry(0.14, height * 0.58, 1.38));
-    const slit = new THREE.Mesh(slitGeo, cyanMat);
-    slit.position.y = height * 0.55;
-    pillar.add(slit);
+    this.pushStatic('sheikahBase', baseGeo, this.composeChild(pillarMat, 0, 0.35, 0));
+    this.pushStatic('darkSlate', bodyGeo, this.composeChild(pillarMat, 0, 0.65 + height * 0.5, 0));
+    this.pushStatic('cyan', ringGeo, this.composeChild(pillarMat, 0, height * 0.68, 0));
+    this.pushStatic('cyan', slitGeo, this.composeChild(pillarMat, 0, height * 0.55, 0));
 
-    this.group.add(pillar);
+    baseGeo.dispose();
+    bodyGeo.dispose();
+    ringGeo.dispose();
+    slitGeo.dispose();
+
     this.addObstacle(x, z, 1.05);
   }
 
-  private buildRuinedArchwaysAndPillars(
-    stoneMat: THREE.Material,
-    mossyStoneMat: THREE.Material,
-    sheikahBaseMat: THREE.Material,
-    darkSlateMat: THREE.Material,
-    cyanMat: THREE.Material,
-    flameMat: THREE.Material,
-    mossDrapMat: THREE.Material,
-  ): void {
+  private buildRuinedArchwaysAndPillars(): void {
     // 1. ICONIC SHOWCASE VISTA ARCHWAY (north of central shrine plaza, clear of early combat lane)
-    this.buildArchway(0, -22.5, 0.04, 9.8, 6.8, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, flameMat, mossDrapMat, true);
+    this.buildArchway(0, -22.5, 0.04, 9.8, 6.8, true);
 
     // 2. Cardinal & Quadrant Landmark Ruined Arches across Hyrule Field
-    this.buildArchway(44, -26, -0.58, 10.2, 6.2, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, flameMat, mossDrapMat, true);
-    this.buildArchway(-46, -24, 0.52, 10.2, 6.4, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, flameMat, mossDrapMat, false);
-    this.buildArchway(38, 42, 0.72, 10.0, 5.8, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, flameMat, mossDrapMat, true);
-    this.buildArchway(-40, 44, -0.68, 10.0, 6.0, stoneMat, mossyStoneMat, darkSlateMat, cyanMat, flameMat, mossDrapMat, true);
+    this.buildArchway(44, -26, -0.58, 10.2, 6.2, true);
+    this.buildArchway(-46, -24, 0.52, 10.2, 6.4, false);
+    this.buildArchway(38, 42, 0.72, 10.0, 5.8, true);
+    this.buildArchway(-40, 44, -0.68, 10.0, 6.0, true);
 
     // 3. Sculpted Ancient Dark-Teal Sheikah Pillars flanking the showcase vista & outer trails
     const pillars: Array<[number, number, number, number, number]> = [
@@ -706,20 +763,15 @@ export class HyruleProps {
     ];
 
     for (const [x, z, h, tx, tz] of pillars) {
-      this.buildSheikahPillar(x, z, h, tx, tz, sheikahBaseMat, darkSlateMat, cyanMat);
+      this.buildSheikahPillar(x, z, h, tx, tz);
     }
   }
 
-  private buildSignpostsAndLanterns(
-    sheikahBaseMat: THREE.Material,
-    darkSlateMat: THREE.Material,
-    woodMat: THREE.Material,
-    flameMat: THREE.Material,
-  ): void {
+  private buildSignpostsAndLanterns(): void {
     // Charming Hyrule Wooden Trail Signposts along the outer winding dirt paths (clear of central fight ring)
-    const postGeo = this.trackGeo(new THREE.CylinderGeometry(0.11, 0.14, 2.35, 6));
-    const boardGeo = this.trackGeo(new THREE.BoxGeometry(1.45, 0.36, 0.12));
-    const arrowTipGeo = this.trackGeo(new THREE.ConeGeometry(0.22, 0.34, 4));
+    const postGeo = new THREE.CylinderGeometry(0.11, 0.14, 2.35, 6);
+    const boardGeo = new THREE.BoxGeometry(1.45, 0.36, 0.12);
+    const arrowTipGeo = new THREE.ConeGeometry(0.22, 0.34, 4);
     arrowTipGeo.rotateZ(-Math.PI / 2);
 
     const signCoords: Array<[number, number, number]> = [
@@ -731,42 +783,29 @@ export class HyruleProps {
 
     for (const [x, z, rotY] of signCoords) {
       const y = sampleGroundHeight(x, z);
-      const sign = new THREE.Group();
-      sign.position.set(x, y, z);
-      sign.rotation.y = rotY;
+      this.parentObj.position.set(x, y, z);
+      this.parentObj.rotation.set(0, rotY, 0);
+      this.parentObj.scale.set(1, 1, 1);
+      this.parentObj.updateMatrix();
+      const signMat = this.parentObj.matrix;
 
-      const post = new THREE.Mesh(postGeo, woodMat);
-      post.position.y = 1.15;
-      post.rotation.z = 0.04;
-      post.castShadow = true;
-      sign.add(post);
+      this.pushStatic('wood', postGeo, this.composeChild(signMat, 0, 1.15, 0, 0, 0, 0.04));
+      this.pushStatic('wood', boardGeo, this.composeChild(signMat, 0.28, 1.92, 0.05, 0, 0, -0.05));
+      this.pushStatic('wood', arrowTipGeo, this.composeChild(signMat, 1.12, 1.88, 0.05));
+      this.pushStatic('wood', boardGeo, this.composeChild(signMat, -0.22, 1.44, -0.04, 0, 0.42, 0.04));
 
-      const board1 = new THREE.Mesh(boardGeo, woodMat);
-      board1.position.set(0.28, 1.92, 0.05);
-      board1.rotation.z = -0.05;
-      board1.castShadow = true;
-      sign.add(board1);
-
-      const tip1 = new THREE.Mesh(arrowTipGeo, woodMat);
-      tip1.position.set(1.12, 1.88, 0.05);
-      sign.add(tip1);
-
-      const board2 = new THREE.Mesh(boardGeo, woodMat);
-      board2.position.set(-0.22, 1.44, -0.04);
-      board2.rotation.y = 0.42;
-      board2.rotation.z = 0.04;
-      board2.castShadow = true;
-      sign.add(board2);
-
-      this.group.add(sign);
       this.addObstacle(x, z, 0.42);
     }
 
+    postGeo.dispose();
+    boardGeo.dispose();
+    arrowTipGeo.dispose();
+
     // Ancient Dark-Teal Sheikah Stone Lanterns framing outer road approaches (r >= 22, zero central camera occlusion)
-    const lBaseGeo = this.trackGeo(new THREE.CylinderGeometry(0.42, 0.55, 0.4, 6));
-    const lShaftGeo = this.trackGeo(new THREE.CylinderGeometry(0.2, 0.26, 1.35, 6));
-    const lFireboxGeo = this.trackGeo(new THREE.BoxGeometry(0.46, 0.46, 0.46));
-    const lRoofGeo = this.trackGeo(new THREE.ConeGeometry(0.68, 0.48, 6));
+    const lBaseGeo = new THREE.CylinderGeometry(0.42, 0.55, 0.4, 6);
+    const lShaftGeo = new THREE.CylinderGeometry(0.2, 0.26, 1.35, 6);
+    const lFireboxGeo = new THREE.BoxGeometry(0.46, 0.46, 0.46);
+    const lRoofGeo = new THREE.ConeGeometry(0.68, 0.48, 6);
 
     const lanternCoords: Array<[number, number]> = [
       [-8.6, -24.0],
@@ -779,31 +818,24 @@ export class HyruleProps {
 
     for (const [x, z] of lanternCoords) {
       const y = sampleGroundHeight(x, z);
-      const lantern = new THREE.Group();
-      lantern.position.set(x, y, z);
+      this.parentObj.position.set(x, y, z);
+      this.parentObj.rotation.set(0, 0, 0);
+      this.parentObj.scale.set(1, 1, 1);
+      this.parentObj.updateMatrix();
+      const lanternMat = this.parentObj.matrix;
 
-      const base = new THREE.Mesh(lBaseGeo, sheikahBaseMat);
-      base.position.y = 0.2;
-      base.castShadow = true;
-      lantern.add(base);
+      this.pushStatic('sheikahBase', lBaseGeo, this.composeChild(lanternMat, 0, 0.2, 0));
+      this.pushStatic('darkSlate', lShaftGeo, this.composeChild(lanternMat, 0, 1.05, 0));
+      this.pushStatic('flame', lFireboxGeo, this.composeChild(lanternMat, 0, 1.92, 0));
+      this.pushStatic('sheikahBase', lRoofGeo, this.composeChild(lanternMat, 0, 2.38, 0));
 
-      const shaft = new THREE.Mesh(lShaftGeo, darkSlateMat);
-      shaft.position.y = 1.05;
-      shaft.castShadow = true;
-      lantern.add(shaft);
-
-      const firebox = new THREE.Mesh(lFireboxGeo, flameMat);
-      firebox.position.y = 1.92;
-      lantern.add(firebox);
-
-      const roof = new THREE.Mesh(lRoofGeo, sheikahBaseMat);
-      roof.position.y = 2.38;
-      roof.castShadow = true;
-      lantern.add(roof);
-
-      this.group.add(lantern);
       this.addObstacle(x, z, 0.62);
     }
+
+    lBaseGeo.dispose();
+    lShaftGeo.dispose();
+    lFireboxGeo.dispose();
+    lRoofGeo.dispose();
   }
 
   private buildTrees(
@@ -950,11 +982,7 @@ export class HyruleProps {
     if (gIdx > 0) this.group.add(goldMesh);
   }
 
-  private buildBouldersAndPerimeter(
-    boulderMat: THREE.Material,
-    mossyStoneMat: THREE.Material,
-    cyanMat: THREE.Material,
-  ): void {
+  private buildBouldersAndPerimeter(boulderMat: THREE.Material): void {
     const boulderGeo = this.trackGeo(buildSculptedBoulderGeometry());
     const boulderPlacements: Array<{ x: number; z: number; sx: number; sy: number; sz: number; rotY: number }> = [];
 
@@ -1032,14 +1060,10 @@ export class HyruleProps {
     this.group.add(boulderMesh);
 
     // Ancient broken perimeter stone boundary wall & standing monoliths around r = PLAYABLE_RADIUS + 1.5
-    const wallGeo = this.trackGeo(new THREE.BoxGeometry(7.2, 2.2, 1.35));
+    // Merged directly into the shared mossyStone and cyan static batches (zero extra draw calls!)
+    const wallGeo = new THREE.BoxGeometry(7.2, 2.2, 1.35);
+    const beaconGeo = new THREE.BoxGeometry(0.45, 3.6, 0.45);
     const boundaryCount = 24;
-    const wallMesh = new THREE.InstancedMesh(wallGeo, mossyStoneMat, boundaryCount);
-    wallMesh.castShadow = true;
-    wallMesh.receiveShadow = true;
-
-    const beaconGeo = this.trackGeo(new THREE.BoxGeometry(0.45, 3.6, 0.45));
-    const beaconMesh = new THREE.InstancedMesh(beaconGeo, cyanMat, 12);
 
     let bIdx = 0;
     for (let i = 0; i < boundaryCount; i++) {
@@ -1053,20 +1077,23 @@ export class HyruleProps {
       dummy.rotation.set(0, -a + Math.PI / 2, (hash2D(i, 3) - 0.5) * 0.08);
       dummy.scale.set(0.85 + hash2D(i, 7) * 0.45, 0.7 + hash2D(i, 11) * 0.75, 1.0);
       dummy.updateMatrix();
-      wallMesh.setMatrixAt(i, dummy.matrix);
+      this.pushStatic('mossyStone', wallGeo, dummy.matrix);
 
       if (i % 2 === 0 && bIdx < 12) {
-        dummy.position.set(Math.cos(a + 0.13) * (r - 0.4), sampleGroundHeight(Math.cos(a + 0.13) * r, Math.sin(a + 0.13) * r) + 1.5, Math.sin(a + 0.13) * (r - 0.4));
+        dummy.position.set(
+          Math.cos(a + 0.13) * (r - 0.4),
+          sampleGroundHeight(Math.cos(a + 0.13) * r, Math.sin(a + 0.13) * r) + 1.5,
+          Math.sin(a + 0.13) * (r - 0.4),
+        );
         dummy.rotation.set(0, -a, 0);
         dummy.scale.setScalar(1);
         dummy.updateMatrix();
-        beaconMesh.setMatrixAt(bIdx++, dummy.matrix);
+        this.pushStatic('cyan', beaconGeo, dummy.matrix);
+        bIdx++;
       }
     }
-    wallMesh.instanceMatrix.needsUpdate = true;
-    beaconMesh.instanceMatrix.needsUpdate = true;
-    this.group.add(wallMesh);
-    this.group.add(beaconMesh);
+    wallGeo.dispose();
+    beaconGeo.dispose();
   }
 
   getObstacles(): readonly WorldObstacle[] {

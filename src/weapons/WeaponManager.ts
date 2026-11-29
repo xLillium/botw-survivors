@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   WEAPON_META,
+  type DamageNumberEvent,
   type EnemyHitResult,
   type EnemyInstance,
   type IEnemyManager,
@@ -12,13 +13,7 @@ import {
   type WeaponUpdateCallbacks,
 } from '../types';
 import { getWeaponSpec, type WeaponLevelSpec } from './WeaponDefinitions';
-import {
-  WeaponVFX,
-  getWeaponTier,
-  type BoomerangRibbonTrail,
-  type WeaponTier,
-  type WhirlwindVisual,
-} from './WeaponVFX';
+import { WeaponVFX, getWeaponTier, type WeaponTier } from './WeaponVFX';
 import { rng, rngInt } from '../utils/rng';
 
 interface WeaponRuntime {
@@ -32,6 +27,7 @@ interface WeaponRuntime {
 }
 
 interface PendingSwordStrike {
+  active: boolean;
   delay: number;
   isSpin: boolean;
   reverseSweep: boolean;
@@ -50,9 +46,11 @@ interface PendingSwordStrike {
 }
 
 interface SkywardWaveProj {
-  mesh: THREE.Group;
+  active: boolean;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
+  yaw: number;
+  baseScale: number;
   radius: number;
   damage: number;
   knockback: number;
@@ -62,12 +60,15 @@ interface SkywardWaveProj {
   hitIds: Set<number>;
 }
 
+const BOOMERANG_TRAIL_SEGS = 14;
+
 interface BoomerangProj {
-  mesh: THREE.Group;
-  trail: BoomerangRibbonTrail;
+  active: boolean;
   pos: THREE.Vector3;
   dir: THREE.Vector3;
   perp: THREE.Vector3;
+  yaw: number;
+  scale: number;
   speed: number;
   curveSign: number;
   radius: number;
@@ -79,23 +80,29 @@ interface BoomerangProj {
   age: number;
   maxAge: number;
   returning: boolean;
-  hitCooldowns: Map<number, number>;
-}
-
-interface BombTargetVisual {
-  group: THREE.Group;
-  runeRing: THREE.Mesh;
-  runeMat: THREE.MeshBasicMaterial;
-  chargeRing: THREE.Mesh;
-  chargeMat: THREE.MeshBasicMaterial;
-  dispose: () => void;
+  // Pre-allocated hit-cooldown parallel arrays (zero Map iterator alloc)
+  hitIds: number[];
+  hitTimers: number[];
+  // Pre-allocated ribbon trail history buffers
+  histX: Float32Array;
+  histY: Float32Array;
+  histZ: Float32Array;
+  histPx: Float32Array;
+  histPz: Float32Array;
+  trailHalfWidth: number;
+  trailSampleTimer: number;
+  trailTime: number;
 }
 
 interface BombProj {
-  mesh: THREE.Group;
-  targetVisual: BombTargetVisual;
+  active: boolean;
   startPos: THREE.Vector3;
   targetPos: THREE.Vector3;
+  curPos: THREE.Vector3;
+  rotX: number;
+  rotY: number;
+  runeYaw: number;
+  pulseRot: number;
   age: number;
   flightTime: number;
   primeTime: number;
@@ -110,6 +117,7 @@ interface BombProj {
 }
 
 interface DelayedExplosion {
+  active: boolean;
   pos: THREE.Vector3;
   delay: number;
   radius: number;
@@ -121,6 +129,7 @@ interface DelayedExplosion {
 }
 
 interface PendingLightningStrike {
+  active: boolean;
   delay: number;
   strikePos: THREE.Vector3;
   strikeRadius: number;
@@ -134,9 +143,12 @@ interface PendingLightningStrike {
 }
 
 interface WhirlwindProj {
-  visual: WhirlwindVisual;
+  active: boolean;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
+  outerYaw: number;
+  innerYaw: number;
+  leafOrbitYaw: number;
   turnRate: number;
   radius: number;
   damage: number;
@@ -150,8 +162,19 @@ interface WhirlwindProj {
 }
 
 interface OrbiterNode {
-  mesh: THREE.Group;
+  pos: THREE.Vector3;
   angleOffset: number;
+  runeHaloYaw: number;
+}
+
+interface NearestCandidate {
+  enemy: EnemyInstance;
+  dSq: number;
+}
+
+interface ClusterScore {
+  pos: THREE.Vector3;
+  score: number;
 }
 
 const ALL_WEAPON_IDS: readonly WeaponId[] = [
@@ -163,62 +186,93 @@ const ALL_WEAPON_IDS: readonly WeaponId[] = [
   'whirlwind',
 ];
 
+const MAX_PENDING_SWORDS = 16;
+const MAX_SKYWARD_WAVES = 16;
+const MAX_BOOMERANGS = 20;
+const MAX_BOMBS = 16;
+const MAX_DELAYED_EXPLOSIONS = 24;
+const MAX_PENDING_LIGHTNING = 24;
+const MAX_WHIRLWINDS = 16;
+const MAX_ORBITERS = 16;
+
 const TMP_DIR = new THREE.Vector3();
 const TMP_POS = new THREE.Vector3();
 const TMP_ARC_TARGET = new THREE.Vector3();
 
 export class WeaponManager implements IWeaponManager {
-  private readonly scene: THREE.Scene;
   private readonly getGroundHeight: (x: number, z: number) => number;
   private readonly vfx: WeaponVFX;
 
-  private weapons = new Map<WeaponId, WeaponRuntime>();
+  private readonly weapons = new Map<WeaponId, WeaponRuntime>();
+  private readonly weaponList: WeaponRuntime[] = [];
   private unlockCounter = 0;
 
-  // Sword combo counter + 0.06s anticipation strike queue
+  // Cached HUD output arrays & objects (zero per-frame allocations in getWeaponStates/getDamageStats)
+  private readonly slotStatePool = new Map<WeaponId, WeaponSlotState>();
+  private readonly damageStatPool = new Map<WeaponId, WeaponDamageStat>();
+  private readonly cachedWeaponStates: WeaponSlotState[] = [];
+  private readonly cachedDamageStats: WeaponDamageStat[] = [];
+  private readonly sortScratchRuntimes: WeaponRuntime[] = [];
+
+  // Sword combo counter + pre-allocated anticipation strike pool
   private swordSwingCount = 0;
-  private pendingSwordStrikes: PendingSwordStrike[] = [];
+  private readonly pendingSwordPool: PendingSwordStrike[] = [];
 
-  // Active projectile pools
-  private skywardWaves: SkywardWaveProj[] = [];
-  private boomerangs: BoomerangProj[] = [];
-  private bombs: BombProj[] = [];
-  private delayedExplosions: DelayedExplosion[] = [];
-  private pendingLightningStrikes: PendingLightningStrike[] = [];
-  private whirlwinds: WhirlwindProj[] = [];
+  // Pre-allocated fixed projectile pools (0 runtime object/mesh/vector creation)
+  private readonly skywardWavePool: SkywardWaveProj[] = [];
+  private readonly boomerangPool: BoomerangProj[] = [];
+  private readonly bombPool: BombProj[] = [];
+  private readonly delayedExplosionPool: DelayedExplosion[] = [];
+  private readonly pendingLightningPool: PendingLightningStrike[] = [];
+  private readonly whirlwindPool: WhirlwindProj[] = [];
 
-  // Orbiter persistent system
-  private orbiterNodes: OrbiterNode[] = [];
+  // Orbiter persistent pre-allocated pool
+  private readonly orbiterNodes: OrbiterNode[] = [];
+  private orbiterCount = 0;
   private orbiterAngle = 0;
   private orbiterActiveTimer = 0;
   private orbiterActive = false;
-  private orbiterDirty = true;
-  private orbiterHitCooldowns = new Map<number, number>();
-  private orbiterLastCount = 0;
-  private orbiterLastEvolved = false;
-  private orbiterLastTier: WeaponTier = 1;
+  private orbiterHitIds: number[] = [];
+  private orbiterHitTimers: number[] = [];
   private guardianArcTimer = 0;
 
-  // Dash burst queued from triggerDashBurst
-  private pendingDashBurstPos: THREE.Vector3 | null = null;
+  // Dash burst queued from triggerDashBurst (zero clone)
+  private readonly pendingDashBurstPos = new THREE.Vector3();
+  private hasPendingDashBurst = false;
   private pendingDashBurstMight = 1;
   private pendingDashBurstArea = 1;
 
   // Audio throttle so simultaneous AoE hits sound crisp without distortion
   private hitSfxCooldown = 0;
 
+  // Reusable scratch buffers for zero-alloc combat loops & targeting
+  private readonly scratchEnemies: EnemyInstance[] = [];
+  private readonly scratchArcAngles: number[] = [];
+  private readonly scratchCandidates: NearestCandidate[] = [];
+  private readonly scratchTargets: EnemyInstance[] = [];
+  private readonly scratchInRange: EnemyInstance[] = [];
+  private readonly scratchScored: ClusterScore[] = [];
+  private readonly scratchClusters: THREE.Vector3[] = [];
+  private readonly scratchPoolEnemies: EnemyInstance[] = [];
+  private readonly scratchChainSet = new Set<number>();
+  private readonly scratchPrevPos = new THREE.Vector3();
+  private readonly scratchNextPos = new THREE.Vector3();
+  private readonly scratchDamageEvt: DamageNumberEvent = {
+    worldPos: TMP_POS,
+    amount: 0,
+    isCrit: false,
+    color: undefined,
+  };
+
   constructor(scene: THREE.Scene, getGroundHeight: (x: number, z: number) => number) {
-    this.scene = scene;
     this.getGroundHeight = getGroundHeight;
     this.vfx = new WeaponVFX(scene);
-    this.initWeaponMap();
-  }
 
-  private initWeaponMap(): void {
-    this.weapons.clear();
-    this.unlockCounter = 0;
-    for (const id of ALL_WEAPON_IDS) {
-      this.weapons.set(id, {
+    // Pre-allocate weapon runtime map + cached HUD slot/stat objects
+    for (let i = 0; i < ALL_WEAPON_IDS.length; i++) {
+      const id = ALL_WEAPON_IDS[i];
+      const meta = WEAPON_META[id];
+      const rt: WeaponRuntime = {
         id,
         level: 0,
         evolved: false,
@@ -226,7 +280,114 @@ export class WeaponManager implements IWeaponManager {
         maxCooldown: 1,
         totalDamage: 0,
         order: 999,
+      };
+      this.weapons.set(id, rt);
+      this.weaponList.push(rt);
+
+      this.slotStatePool.set(id, {
+        id,
+        name: meta.name,
+        level: 0,
+        maxLevel: meta.maxLevel,
+        evolved: false,
+        evolvedName: meta.evolvedName,
+        cooldownRatio: 0,
+        accentColor: meta.accentColor,
       });
+      this.damageStatPool.set(id, {
+        id,
+        name: meta.name,
+        evolved: false,
+        totalDamage: 0,
+        dps: 0,
+        accentColor: meta.accentColor,
+      });
+    }
+
+    // Pre-allocate all projectile & pending strike pools
+    for (let i = 0; i < MAX_PENDING_SWORDS; i++) {
+      this.pendingSwordPool.push({
+        active: false, delay: 0, isSpin: false, reverseSweep: false,
+        level: 1, evolved: false, tier: 1, reach: 3, baseDmg: 20,
+        totalCleaves: 1, knockback: 6, critChance: 0.1,
+        waveSpeed: 20, waveDuration: 0.9, waveDamage: 50, areaMult: 1,
+      });
+    }
+    for (let i = 0; i < MAX_SKYWARD_WAVES; i++) {
+      this.skywardWavePool.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        yaw: 0, baseScale: 2.4, radius: 2, damage: 50, knockback: 8, critChance: 0.2,
+        life: 0, maxLife: 1, hitIds: new Set<number>(),
+      });
+    }
+    for (let i = 0; i < MAX_BOOMERANGS; i++) {
+      this.boomerangPool.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        dir: new THREE.Vector3(),
+        perp: new THREE.Vector3(),
+        yaw: 0, scale: 1, speed: 15, curveSign: 1, radius: 1,
+        damage: 20, knockback: 4, critChance: 0.15, evolved: false, tier: 1,
+        age: 0, maxAge: 2, returning: false,
+        hitIds: [], hitTimers: [],
+        histX: new Float32Array(BOOMERANG_TRAIL_SEGS),
+        histY: new Float32Array(BOOMERANG_TRAIL_SEGS),
+        histZ: new Float32Array(BOOMERANG_TRAIL_SEGS),
+        histPx: new Float32Array(BOOMERANG_TRAIL_SEGS),
+        histPz: new Float32Array(BOOMERANG_TRAIL_SEGS),
+        trailHalfWidth: 0.3, trailSampleTimer: 0, trailTime: 0,
+      });
+    }
+    for (let i = 0; i < MAX_BOMBS; i++) {
+      this.bombPool.push({
+        active: false,
+        startPos: new THREE.Vector3(),
+        targetPos: new THREE.Vector3(),
+        curPos: new THREE.Vector3(),
+        rotX: 0, rotY: 0, runeYaw: 0, pulseRot: 0,
+        age: 0, flightTime: 0.4, primeTime: 0.25, arcHeight: 4,
+        blastRadius: 3.4, damage: 40, knockback: 11, critChance: 0.12,
+        evolved: false, tier: 1, chainCount: 0,
+      });
+    }
+    for (let i = 0; i < MAX_DELAYED_EXPLOSIONS; i++) {
+      this.delayedExplosionPool.push({
+        active: false, pos: new THREE.Vector3(),
+        delay: 0, radius: 3, damage: 50, knockback: 10, critChance: 0.2, evolved: true, tier: 3,
+      });
+    }
+    for (let i = 0; i < MAX_PENDING_LIGHTNING; i++) {
+      this.pendingLightningPool.push({
+        active: false, delay: 0, strikePos: new THREE.Vector3(),
+        strikeRadius: 2.5, damage: 40, knockback: 5, critChance: 0.2,
+        chainCount: 1, evolved: false, tier: 1, playAudio: false,
+      });
+    }
+    for (let i = 0; i < MAX_WHIRLWINDS; i++) {
+      this.whirlwindPool.push({
+        active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(),
+        outerYaw: 0, innerYaw: 0, leafOrbitYaw: 0, turnRate: 0.4,
+        radius: 2, damage: 20, knockback: 5, critChance: 0.12,
+        evolved: false, tier: 1, age: 0, maxAge: 4, tickTimer: 0.05,
+      });
+    }
+    for (let i = 0; i < MAX_ORBITERS; i++) {
+      this.orbiterNodes.push({ pos: new THREE.Vector3(), angleOffset: 0, runeHaloYaw: 0 });
+    }
+  }
+
+  private resetWeaponMap(): void {
+    this.unlockCounter = 0;
+    for (let i = 0; i < this.weaponList.length; i++) {
+      const rt = this.weaponList[i];
+      rt.level = 0;
+      rt.evolved = false;
+      rt.cooldownTimer = 0;
+      rt.maxCooldown = 1;
+      rt.totalDamage = 0;
+      rt.order = 999;
     }
   }
 
@@ -241,11 +402,10 @@ export class WeaponManager implements IWeaponManager {
 
     if (wasLocked && clamped > 0) {
       rt.order = ++this.unlockCounter;
-      rt.cooldownTimer = 0.1; // Fire almost immediately upon unlocking!
+      rt.cooldownTimer = 0.1;
     }
 
     if (id === 'orbiter') {
-      this.orbiterDirty = true;
       if (clamped > 0 && (wasLocked || rt.evolved)) {
         this.orbiterActive = true;
         const spec = getWeaponSpec('orbiter', clamped, rt.evolved);
@@ -264,53 +424,77 @@ export class WeaponManager implements IWeaponManager {
   }
 
   public getWeaponStates(): WeaponSlotState[] {
-    const owned = Array.from(this.weapons.values())
-      .filter((w) => w.level > 0)
-      .sort((a, b) => a.order - b.order);
+    this.sortScratchRuntimes.length = 0;
+    for (let i = 0; i < this.weaponList.length; i++) {
+      const w = this.weaponList[i];
+      if (w.level > 0) this.sortScratchRuntimes.push(w);
+    }
+    // Insertion sort on <= 6 items (zero allocation)
+    for (let i = 1; i < this.sortScratchRuntimes.length; i++) {
+      const key = this.sortScratchRuntimes[i];
+      let j = i - 1;
+      while (j >= 0 && this.sortScratchRuntimes[j].order > key.order) {
+        this.sortScratchRuntimes[j + 1] = this.sortScratchRuntimes[j];
+        j--;
+      }
+      this.sortScratchRuntimes[j + 1] = key;
+    }
 
-    return owned.map((w) => {
+    this.cachedWeaponStates.length = 0;
+    for (let i = 0; i < this.sortScratchRuntimes.length; i++) {
+      const w = this.sortScratchRuntimes[i];
       const meta = WEAPON_META[w.id];
-      const ratio =
+      const slot = this.slotStatePool.get(w.id)!;
+      slot.name = w.evolved ? meta.evolvedName : meta.name;
+      slot.level = w.level;
+      slot.evolved = w.evolved;
+      slot.cooldownRatio =
         w.id === 'orbiter' && (w.evolved || this.orbiterActive)
           ? 0
           : w.maxCooldown > 0
             ? Math.max(0, Math.min(1, w.cooldownTimer / w.maxCooldown))
             : 0;
-      return {
-        id: w.id,
-        name: w.evolved ? meta.evolvedName : meta.name,
-        level: w.level,
-        maxLevel: meta.maxLevel,
-        evolved: w.evolved,
-        evolvedName: meta.evolvedName,
-        cooldownRatio: ratio,
-        accentColor: meta.accentColor,
-      };
-    });
+      this.cachedWeaponStates.push(slot);
+    }
+    return this.cachedWeaponStates;
   }
 
   public getDamageStats(elapsedSec: number): WeaponDamageStat[] {
     const denom = Math.max(1, elapsedSec);
-    return Array.from(this.weapons.values())
-      .filter((w) => w.level > 0 || w.totalDamage > 0)
-      .sort((a, b) => b.totalDamage - a.totalDamage)
-      .map((w) => {
-        const meta = WEAPON_META[w.id];
-        return {
-          id: w.id,
-          name: w.evolved ? meta.evolvedName : meta.name,
-          evolved: w.evolved,
-          totalDamage: Math.round(w.totalDamage),
-          dps: Math.round(w.totalDamage / denom),
-          accentColor: meta.accentColor,
-        };
-      });
+    this.sortScratchRuntimes.length = 0;
+    for (let i = 0; i < this.weaponList.length; i++) {
+      const w = this.weaponList[i];
+      if (w.level > 0 || w.totalDamage > 0) this.sortScratchRuntimes.push(w);
+    }
+    for (let i = 1; i < this.sortScratchRuntimes.length; i++) {
+      const key = this.sortScratchRuntimes[i];
+      let j = i - 1;
+      while (j >= 0 && this.sortScratchRuntimes[j].totalDamage < key.totalDamage) {
+        this.sortScratchRuntimes[j + 1] = this.sortScratchRuntimes[j];
+        j--;
+      }
+      this.sortScratchRuntimes[j + 1] = key;
+    }
+
+    this.cachedDamageStats.length = 0;
+    for (let i = 0; i < this.sortScratchRuntimes.length; i++) {
+      const w = this.sortScratchRuntimes[i];
+      const meta = WEAPON_META[w.id];
+      const stat = this.damageStatPool.get(w.id)!;
+      stat.name = w.evolved ? meta.evolvedName : meta.name;
+      stat.evolved = w.evolved;
+      stat.totalDamage = Math.round(w.totalDamage);
+      stat.dps = Math.round(w.totalDamage / denom);
+      this.cachedDamageStats.push(stat);
+    }
+    return this.cachedDamageStats;
   }
 
   public triggerDashBurst(player: PlayerState): void {
     const radius = 3.5 * player.areaMult;
     this.vfx.spawnDashBurst(player.pos, radius);
-    this.pendingDashBurstPos = player.pos.clone();
+    this.pendingDashBurstPos.copy(player.pos);
+    this.hasPendingDashBurst = true;
     this.pendingDashBurstMight = player.might;
     this.pendingDashBurstArea = player.areaMult;
   }
@@ -318,15 +502,25 @@ export class WeaponManager implements IWeaponManager {
   public reset(): void {
     this.clearProjectiles();
     this.vfx.clearAll();
-    this.initWeaponMap();
+    this.resetWeaponMap();
     this.swordSwingCount = 0;
+    this.orbiterCount = 0;
     this.orbiterAngle = 0;
     this.orbiterActiveTimer = 0;
     this.orbiterActive = false;
-    this.orbiterDirty = true;
-    this.orbiterHitCooldowns.clear();
+    this.orbiterHitIds.length = 0;
+    this.orbiterHitTimers.length = 0;
     this.guardianArcTimer = 0;
-    this.pendingDashBurstPos = null;
+    this.hasPendingDashBurst = false;
+  }
+
+  private snapshotEnemies(enemies: IEnemyManager): EnemyInstance[] {
+    const src = enemies.getEnemies();
+    this.scratchEnemies.length = 0;
+    for (let i = 0; i < src.length; i++) {
+      this.scratchEnemies.push(src[i]);
+    }
+    return this.scratchEnemies;
   }
 
   public update(
@@ -339,26 +533,28 @@ export class WeaponManager implements IWeaponManager {
     const clampedDt = Math.min(dt, 0.05);
     this.hitSfxCooldown = Math.max(0, this.hitSfxCooldown - clampedDt);
 
+    // Begin VFX immediate projectile submission frame
+    this.vfx.beginFrame();
+
     // Handle queued dash wind-burst knockback
-    if (this.pendingDashBurstPos) {
-      const center = this.pendingDashBurstPos;
-      this.pendingDashBurstPos = null;
+    if (this.hasPendingDashBurst) {
+      this.hasPendingDashBurst = false;
       const radius = 3.5 * this.pendingDashBurstArea;
       const dmg = Math.round(16 * this.pendingDashBurstMight);
-      callbacks.onPropAreaHit?.(center, radius);
-      const hits = enemies.damageArea(center, radius, dmg, 10.5, false);
-      for (const hit of hits) {
-        this.processHitResult('broadsword', hit, 0x62ffd9, callbacks);
+      callbacks.onPropAreaHit?.(this.pendingDashBurstPos, radius);
+      const hits = enemies.damageArea(this.pendingDashBurstPos, radius, dmg, 10.5, false);
+      for (let i = 0; i < hits.length; i++) {
+        this.processHitResult('broadsword', hits[i], 0x62ffd9, callbacks);
       }
     }
 
     // 1. Update weapon cooldowns & auto-fire
-    for (const id of ALL_WEAPON_IDS) {
-      const rt = this.weapons.get(id);
-      if (!rt || rt.level <= 0) continue;
+    for (let i = 0; i < this.weaponList.length; i++) {
+      const rt = this.weaponList[i];
+      if (rt.level <= 0) continue;
 
-      const spec = getWeaponSpec(id, rt.level, rt.evolved);
-      if (id === 'orbiter') {
+      const spec = getWeaponSpec(rt.id, rt.level, rt.evolved);
+      if (rt.id === 'orbiter') {
         this.updateOrbiterSystem(clampedDt, elapsed, rt, spec, player, enemies, callbacks);
         continue;
       }
@@ -372,7 +568,7 @@ export class WeaponManager implements IWeaponManager {
       }
     }
 
-    // 2. Update anticipation queues & active projectiles
+    // 2. Update anticipation queues & pooled active projectiles
     this.updatePendingSwordStrikes(clampedDt, player, enemies, callbacks);
     this.updateSkywardWaves(clampedDt, enemies, callbacks);
     this.updateBoomerangs(clampedDt, player, enemies, callbacks);
@@ -381,7 +577,7 @@ export class WeaponManager implements IWeaponManager {
     this.updatePendingLightningStrikes(clampedDt, enemies, callbacks);
     this.updateWhirlwinds(clampedDt, elapsed, enemies, callbacks);
 
-    // 3. Update transient weapon VFX
+    // 3. Advance & flush all instanced VFX buffers
     this.vfx.update(clampedDt);
   }
 
@@ -415,7 +611,6 @@ export class WeaponManager implements IWeaponManager {
 
   // =========================================================================
   // 1. TRAVELER'S BROADSWORD -> SKYWARD MASTER BLADE
-  //    Anticipation (~0.06s blade-socket glint) -> Impact (tiered crescent slash) -> Aftermath (embers)
   // =========================================================================
   private fireBroadsword(
     rt: WeaponRuntime,
@@ -429,7 +624,6 @@ export class WeaponManager implements IWeaponManager {
     const reverseSweep = this.swordSwingCount % 2 === 0;
     const tier = getWeaponTier(rt.level, rt.evolved);
 
-    // Trigger hero animation & crisp 0.06s blade-socket anticipation glint immediately
     if (isSpin) {
       callbacks.onHeroAction('spinAttack', 0.44);
     } else {
@@ -437,23 +631,31 @@ export class WeaponManager implements IWeaponManager {
     }
     this.vfx.spawnSwordAnticipation(player.pos, player.facingAngle, tier, isSpin);
 
-    this.pendingSwordStrikes.push({
-      delay: 0.06,
-      isSpin,
-      reverseSweep,
-      level: rt.level,
-      evolved: rt.evolved,
-      tier,
-      reach: spec.area * player.areaMult * (isSpin ? 1.15 : 1.0),
-      baseDmg: spec.damage * player.might * (isSpin ? 1.32 : 1.0),
-      totalCleaves: spec.count + (rt.evolved ? player.bonusProjectiles : 0),
-      knockback: spec.knockback,
-      critChance: spec.critChance,
-      waveSpeed: spec.speed,
-      waveDuration: spec.duration,
-      waveDamage: spec.damage * player.might * 0.9,
-      areaMult: player.areaMult,
-    });
+    let slot: PendingSwordStrike | null = null;
+    for (let i = 0; i < this.pendingSwordPool.length; i++) {
+      if (!this.pendingSwordPool[i].active) {
+        slot = this.pendingSwordPool[i];
+        break;
+      }
+    }
+    if (!slot) return;
+
+    slot.active = true;
+    slot.delay = 0.06;
+    slot.isSpin = isSpin;
+    slot.reverseSweep = reverseSweep;
+    slot.level = rt.level;
+    slot.evolved = rt.evolved;
+    slot.tier = tier;
+    slot.reach = spec.area * player.areaMult * (isSpin ? 1.15 : 1.0);
+    slot.baseDmg = spec.damage * player.might * (isSpin ? 1.32 : 1.0);
+    slot.totalCleaves = spec.count + (rt.evolved ? player.bonusProjectiles : 0);
+    slot.knockback = spec.knockback;
+    slot.critChance = spec.critChance;
+    slot.waveSpeed = spec.speed;
+    slot.waveDuration = spec.duration;
+    slot.waveDamage = spec.damage * player.might * 0.9;
+    slot.areaMult = player.areaMult;
   }
 
   private updatePendingSwordStrikes(
@@ -462,12 +664,12 @@ export class WeaponManager implements IWeaponManager {
     enemies: IEnemyManager,
     callbacks: WeaponUpdateCallbacks,
   ): void {
-    for (let i = this.pendingSwordStrikes.length - 1; i >= 0; i--) {
-      const p = this.pendingSwordStrikes[i];
+    for (let i = 0; i < this.pendingSwordPool.length; i++) {
+      const p = this.pendingSwordPool[i];
+      if (!p.active) continue;
       p.delay -= dt;
       if (p.delay > 0) continue;
-
-      this.pendingSwordStrikes.splice(i, 1);
+      p.active = false;
       this.executeSwordStrike(p, player, enemies, callbacks);
     }
   }
@@ -494,23 +696,27 @@ export class WeaponManager implements IWeaponManager {
       const isCrit = rng() < p.critChance + 0.12;
       const dmg = p.baseDmg * (isCrit ? 1.75 : 1.0);
       const hits = enemies.damageArea(player.pos, p.reach, dmg, p.knockback * 1.25, isCrit);
-      for (const hit of hits) {
-        this.processHitResult('broadsword', hit, p.evolved ? 0xffe45c : 0x5ff0ff, callbacks);
+      for (let i = 0; i < hits.length; i++) {
+        this.processHitResult('broadsword', hits[i], p.evolved ? 0xffe45c : 0x5ff0ff, callbacks);
       }
     } else {
-      const arcAngles: number[] = [aimAngle];
-      if (p.totalCleaves >= 2) arcAngles.push(aimAngle + Math.PI);
-      if (p.totalCleaves >= 3) arcAngles.push(aimAngle + Math.PI * 0.5, aimAngle - Math.PI * 0.5);
+      this.scratchArcAngles.length = 0;
+      this.scratchArcAngles.push(aimAngle);
+      if (p.totalCleaves >= 2) this.scratchArcAngles.push(aimAngle + Math.PI);
+      if (p.totalCleaves >= 3) {
+        this.scratchArcAngles.push(aimAngle + Math.PI * 0.5, aimAngle - Math.PI * 0.5);
+      }
 
-      const list = enemies.getEnemies().slice();
-      for (let aIdx = 0; aIdx < arcAngles.length; aIdx++) {
-        const ang = arcAngles[aIdx];
+      const list = this.snapshotEnemies(enemies);
+      const halfCos = Math.cos((p.level >= 4 ? 0.52 : 0.44) * Math.PI);
+
+      for (let aIdx = 0; aIdx < this.scratchArcAngles.length; aIdx++) {
+        const ang = this.scratchArcAngles[aIdx];
         const rev = aIdx % 2 === 0 ? p.reverseSweep : !p.reverseSweep;
         this.vfx.spawnSwordSlash(player.pos, ang, p.reach, p.evolved, false, rev, p.tier);
 
         const fwdX = Math.sin(ang);
         const fwdZ = Math.cos(ang);
-        const halfCos = Math.cos((p.level >= 4 ? 0.52 : 0.44) * Math.PI);
 
         for (let i = 0; i < list.length; i++) {
           const e = list[i];
@@ -534,10 +740,12 @@ export class WeaponManager implements IWeaponManager {
       }
     }
 
-    // Evolved: Skyward Master Blade launches piercing golden-cyan Master Sword beam waves!
+    // Evolved: Skyward Master Blade piercing golden-cyan beam waves
     if (p.evolved) {
       const waveCount = p.isSpin ? 4 : Math.min(3, 1 + Math.floor(p.totalCleaves / 2));
       for (let w = 0; w < waveCount; w++) {
+        const slot = this.allocSkywardWave();
+        if (!slot) break;
         const spread =
           p.isSpin
             ? (w / waveCount) * Math.PI * 2
@@ -546,26 +754,27 @@ export class WeaponManager implements IWeaponManager {
               : (w - (waveCount - 1) / 2) * 0.28;
         const ang = aimAngle + spread;
         const scale = 2.4 * p.areaMult;
-        const mesh = this.vfx.createSkywardWaveMesh(scale);
-        const startPos = new THREE.Vector3(player.pos.x, player.pos.y + 1.05, player.pos.z);
-        mesh.position.copy(startPos);
-        mesh.rotation.y = ang;
-        this.scene.add(mesh);
-
-        this.skywardWaves.push({
-          mesh,
-          pos: startPos,
-          vel: new THREE.Vector3(Math.sin(ang) * p.waveSpeed, 0, Math.cos(ang) * p.waveSpeed),
-          radius: scale * 0.85,
-          damage: p.waveDamage,
-          knockback: p.knockback * 0.8,
-          critChance: p.critChance,
-          life: p.waveDuration,
-          maxLife: p.waveDuration,
-          hitIds: new Set<number>(),
-        });
+        slot.active = true;
+        slot.pos.set(player.pos.x, player.pos.y + 1.05, player.pos.z);
+        slot.vel.set(Math.sin(ang) * p.waveSpeed, 0, Math.cos(ang) * p.waveSpeed);
+        slot.yaw = ang;
+        slot.baseScale = scale;
+        slot.radius = scale * 0.85;
+        slot.damage = p.waveDamage;
+        slot.knockback = p.knockback * 0.8;
+        slot.critChance = p.critChance;
+        slot.life = p.waveDuration;
+        slot.maxLife = p.waveDuration;
+        slot.hitIds.clear();
       }
     }
+  }
+
+  private allocSkywardWave(): SkywardWaveProj | null {
+    for (let i = 0; i < this.skywardWavePool.length; i++) {
+      if (!this.skywardWavePool[i].active) return this.skywardWavePool[i];
+    }
+    return null;
   }
 
   private updateSkywardWaves(
@@ -573,24 +782,34 @@ export class WeaponManager implements IWeaponManager {
     enemies: IEnemyManager,
     callbacks: WeaponUpdateCallbacks,
   ): void {
-    for (let i = this.skywardWaves.length - 1; i >= 0; i--) {
-      const w = this.skywardWaves[i];
+    let anyActive = false;
+    for (let i = 0; i < this.skywardWavePool.length; i++) {
+      if (this.skywardWavePool[i].active) {
+        anyActive = true;
+        break;
+      }
+    }
+    if (!anyActive) return;
+
+    const list = this.snapshotEnemies(enemies);
+    for (let i = 0; i < this.skywardWavePool.length; i++) {
+      const w = this.skywardWavePool[i];
+      if (!w.active) continue;
+
       w.life -= dt;
       if (w.life <= 0) {
-        this.scene.remove(w.mesh);
-        this.skywardWaves.splice(i, 1);
+        w.active = false;
         continue;
       }
 
       w.pos.x += w.vel.x * dt;
       w.pos.z += w.vel.z * dt;
       w.pos.y = this.getGroundHeight(w.pos.x, w.pos.z) + 1.05;
-      w.mesh.position.copy(w.pos);
 
       const fade = Math.min(1, w.life / 0.25);
-      w.mesh.scale.setScalar(0.85 + 0.35 * (1 - w.life / w.maxLife) * fade);
+      const effScale = w.baseScale * (0.85 + 0.35 * (1 - w.life / w.maxLife) * fade);
+      this.vfx.submitSkywardWave(w.pos, w.yaw, effScale);
 
-      const list = enemies.getEnemies().slice();
       for (let j = 0; j < list.length; j++) {
         const e = list[j];
         if (!e.alive || w.hitIds.has(e.id)) continue;
@@ -610,7 +829,6 @@ export class WeaponManager implements IWeaponManager {
 
   // =========================================================================
   // 2. ANCIENT BOOMERANG -> GALE TEMPEST CHAKRAM
-  //    Anticipation (throw glint) -> Impact (curved flight + continuous ribbon trail + hit sparks) -> Aftermath (catch flash)
   // =========================================================================
   private fireBoomerang(
     rt: WeaponRuntime,
@@ -625,6 +843,9 @@ export class WeaponManager implements IWeaponManager {
     callbacks.onWeaponSfx('boomerang');
 
     for (let i = 0; i < count; i++) {
+      const slot = this.allocBoomerang();
+      if (!slot) break;
+
       let ang: number;
       if (i < targets.length) {
         ang = Math.atan2(targets[i].pos.x - player.pos.x, targets[i].pos.z - player.pos.z);
@@ -636,38 +857,51 @@ export class WeaponManager implements IWeaponManager {
         this.vfx.spawnBoomerangThrowGlint(player.pos, ang, tier);
       }
 
-      const dir = new THREE.Vector3(Math.sin(ang), 0, Math.cos(ang));
-      const perp = new THREE.Vector3(-dir.z, 0, dir.x);
-      const curveSign = i % 2 === 0 ? 1 : -1;
       const scale = spec.area * player.areaMult;
-      const mesh = this.vfx.createBoomerangMesh(rt.evolved, scale, tier);
-      const startPos = new THREE.Vector3(player.pos.x, player.pos.y + 1.1, player.pos.z);
-      mesh.position.copy(startPos);
-      this.scene.add(mesh);
+      const sx = player.pos.x;
+      const sy = player.pos.y + 1.1;
+      const sz = player.pos.z;
+      const dx = Math.sin(ang);
+      const dz = Math.cos(ang);
 
-      const trail = this.vfx.createBoomerangRibbonTrail(startPos, tier, scale);
-      this.scene.add(trail.mesh);
+      slot.active = true;
+      slot.pos.set(sx, sy, sz);
+      slot.dir.set(dx, 0, dz);
+      slot.perp.set(-dz, 0, dx);
+      slot.yaw = ang;
+      slot.scale = scale;
+      slot.speed = spec.speed;
+      slot.curveSign = i % 2 === 0 ? 1 : -1;
+      slot.radius = 0.92 * scale;
+      slot.damage = spec.damage * player.might;
+      slot.knockback = spec.knockback;
+      slot.critChance = spec.critChance;
+      slot.evolved = rt.evolved;
+      slot.tier = tier;
+      slot.age = 0;
+      slot.maxAge = spec.duration;
+      slot.returning = false;
+      slot.hitIds.length = 0;
+      slot.hitTimers.length = 0;
 
-      this.boomerangs.push({
-        mesh,
-        trail,
-        pos: startPos,
-        dir,
-        perp,
-        speed: spec.speed,
-        curveSign,
-        radius: 0.92 * scale,
-        damage: spec.damage * player.might,
-        knockback: spec.knockback,
-        critChance: spec.critChance,
-        evolved: rt.evolved,
-        tier,
-        age: 0,
-        maxAge: spec.duration,
-        returning: false,
-        hitCooldowns: new Map<number, number>(),
-      });
+      slot.trailHalfWidth = (tier === 3 ? 0.58 : tier === 2 ? 0.42 : 0.28) * Math.max(0.85, scale * 0.72);
+      slot.trailSampleTimer = 0;
+      slot.trailTime = 0;
+      for (let s = 0; s < BOOMERANG_TRAIL_SEGS; s++) {
+        slot.histX[s] = sx;
+        slot.histY[s] = sy;
+        slot.histZ[s] = sz;
+        slot.histPx[s] = -dz;
+        slot.histPz[s] = dx;
+      }
     }
+  }
+
+  private allocBoomerang(): BoomerangProj | null {
+    for (let i = 0; i < this.boomerangPool.length; i++) {
+      if (!this.boomerangPool[i].active) return this.boomerangPool[i];
+    }
+    return null;
   }
 
   private updateBoomerangs(
@@ -676,21 +910,37 @@ export class WeaponManager implements IWeaponManager {
     enemies: IEnemyManager,
     callbacks: WeaponUpdateCallbacks,
   ): void {
-    for (let i = this.boomerangs.length - 1; i >= 0; i--) {
-      const b = this.boomerangs[i];
+    let anyActive = false;
+    for (let i = 0; i < this.boomerangPool.length; i++) {
+      if (this.boomerangPool[i].active) {
+        anyActive = true;
+        break;
+      }
+    }
+    if (!anyActive) return;
+
+    const list = this.snapshotEnemies(enemies);
+    for (let i = 0; i < this.boomerangPool.length; i++) {
+      const b = this.boomerangPool[i];
+      if (!b.active) continue;
+
       b.age += dt;
       if (b.age >= b.maxAge) {
         this.vfx.spawnBoomerangCatchFlash(b.pos, b.tier);
-        this.scene.remove(b.mesh);
-        this.scene.remove(b.trail.mesh);
-        b.trail.dispose();
-        this.boomerangs.splice(i, 1);
+        b.active = false;
         continue;
       }
 
-      for (const [id, cd] of b.hitCooldowns) {
-        if (cd <= dt) b.hitCooldowns.delete(id);
-        else b.hitCooldowns.set(id, cd - dt);
+      // Tick hit cooldowns in-place (zero allocation)
+      for (let k = b.hitIds.length - 1; k >= 0; k--) {
+        b.hitTimers[k] -= dt;
+        if (b.hitTimers[k] <= 0) {
+          const last = b.hitIds.length - 1;
+          b.hitIds[k] = b.hitIds[last];
+          b.hitTimers[k] = b.hitTimers[last];
+          b.hitIds.pop();
+          b.hitTimers.pop();
+        }
       }
 
       const outTime = b.maxAge * 0.44;
@@ -705,9 +955,8 @@ export class WeaponManager implements IWeaponManager {
         vz = b.dir.z * forwardSpeed + b.perp.z * curveSpeed;
       } else {
         const rt = (b.age - outTime) / (b.maxAge - outTime);
-        if (!b.returning) {
-          b.returning = true;
-        }
+        if (!b.returning) b.returning = true;
+
         const toHeroX = player.pos.x - b.pos.x;
         const toHeroZ = player.pos.z - b.pos.z;
         const dist = Math.hypot(toHeroX, toHeroZ) || 0.001;
@@ -718,13 +967,9 @@ export class WeaponManager implements IWeaponManager {
         vx = nx * returnSpeed - nz * spiral;
         vz = nz * returnSpeed + nx * spiral;
 
-        // Catch boomerang cleanly near hero with catch-flash aftermath ring!
         if (rt > 0.45 && dist < 1.2) {
           this.vfx.spawnBoomerangCatchFlash(player.pos, b.tier);
-          this.scene.remove(b.mesh);
-          this.scene.remove(b.trail.mesh);
-          b.trail.dispose();
-          this.boomerangs.splice(i, 1);
+          b.active = false;
           continue;
         }
       }
@@ -732,19 +977,45 @@ export class WeaponManager implements IWeaponManager {
       b.pos.x += vx * dt;
       b.pos.z += vz * dt;
       b.pos.y = this.getGroundHeight(b.pos.x, b.pos.z) + 1.1;
-      b.mesh.position.copy(b.pos);
-      b.mesh.rotation.y += dt * (b.evolved ? 22 : 16);
-      b.trail.update(b.pos, vx, vz, dt);
+      b.yaw += dt * (b.evolved ? 22 : 16);
 
-      const list = enemies.getEnemies().slice();
+      // Advance ribbon trail history
+      b.trailTime += dt;
+      const tLen = Math.hypot(vx, vz);
+      const perpX = tLen > 0.001 ? -vz / tLen : b.histPx[BOOMERANG_TRAIL_SEGS - 1];
+      const perpZ = tLen > 0.001 ? vx / tLen : b.histPz[BOOMERANG_TRAIL_SEGS - 1];
+      b.trailSampleTimer += dt;
+      if (b.trailSampleTimer >= 0.018) {
+        b.trailSampleTimer = 0;
+        for (let s = 0; s < BOOMERANG_TRAIL_SEGS - 1; s++) {
+          b.histX[s] = b.histX[s + 1];
+          b.histY[s] = b.histY[s + 1];
+          b.histZ[s] = b.histZ[s + 1];
+          b.histPx[s] = b.histPx[s + 1];
+          b.histPz[s] = b.histPz[s + 1];
+        }
+      }
+      b.histX[BOOMERANG_TRAIL_SEGS - 1] = b.pos.x;
+      b.histY[BOOMERANG_TRAIL_SEGS - 1] = b.pos.y;
+      b.histZ[BOOMERANG_TRAIL_SEGS - 1] = b.pos.z;
+      b.histPx[BOOMERANG_TRAIL_SEGS - 1] = perpX;
+      b.histPz[BOOMERANG_TRAIL_SEGS - 1] = perpZ;
+
+      this.vfx.submitBoomerang(b.tier, b.pos, b.yaw, b.scale);
+      this.vfx.submitBoomerangTrail(
+        b.histX, b.histY, b.histZ, b.histPx, b.histPz,
+        b.trailHalfWidth, b.tier, b.trailTime,
+      );
+
       for (let j = 0; j < list.length; j++) {
         const e = list[j];
-        if (!e.alive || b.hitCooldowns.has(e.id)) continue;
+        if (!e.alive || this.hasCooldownId(b.hitIds, e.id)) continue;
         const dx = e.pos.x - b.pos.x;
         const dz = e.pos.z - b.pos.z;
         const hitR = b.radius + e.radius;
         if (dx * dx + dz * dz <= hitR * hitR) {
-          b.hitCooldowns.set(e.id, 0.28);
+          b.hitIds.push(e.id);
+          b.hitTimers.push(0.28);
           const isCrit = rng() < b.critChance;
           const dmg = b.damage * (isCrit ? 1.75 : 1.0);
           TMP_DIR.set(vx, 0, vz);
@@ -758,8 +1029,6 @@ export class WeaponManager implements IWeaponManager {
 
   // =========================================================================
   // 3. SHEIKAH REMOTE BOMBS -> ANCIENT CORE BARRAGE
-  //    Lob -> Anticipation priming pulse (accelerating cyan rune flashes + inward charge ring)
-  //        -> Impact (hot HDR core + ground shockwave + billowing soft smoke puffs) -> Aftermath (scorch + embers)
   // =========================================================================
   private fireBomb(
     rt: WeaponRuntime,
@@ -774,6 +1043,9 @@ export class WeaponManager implements IWeaponManager {
     callbacks.onWeaponSfx('bombThrow');
 
     for (let i = 0; i < count; i++) {
+      const slot = this.allocBomb();
+      if (!slot) break;
+
       let targetX: number;
       let targetZ: number;
       if (i < clusters.length) {
@@ -787,40 +1059,45 @@ export class WeaponManager implements IWeaponManager {
       }
 
       const targetY = this.getGroundHeight(targetX, targetZ);
-      const startPos = new THREE.Vector3(player.pos.x, player.pos.y + 1.35, player.pos.z);
-      const targetPos = new THREE.Vector3(targetX, targetY, targetZ);
-
-      const mesh = this.vfx.createBombMesh(rt.evolved, tier);
-      mesh.position.copy(startPos);
-      this.scene.add(mesh);
-
       const blastRadius = spec.area * player.areaMult;
-      const targetVisual = this.vfx.createBombTargetVisual(targetPos, blastRadius, tier);
-      this.scene.add(targetVisual.group);
-
-      // Split total duration cleanly into lob flight + unmistakable ground priming pulse
       const totalDur = spec.duration + i * 0.08;
       const primeTime = Math.max(0.22, totalDur * 0.32);
       const flightTime = Math.max(0.28, totalDur - primeTime);
 
-      this.bombs.push({
-        mesh,
-        targetVisual,
-        startPos,
-        targetPos,
-        age: 0,
-        flightTime,
-        primeTime,
-        arcHeight: 3.8 + rng() * 1.1,
-        blastRadius,
-        damage: spec.damage * player.might,
-        knockback: spec.knockback,
-        critChance: spec.critChance,
-        evolved: rt.evolved,
-        tier,
-        chainCount: spec.chainCount ?? 0,
-      });
+      slot.active = true;
+      slot.startPos.set(player.pos.x, player.pos.y + 1.35, player.pos.z);
+      slot.targetPos.set(targetX, targetY, targetZ);
+      slot.curPos.copy(slot.startPos);
+      slot.rotX = 0;
+      slot.rotY = 0;
+      slot.runeYaw = 0;
+      slot.pulseRot = 0;
+      slot.age = 0;
+      slot.flightTime = flightTime;
+      slot.primeTime = primeTime;
+      slot.arcHeight = 3.8 + rng() * 1.1;
+      slot.blastRadius = blastRadius;
+      slot.damage = spec.damage * player.might;
+      slot.knockback = spec.knockback;
+      slot.critChance = spec.critChance;
+      slot.evolved = rt.evolved;
+      slot.tier = tier;
+      slot.chainCount = spec.chainCount ?? 0;
     }
+  }
+
+  private allocBomb(): BombProj | null {
+    for (let i = 0; i < this.bombPool.length; i++) {
+      if (!this.bombPool[i].active) return this.bombPool[i];
+    }
+    return null;
+  }
+
+  private allocDelayedExplosion(): DelayedExplosion | null {
+    for (let i = 0; i < this.delayedExplosionPool.length; i++) {
+      if (!this.delayedExplosionPool[i].active) return this.delayedExplosionPool[i];
+    }
+    return null;
   }
 
   private updateBombs(
@@ -828,91 +1105,78 @@ export class WeaponManager implements IWeaponManager {
     enemies: IEnemyManager,
     callbacks: WeaponUpdateCallbacks,
   ): void {
-    for (let i = this.bombs.length - 1; i >= 0; i--) {
-      const b = this.bombs[i];
+    for (let i = 0; i < this.bombPool.length; i++) {
+      const b = this.bombPool[i];
+      if (!b.active) continue;
+
       b.age += dt;
       const totalTime = b.flightTime + b.primeTime;
 
       if (b.age < b.flightTime) {
-        // Phase A: Parabolic lob arc to target
         const t = b.age / b.flightTime;
-        b.mesh.position.lerpVectors(b.startPos, b.targetPos, t);
-        b.mesh.position.y += 4 * b.arcHeight * t * (1 - t) + 0.42 * t;
-        b.mesh.rotation.x += dt * 7.5;
-        b.mesh.rotation.y += dt * 6.0;
+        b.curPos.lerpVectors(b.startPos, b.targetPos, t);
+        b.curPos.y += 4 * b.arcHeight * t * (1 - t) + 0.42 * t;
+        b.rotX += dt * 7.5;
+        b.rotY += dt * 6.0;
+        b.runeYaw += dt * 2.2;
 
-        const runeScale = b.blastRadius * (0.42 + t * 0.52);
-        b.targetVisual.runeRing.scale.set(runeScale, 1, runeScale);
-        b.targetVisual.runeRing.rotation.y += dt * 2.2;
-        b.targetVisual.runeMat.opacity = 0.25 + t * 0.35;
-        b.targetVisual.chargeMat.opacity = 0;
+        this.vfx.submitBomb(
+          b.tier,
+          b.curPos.x, b.curPos.y, b.curPos.z,
+          b.rotX, b.rotY, 1, 1, 1,
+          0, 0, 0,
+          b.targetPos.x, b.targetPos.y, b.targetPos.z,
+          b.runeYaw, b.blastRadius * (0.42 + t * 0.52), 0.25 + t * 0.35,
+          b.blastRadius, 0,
+        );
       } else if (b.age < totalTime) {
-        // Phase B (Anticipation): Landed priming pulse with accelerating cyan rune flashes + inward charge ring!
         const p = (b.age - b.flightTime) / b.primeTime;
         const accelFlash = 0.5 + 0.5 * Math.sin(p * p * 38.0);
 
-        b.mesh.position.set(b.targetPos.x, b.targetPos.y + 0.44 + accelFlash * 0.08, b.targetPos.z);
-        b.mesh.rotation.y += dt * (8.0 + p * 18.0);
+        b.curPos.set(b.targetPos.x, b.targetPos.y + 0.44 + accelFlash * 0.08, b.targetPos.z);
+        b.rotY += dt * (8.0 + p * 18.0);
+        b.runeYaw += dt * (4.5 + p * 9.0);
+        b.pulseRot += dt * 6.0;
+
         const squash = 1.0 + accelFlash * (0.20 + p * 0.16);
-        b.mesh.scale.set(squash, 1.0 + (1 - accelFlash) * 0.12, squash);
-
-        // Bright accelerating star-flash pulse on bomb rune core
-        const pulseSprite = b.mesh.userData.pulseSprite as THREE.Sprite | undefined;
-        const pulseMat = b.mesh.userData.pulseMat as THREE.SpriteMaterial | undefined;
-        if (pulseSprite && pulseMat) {
-          const ps = (0.75 + p * 1.45) * (0.55 + accelFlash * 0.85);
-          pulseSprite.scale.set(ps, ps, 1);
-          pulseMat.opacity = Math.min(1, 0.45 + accelFlash * 0.55);
-          pulseMat.rotation += dt * 6.0;
-        }
-
-        // Ground rune reticle pulses brighter and spins faster
-        b.targetVisual.runeRing.scale.set(b.blastRadius * 0.96, 1, b.blastRadius * 0.96);
-        b.targetVisual.runeRing.rotation.y += dt * (4.5 + p * 9.0);
-        b.targetVisual.runeMat.opacity = 0.58 + accelFlash * 0.42;
-
-        // Inward-collapsing anticipation charge ring converging into bomb core
+        const sy = 1.0 + (1 - accelFlash) * 0.12;
+        const ps = (0.75 + p * 1.45) * (0.55 + accelFlash * 0.85);
+        const pulseOp = Math.min(1, 0.45 + accelFlash * 0.55);
         const inward = b.blastRadius * Math.max(0.12, 1.04 - p * 0.92);
-        b.targetVisual.chargeRing.scale.set(inward, 1, inward);
-        b.targetVisual.chargeMat.opacity = 0.45 + p * 0.55;
-      } else {
-        // Phase C (Impact): Detonate!
-        this.disposeOwnedMeshMats(b.mesh);
-        this.scene.remove(b.mesh);
-        this.scene.remove(b.targetVisual.group);
-        b.targetVisual.dispose();
-        this.bombs.splice(i, 1);
 
-        this.detonateBomb(
-          b.targetPos,
-          b.blastRadius,
-          b.damage,
-          b.knockback,
-          b.critChance,
-          b.evolved,
+        this.vfx.submitBomb(
           b.tier,
-          enemies,
-          callbacks,
+          b.curPos.x, b.curPos.y, b.curPos.z,
+          0, b.rotY, squash, sy, squash,
+          ps, pulseOp, b.pulseRot,
+          b.targetPos.x, b.targetPos.y, b.targetPos.z,
+          b.runeYaw, b.blastRadius * 0.96, 0.58 + accelFlash * 0.42,
+          inward, 0.45 + p * 0.55,
+        );
+      } else {
+        b.active = false;
+        this.detonateBomb(
+          b.targetPos, b.blastRadius, b.damage, b.knockback,
+          b.critChance, b.evolved, b.tier, enemies, callbacks,
         );
 
-        // Evolved Ancient Core Barrage: chained cluster secondary detonations!
         if (b.evolved && b.chainCount > 0) {
           for (let c = 0; c < b.chainCount; c++) {
+            const ex = this.allocDelayedExplosion();
+            if (!ex) break;
             const ang = (c / b.chainCount) * Math.PI * 2 + rng() * 0.5;
             const dist = b.blastRadius * 0.68;
             const cx = b.targetPos.x + Math.cos(ang) * dist;
             const cz = b.targetPos.z + Math.sin(ang) * dist;
-            const cy = this.getGroundHeight(cx, cz);
-            this.delayedExplosions.push({
-              pos: new THREE.Vector3(cx, cy, cz),
-              delay: 0.2 + c * 0.08,
-              radius: b.blastRadius * 0.66,
-              damage: b.damage * 0.65,
-              knockback: b.knockback * 0.78,
-              critChance: b.critChance,
-              evolved: true,
-              tier: 3,
-            });
+            ex.active = true;
+            ex.pos.set(cx, this.getGroundHeight(cx, cz), cz);
+            ex.delay = 0.2 + c * 0.08;
+            ex.radius = b.blastRadius * 0.66;
+            ex.damage = b.damage * 0.65;
+            ex.knockback = b.knockback * 0.78;
+            ex.critChance = b.critChance;
+            ex.evolved = true;
+            ex.tier = 3;
           }
         }
       }
@@ -924,21 +1188,15 @@ export class WeaponManager implements IWeaponManager {
     enemies: IEnemyManager,
     callbacks: WeaponUpdateCallbacks,
   ): void {
-    for (let i = this.delayedExplosions.length - 1; i >= 0; i--) {
-      const ex = this.delayedExplosions[i];
+    for (let i = 0; i < this.delayedExplosionPool.length; i++) {
+      const ex = this.delayedExplosionPool[i];
+      if (!ex.active) continue;
       ex.delay -= dt;
       if (ex.delay <= 0) {
-        this.delayedExplosions.splice(i, 1);
+        ex.active = false;
         this.detonateBomb(
-          ex.pos,
-          ex.radius,
-          ex.damage,
-          ex.knockback,
-          ex.critChance,
-          ex.evolved,
-          ex.tier,
-          enemies,
-          callbacks,
+          ex.pos, ex.radius, ex.damage, ex.knockback,
+          ex.critChance, ex.evolved, ex.tier, enemies, callbacks,
         );
       }
     }
@@ -963,14 +1221,13 @@ export class WeaponManager implements IWeaponManager {
     const isCrit = rng() < critChance;
     const effDmg = damage * (isCrit ? 1.75 : 1.0);
     const hits = enemies.damageArea(center, radius, effDmg, knockback, isCrit);
-    for (const hit of hits) {
-      this.processHitResult('bomb', hit, evolved ? 0xffa438 : 0x48e8ff, callbacks);
+    for (let i = 0; i < hits.length; i++) {
+      this.processHitResult('bomb', hits[i], evolved ? 0xffa438 : 0x48e8ff, callbacks);
     }
   }
 
   // =========================================================================
-  // 4. SPIRIT ORBITERS -> GUARDIAN SENTINELS (AEGIS OF THE FOUR CHAMPIONS)
-  //    Angular Sheikah prism/shield silhouettes -> Tier 2 rotating cyan rune halo -> Tier 3 Guardian mini-turrets + energy arcs
+  // 4. SPIRIT ORBITERS -> GUARDIAN SENTINELS
   // =========================================================================
   private updateOrbiterSystem(
     dt: number,
@@ -981,12 +1238,18 @@ export class WeaponManager implements IWeaponManager {
     enemies: IEnemyManager,
     callbacks: WeaponUpdateCallbacks,
   ): void {
-    for (const [id, cd] of this.orbiterHitCooldowns) {
-      if (cd <= dt) this.orbiterHitCooldowns.delete(id);
-      else this.orbiterHitCooldowns.set(id, cd - dt);
+    for (let k = this.orbiterHitIds.length - 1; k >= 0; k--) {
+      this.orbiterHitTimers[k] -= dt;
+      if (this.orbiterHitTimers[k] <= 0) {
+        const last = this.orbiterHitIds.length - 1;
+        this.orbiterHitIds[k] = this.orbiterHitIds[last];
+        this.orbiterHitTimers[k] = this.orbiterHitTimers[last];
+        this.orbiterHitIds.pop();
+        this.orbiterHitTimers.pop();
+      }
     }
 
-    const totalOrbs = spec.count + player.bonusProjectiles;
+    const totalOrbs = Math.min(MAX_ORBITERS, spec.count + player.bonusProjectiles);
     const tier = getWeaponTier(rt.level, rt.evolved);
 
     if (rt.evolved) {
@@ -1008,26 +1271,14 @@ export class WeaponManager implements IWeaponManager {
       }
     }
 
-    // Rebuild orbiter meshes if count, evolved state, OR visual tier (Lv 4+ upgrade) changed!
-    if (
-      this.orbiterDirty ||
-      totalOrbs !== this.orbiterLastCount ||
-      rt.evolved !== this.orbiterLastEvolved ||
-      tier !== this.orbiterLastTier
-    ) {
-      this.rebuildOrbiters(totalOrbs, rt.evolved, tier);
-      this.orbiterDirty = false;
-      this.orbiterLastCount = totalOrbs;
-      this.orbiterLastEvolved = rt.evolved;
-      this.orbiterLastTier = tier;
+    if (totalOrbs !== this.orbiterCount) {
+      this.orbiterCount = totalOrbs;
+      for (let i = 0; i < totalOrbs; i++) {
+        this.orbiterNodes[i].angleOffset = (i / Math.max(1, totalOrbs)) * Math.PI * 2;
+      }
     }
 
-    if (!this.orbiterActive) {
-      for (const node of this.orbiterNodes) {
-        node.mesh.visible = false;
-      }
-      return;
-    }
+    if (!this.orbiterActive || this.orbiterCount <= 0) return;
 
     this.orbiterAngle += spec.speed * dt;
     this.guardianArcTimer = Math.max(0, this.guardianArcTimer - dt);
@@ -1039,39 +1290,30 @@ export class WeaponManager implements IWeaponManager {
       scaleAnim = Math.max(0.1, this.orbiterActiveTimer / 0.25);
     }
 
-    const list = enemies.getEnemies().slice();
+    const list = this.snapshotEnemies(enemies);
 
-    for (let i = 0; i < this.orbiterNodes.length; i++) {
+    for (let i = 0; i < this.orbiterCount; i++) {
       const node = this.orbiterNodes[i];
-      node.mesh.visible = true;
       const ang = this.orbiterAngle + node.angleOffset;
       const ox = player.pos.x + Math.cos(ang) * orbitRadius;
       const oz = player.pos.z + Math.sin(ang) * orbitRadius;
       const oy = this.getGroundHeight(ox, oz) + 1.15 + Math.sin(elapsed * 5 + i) * 0.16;
+      const yaw = -ang + Math.PI * 0.5;
+      node.pos.set(ox, oy, oz);
+      node.runeHaloYaw += dt * (tier === 3 ? 5.2 : 3.8);
 
-      node.mesh.position.set(ox, oy, oz);
-      node.mesh.rotation.y = -ang + Math.PI * 0.5;
-      node.mesh.scale.setScalar(scaleAnim);
+      const trailProgress = (elapsed * 1.4 + i * 0.25) % 1.0;
+      this.vfx.submitOrbiter(tier, i, ox, oy, oz, yaw, scaleAnim, node.runeHaloYaw, trailProgress);
 
-      // Animate Tier 2+ inner rotating Sheikah rune halo & trail shimmer
-      const runeHalo = node.mesh.userData.runeHalo as THREE.Mesh | undefined;
-      if (runeHalo) {
-        runeHalo.rotation.y += dt * (tier === 3 ? 5.2 : 3.8);
-      }
-      const trailMat = node.mesh.userData.trailMat as THREE.ShaderMaterial | undefined;
-      if (trailMat) {
-        trailMat.uniforms.uProgress.value = (elapsed * 1.4 + i * 0.25) % 1.0;
-      }
-
-      // Hit enemies touching this orbiter
       for (let j = 0; j < list.length; j++) {
         const e = list[j];
-        if (!e.alive || this.orbiterHitCooldowns.has(e.id)) continue;
+        if (!e.alive || this.hasCooldownId(this.orbiterHitIds, e.id)) continue;
         const dx = e.pos.x - ox;
         const dz = e.pos.z - oz;
         const hitR = orbHitRadius + e.radius;
         if (dx * dx + dz * dz <= hitR * hitR) {
-          this.orbiterHitCooldowns.set(e.id, rt.evolved ? 0.24 : 0.34);
+          this.orbiterHitIds.push(e.id);
+          this.orbiterHitTimers.push(rt.evolved ? 0.24 : 0.34);
           const isCrit = rng() < spec.critChance;
           const dmg = spec.damage * player.might * (isCrit ? 1.75 : 1.0);
           TMP_DIR.set(e.pos.x - player.pos.x, 0, e.pos.z - player.pos.z);
@@ -1082,7 +1324,7 @@ export class WeaponManager implements IWeaponManager {
           }
           this.vfx.spawnOrbiterImpactSpark(hit.hitPos, tier);
           if (tier === 3 && this.guardianArcTimer <= 0) {
-            this.vfx.spawnGuardianArc(node.mesh.position, hit.hitPos);
+            this.vfx.spawnGuardianArc(node.pos, hit.hitPos);
             this.guardianArcTimer = 0.16;
           }
           this.processHitResult('orbiter', hit, tier === 3 ? 0xffaa38 : 0x3ad6ff, callbacks, true);
@@ -1090,16 +1332,16 @@ export class WeaponManager implements IWeaponManager {
       }
     }
 
-    // Evolved Guardian Sentinels: periodic cyan-orange energy arcs zapping nearby enemies!
-    if (tier === 3 && this.guardianArcTimer <= 0 && this.orbiterNodes.length > 0 && list.length > 0) {
-      const node = this.orbiterNodes[Math.floor(elapsed * 4) % this.orbiterNodes.length];
+    // Evolved Guardian Sentinels: periodic cyan-orange energy arcs zapping nearby enemies
+    if (tier === 3 && this.guardianArcTimer <= 0 && this.orbiterCount > 0 && list.length > 0) {
+      const node = this.orbiterNodes[Math.floor(elapsed * 4) % this.orbiterCount];
       let nearest: EnemyInstance | null = null;
       let bestSq = 4.6 * 4.6;
       for (let j = 0; j < list.length; j++) {
         const e = list[j];
         if (!e.alive) continue;
-        const dx = e.pos.x - node.mesh.position.x;
-        const dz = e.pos.z - node.mesh.position.z;
+        const dx = e.pos.x - node.pos.x;
+        const dz = e.pos.z - node.pos.z;
         const dSq = dx * dx + dz * dz;
         if (dSq < bestSq) {
           bestSq = dSq;
@@ -1108,34 +1350,14 @@ export class WeaponManager implements IWeaponManager {
       }
       if (nearest) {
         TMP_ARC_TARGET.set(nearest.pos.x, nearest.pos.y + 0.9, nearest.pos.z);
-        this.vfx.spawnGuardianArc(node.mesh.position, TMP_ARC_TARGET);
+        this.vfx.spawnGuardianArc(node.pos, TMP_ARC_TARGET);
         this.guardianArcTimer = 0.32;
       }
     }
   }
 
-  private rebuildOrbiters(count: number, evolved: boolean, tier: WeaponTier): void {
-    for (const node of this.orbiterNodes) {
-      this.scene.remove(node.mesh);
-      this.disposeOwnedMeshMats(node.mesh);
-    }
-    this.orbiterNodes.length = 0;
-
-    for (let i = 0; i < count; i++) {
-      const mesh = this.vfx.createOrbiterMesh(evolved, i, tier);
-      this.scene.add(mesh);
-      this.orbiterNodes.push({
-        mesh,
-        angleOffset: (i / count) * Math.PI * 2,
-      });
-    }
-  }
-
   // =========================================================================
   // 5. THUNDERHELM CONDUIT -> URBOSA'S FURY
-  //    Anticipation (0.10s Sheikah strike reticle + vertical pre-charge flicker)
-  //    -> Impact (3D fractal bolt + side forks / royal gold-violet pillar + ground flare + crackle ring)
-  //    -> Aftermath (lingering ground crackles & wisps)
   // =========================================================================
   private fireLightning(
     rt: WeaponRuntime,
@@ -1154,24 +1376,31 @@ export class WeaponManager implements IWeaponManager {
     for (let s = 0; s < nearby.length; s++) {
       const primary = nearby[s];
       if (!primary.alive) continue;
+      const slot = this.allocPendingLightning();
+      if (!slot) break;
 
-      const strikePos = primary.pos.clone();
       const delay = 0.10 + s * 0.025;
-      this.vfx.spawnLightningAnticipation(strikePos, strikeRadius, tier, delay);
+      slot.active = true;
+      slot.delay = delay;
+      slot.strikePos.copy(primary.pos);
+      slot.strikeRadius = strikeRadius;
+      slot.damage = spec.damage * player.might;
+      slot.knockback = spec.knockback;
+      slot.critChance = spec.critChance;
+      slot.chainCount = chainCount;
+      slot.evolved = rt.evolved;
+      slot.tier = tier;
+      slot.playAudio = s === 0;
 
-      this.pendingLightningStrikes.push({
-        delay,
-        strikePos,
-        strikeRadius,
-        damage: spec.damage * player.might,
-        knockback: spec.knockback,
-        critChance: spec.critChance,
-        chainCount,
-        evolved: rt.evolved,
-        tier,
-        playAudio: s === 0,
-      });
+      this.vfx.spawnLightningAnticipation(slot.strikePos, strikeRadius, tier, delay);
     }
+  }
+
+  private allocPendingLightning(): PendingLightningStrike | null {
+    for (let i = 0; i < this.pendingLightningPool.length; i++) {
+      if (!this.pendingLightningPool[i].active) return this.pendingLightningPool[i];
+    }
+    return null;
   }
 
   private updatePendingLightningStrikes(
@@ -1179,12 +1408,13 @@ export class WeaponManager implements IWeaponManager {
     enemies: IEnemyManager,
     callbacks: WeaponUpdateCallbacks,
   ): void {
-    for (let i = this.pendingLightningStrikes.length - 1; i >= 0; i--) {
-      const s = this.pendingLightningStrikes[i];
+    for (let i = 0; i < this.pendingLightningPool.length; i++) {
+      const s = this.pendingLightningPool[i];
+      if (!s.active) continue;
       s.delay -= dt;
       if (s.delay > 0) continue;
 
-      this.pendingLightningStrikes.splice(i, 1);
+      s.active = false;
 
       if (s.playAudio) {
         callbacks.onWeaponSfx('lightning');
@@ -1197,37 +1427,36 @@ export class WeaponManager implements IWeaponManager {
       const isCrit = rng() < s.critChance;
       const dmg = s.damage * (isCrit ? 1.85 : 1.0);
       const hits = enemies.damageArea(s.strikePos, s.strikeRadius, dmg, s.knockback, isCrit);
-      const chainedSet = new Set<number>();
+      this.scratchChainSet.clear();
 
-      for (const hit of hits) {
-        chainedSet.add(hit.enemy.id);
-        this.processHitResult('lightning', hit, s.evolved ? 0xffe45c : 0x70f4ff, callbacks);
+      for (let h = 0; h < hits.length; h++) {
+        this.scratchChainSet.add(hits[h].enemy.id);
+        this.processHitResult('lightning', hits[h], s.evolved ? 0xffe45c : 0x70f4ff, callbacks);
       }
 
-      // Chain lightning arcs leaping to nearby unhit enemies!
-      let prevPos = new THREE.Vector3(s.strikePos.x, s.strikePos.y + 1.1, s.strikePos.z);
+      // Chain lightning arcs leaping to nearby unhit enemies
+      this.scratchPrevPos.set(s.strikePos.x, s.strikePos.y + 1.1, s.strikePos.z);
+      const allEnemies = enemies.getEnemies();
       for (let c = 0; c < s.chainCount; c++) {
-        const nextEnemy = this.findNearestUnvisited(prevPos, enemies.getEnemies(), chainedSet, 7.5);
+        const nextEnemy = this.findNearestUnvisited(this.scratchPrevPos, allEnemies, this.scratchChainSet, 7.5);
         if (!nextEnemy) break;
 
-        chainedSet.add(nextEnemy.id);
-        const nextPos = new THREE.Vector3(nextEnemy.pos.x, nextEnemy.pos.y + 1.1, nextEnemy.pos.z);
-        this.vfx.spawnChainArc(prevPos, nextPos, s.evolved, s.tier);
+        this.scratchChainSet.add(nextEnemy.id);
+        this.scratchNextPos.set(nextEnemy.pos.x, nextEnemy.pos.y + 1.1, nextEnemy.pos.z);
+        this.vfx.spawnChainArc(this.scratchPrevPos, this.scratchNextPos, s.evolved, s.tier);
 
         const chainCrit = rng() < s.critChance * 0.8;
         const chainDmg = s.damage * (s.evolved ? 0.85 : 0.68) * (chainCrit ? 1.75 : 1.0);
-        TMP_DIR.subVectors(nextPos, prevPos);
+        TMP_DIR.subVectors(this.scratchNextPos, this.scratchPrevPos);
         const chainHit = enemies.damageEnemy(nextEnemy, chainDmg, TMP_DIR, s.knockback * 0.6, chainCrit);
         this.processHitResult('lightning', chainHit, s.evolved ? 0xc080ff : 0x70f0ff, callbacks);
-        prevPos = nextPos;
+        this.scratchPrevPos.copy(this.scratchNextPos);
       }
     }
   }
 
   // =========================================================================
-  // 6. KOROK LEAF WHIRLWIND -> REVALI'S TEMPEST (HURRICANE)
-  //    Anticipation (ground updraft ring) -> Sustain (multi-tier helical ribbons + leaves/feathers)
-  //    -> Aftermath (dissipating breeze wisps)
+  // 6. KOROK LEAF WHIRLWIND -> REVALI'S TEMPEST
   // =========================================================================
   private fireWhirlwind(
     rt: WeaponRuntime,
@@ -1243,6 +1472,9 @@ export class WeaponManager implements IWeaponManager {
 
     const radius = spec.area * player.areaMult;
     for (let i = 0; i < count; i++) {
+      const slot = this.allocWhirlwind();
+      if (!slot) break;
+
       let ang: number;
       if (i < targets.length) {
         ang = Math.atan2(targets[i].pos.x - player.pos.x, targets[i].pos.z - player.pos.z);
@@ -1250,35 +1482,36 @@ export class WeaponManager implements IWeaponManager {
         ang = player.facingAngle + (i / Math.max(1, count)) * Math.PI * 2;
       }
 
-      const startPos = new THREE.Vector3(
-        player.pos.x + Math.sin(ang) * 1.4,
-        this.getGroundHeight(player.pos.x, player.pos.z),
-        player.pos.z + Math.cos(ang) * 1.4,
-      );
+      const sx = player.pos.x + Math.sin(ang) * 1.4;
+      const sz = player.pos.z + Math.cos(ang) * 1.4;
+      const sy = this.getGroundHeight(sx, sz);
 
-      // Anticipation ground updraft ring
-      this.vfx.spawnWhirlwindUpdraft(startPos, radius, tier);
+      slot.active = true;
+      slot.pos.set(sx, sy, sz);
+      slot.vel.set(Math.sin(ang) * spec.speed, 0, Math.cos(ang) * spec.speed);
+      slot.outerYaw = 0;
+      slot.innerYaw = 0;
+      slot.leafOrbitYaw = 0;
+      slot.turnRate = (i % 2 === 0 ? 1 : -1) * (rt.evolved ? 0.52 : 0.36);
+      slot.radius = radius;
+      slot.damage = spec.damage * player.might;
+      slot.knockback = spec.knockback;
+      slot.critChance = spec.critChance;
+      slot.evolved = rt.evolved;
+      slot.tier = tier;
+      slot.age = 0;
+      slot.maxAge = spec.duration;
+      slot.tickTimer = 0.05;
 
-      const visual = this.vfx.createWhirlwindMesh(radius, rt.evolved, tier);
-      visual.group.position.copy(startPos);
-      this.scene.add(visual.group);
-
-      this.whirlwinds.push({
-        visual,
-        pos: startPos,
-        vel: new THREE.Vector3(Math.sin(ang) * spec.speed, 0, Math.cos(ang) * spec.speed),
-        turnRate: (i % 2 === 0 ? 1 : -1) * (rt.evolved ? 0.52 : 0.36),
-        radius,
-        damage: spec.damage * player.might,
-        knockback: spec.knockback,
-        critChance: spec.critChance,
-        evolved: rt.evolved,
-        tier,
-        age: 0,
-        maxAge: spec.duration,
-        tickTimer: 0.05,
-      });
+      this.vfx.spawnWhirlwindUpdraft(slot.pos, radius, tier);
     }
+  }
+
+  private allocWhirlwind(): WhirlwindProj | null {
+    for (let i = 0; i < this.whirlwindPool.length; i++) {
+      if (!this.whirlwindPool[i].active) return this.whirlwindPool[i];
+    }
+    return null;
   }
 
   private updateWhirlwinds(
@@ -1287,14 +1520,24 @@ export class WeaponManager implements IWeaponManager {
     enemies: IEnemyManager,
     callbacks: WeaponUpdateCallbacks,
   ): void {
-    for (let i = this.whirlwinds.length - 1; i >= 0; i--) {
-      const w = this.whirlwinds[i];
+    let anyActive = false;
+    for (let i = 0; i < this.whirlwindPool.length; i++) {
+      if (this.whirlwindPool[i].active) {
+        anyActive = true;
+        break;
+      }
+    }
+    if (!anyActive) return;
+
+    let list: EnemyInstance[] | null = null;
+    for (let i = 0; i < this.whirlwindPool.length; i++) {
+      const w = this.whirlwindPool[i];
+      if (!w.active) continue;
+
       w.age += dt;
       if (w.age >= w.maxAge) {
         this.vfx.spawnWhirlwindAftermath(w.pos, w.radius, w.tier);
-        this.scene.remove(w.visual.group);
-        w.visual.dispose();
-        this.whirlwinds.splice(i, 1);
+        w.active = false;
         continue;
       }
 
@@ -1307,19 +1550,24 @@ export class WeaponManager implements IWeaponManager {
       w.pos.x += w.vel.x * dt;
       w.pos.z += w.vel.z * dt;
       w.pos.y = this.getGroundHeight(w.pos.x, w.pos.z);
-      w.visual.group.position.copy(w.pos);
 
       const rem = w.maxAge - w.age;
       const lifeScale = rem < 0.45 ? Math.max(0.05, rem / 0.45) : Math.min(1, w.age / 0.22);
-      w.visual.group.scale.setScalar(lifeScale);
-      w.visual.update(dt, elapsed, lifeScale);
+      w.outerYaw += dt * (w.tier === 3 ? 9.5 : 7.0);
+      w.innerYaw -= dt * (w.tier === 3 ? 12.2 : 9.2);
+      w.leafOrbitYaw += dt * (w.tier === 3 ? 8.8 : 6.8);
+
+      this.vfx.submitWhirlwind(
+        w.tier, w.pos.x, w.pos.y, w.pos.z,
+        w.radius, lifeScale, w.outerYaw, w.innerYaw, w.leafOrbitYaw, elapsed,
+      );
 
       w.tickTimer -= dt;
       if (w.tickTimer <= 0) {
         w.tickTimer = w.evolved ? 0.2 : 0.25;
         callbacks.onPropAreaHit?.(w.pos, w.radius);
 
-        const list = enemies.getEnemies().slice();
+        if (!list) list = this.snapshotEnemies(enemies);
         for (let j = 0; j < list.length; j++) {
           const e = list[j];
           if (!e.alive) continue;
@@ -1342,8 +1590,15 @@ export class WeaponManager implements IWeaponManager {
   }
 
   // =========================================================================
-  // HIT PROCESSING, DAMAGE STATS & TARGETING HELPERS
+  // HIT PROCESSING & ZERO-ALLOC TARGETING HELPERS
   // =========================================================================
+  private hasCooldownId(ids: number[], id: number): boolean {
+    for (let i = 0; i < ids.length; i++) {
+      if (ids[i] === id) return true;
+    }
+    return false;
+  }
+
   private processHitResult(
     weaponId: WeaponId,
     result: EnemyHitResult,
@@ -1354,20 +1609,18 @@ export class WeaponManager implements IWeaponManager {
     if (result.actualDamage <= 0) return;
 
     const rt = this.weapons.get(weaponId);
-    if (rt) {
-      rt.totalDamage += result.actualDamage;
-    }
+    if (rt) rt.totalDamage += result.actualDamage;
 
     if (!skipSpark) {
       this.vfx.spawnHitSpark(result.hitPos, sparkColor, result.isCrit);
     }
 
-    callbacks.onDamageNumber({
-      worldPos: result.hitPos,
-      amount: result.actualDamage,
-      isCrit: result.isCrit,
-      color: result.isCrit ? '#ffe14d' : undefined,
-    });
+    this.scratchDamageEvt.worldPos = result.hitPos;
+    this.scratchDamageEvt.amount = result.actualDamage;
+    this.scratchDamageEvt.isCrit = result.isCrit;
+    this.scratchDamageEvt.isHeal = false;
+    this.scratchDamageEvt.color = result.isCrit ? '#ffe14d' : undefined;
+    callbacks.onDamageNumber(this.scratchDamageEvt);
 
     if (this.hitSfxCooldown <= 0) {
       callbacks.onWeaponSfx(result.isCrit ? 'critHit' : 'enemyHit');
@@ -1386,11 +1639,6 @@ export class WeaponManager implements IWeaponManager {
     }
   }
 
-  private disposeOwnedMeshMats(obj: THREE.Object3D): void {
-    const mats = obj.userData.ownedMats as THREE.Material[] | undefined;
-    mats?.forEach((m) => m.dispose());
-  }
-
   private findNearestEnemies(
     origin: THREE.Vector3,
     list: readonly EnemyInstance[],
@@ -1398,7 +1646,7 @@ export class WeaponManager implements IWeaponManager {
     maxRange: number,
   ): EnemyInstance[] {
     const maxSq = maxRange * maxRange;
-    const candidates: Array<{ enemy: EnemyInstance; dSq: number }> = [];
+    let candCount = 0;
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
       if (!e.alive) continue;
@@ -1406,11 +1654,36 @@ export class WeaponManager implements IWeaponManager {
       const dz = e.pos.z - origin.z;
       const dSq = dx * dx + dz * dz;
       if (dSq <= maxSq) {
-        candidates.push({ enemy: e, dSq });
+        if (candCount < this.scratchCandidates.length) {
+          this.scratchCandidates[candCount].enemy = e;
+          this.scratchCandidates[candCount].dSq = dSq;
+        } else {
+          this.scratchCandidates.push({ enemy: e, dSq });
+        }
+        candCount++;
       }
     }
-    candidates.sort((a, b) => a.dSq - b.dSq);
-    return candidates.slice(0, count).map((c) => c.enemy);
+
+    // Partial selection sort for top `count` nearest (O(N * count), zero allocations!)
+    const take = Math.min(count, candCount);
+    this.scratchTargets.length = 0;
+    for (let k = 0; k < take; k++) {
+      let bestIdx = k;
+      let bestSq = this.scratchCandidates[k].dSq;
+      for (let j = k + 1; j < candCount; j++) {
+        if (this.scratchCandidates[j].dSq < bestSq) {
+          bestSq = this.scratchCandidates[j].dSq;
+          bestIdx = j;
+        }
+      }
+      if (bestIdx !== k) {
+        const tmp = this.scratchCandidates[k];
+        this.scratchCandidates[k] = this.scratchCandidates[bestIdx];
+        this.scratchCandidates[bestIdx] = tmp;
+      }
+      this.scratchTargets.push(this.scratchCandidates[k].enemy);
+    }
+    return this.scratchTargets;
   }
 
   private findDenseClusters(
@@ -1420,41 +1693,62 @@ export class WeaponManager implements IWeaponManager {
     maxRange: number,
   ): THREE.Vector3[] {
     const maxSq = maxRange * maxRange;
-    const inRange: EnemyInstance[] = [];
+    this.scratchInRange.length = 0;
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
       if (!e.alive) continue;
       const dx = e.pos.x - origin.x;
       const dz = e.pos.z - origin.z;
-      if (dx * dx + dz * dz <= maxSq) inRange.push(e);
+      if (dx * dx + dz * dz <= maxSq) this.scratchInRange.push(e);
     }
-    if (inRange.length === 0) return [];
+    this.scratchClusters.length = 0;
+    if (this.scratchInRange.length === 0) return this.scratchClusters;
 
-    const sampleStep = Math.max(1, Math.floor(inRange.length / 24));
-    const scored: Array<{ pos: THREE.Vector3; score: number }> = [];
-    for (let i = 0; i < inRange.length; i += sampleStep) {
-      const e = inRange[i];
+    const sampleStep = Math.max(1, Math.floor(this.scratchInRange.length / 24));
+    let scoredCount = 0;
+    for (let i = 0; i < this.scratchInRange.length; i += sampleStep) {
+      const e = this.scratchInRange[i];
       let score = e.isBoss ? 5 : e.isElite ? 3 : 1;
-      for (let j = 0; j < inRange.length; j++) {
+      for (let j = 0; j < this.scratchInRange.length; j++) {
         if (i === j) continue;
-        const dx = inRange[j].pos.x - e.pos.x;
-        const dz = inRange[j].pos.z - e.pos.z;
+        const dx = this.scratchInRange[j].pos.x - e.pos.x;
+        const dz = this.scratchInRange[j].pos.z - e.pos.z;
         if (dx * dx + dz * dz <= 14.4) score++;
       }
-      scored.push({ pos: e.pos, score });
+      if (scoredCount < this.scratchScored.length) {
+        this.scratchScored[scoredCount].pos = e.pos;
+        this.scratchScored[scoredCount].score = score;
+      } else {
+        this.scratchScored.push({ pos: e.pos, score });
+      }
+      scoredCount++;
     }
-    scored.sort((a, b) => b.score - a.score);
 
-    const chosen: THREE.Vector3[] = [];
-    for (const s of scored) {
-      if (chosen.length >= count) break;
-      const tooClose = chosen.some((p) => {
-        TMP_POS.subVectors(p, s.pos);
-        return TMP_POS.x * TMP_POS.x + TMP_POS.z * TMP_POS.z < 9.0;
-      });
-      if (!tooClose) chosen.push(s.pos.clone());
+    // Insertion sort descending on <= 24 scored candidates (zero alloc)
+    for (let i = 1; i < scoredCount; i++) {
+      const cur = this.scratchScored[i];
+      let j = i - 1;
+      while (j >= 0 && this.scratchScored[j].score < cur.score) {
+        this.scratchScored[j + 1] = this.scratchScored[j];
+        j--;
+      }
+      this.scratchScored[j + 1] = cur;
     }
-    return chosen;
+
+    for (let i = 0; i < scoredCount; i++) {
+      if (this.scratchClusters.length >= count) break;
+      const candPos = this.scratchScored[i].pos;
+      let tooClose = false;
+      for (let c = 0; c < this.scratchClusters.length; c++) {
+        TMP_POS.subVectors(this.scratchClusters[c], candPos);
+        if (TMP_POS.x * TMP_POS.x + TMP_POS.z * TMP_POS.z < 9.0) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (!tooClose) this.scratchClusters.push(candPos);
+    }
+    return this.scratchClusters;
   }
 
   private findRandomTargetsInRange(
@@ -1464,26 +1758,26 @@ export class WeaponManager implements IWeaponManager {
     maxRange: number,
   ): EnemyInstance[] {
     const maxSq = maxRange * maxRange;
-    const pool: EnemyInstance[] = [];
+    this.scratchPoolEnemies.length = 0;
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
       if (!e.alive) continue;
       const dx = e.pos.x - origin.x;
       const dz = e.pos.z - origin.z;
-      if (dx * dx + dz * dz <= maxSq) pool.push(e);
+      if (dx * dx + dz * dz <= maxSq) this.scratchPoolEnemies.push(e);
     }
-    if (pool.length === 0) return [];
+    this.scratchTargets.length = 0;
+    if (this.scratchPoolEnemies.length === 0) return this.scratchTargets;
 
-    const picked: EnemyInstance[] = [];
-    const n = Math.min(count, pool.length);
+    const n = Math.min(count, this.scratchPoolEnemies.length);
     for (let i = 0; i < n; i++) {
-      const swapIdx = rngInt(i, pool.length - 1);
-      const tmp = pool[i];
-      pool[i] = pool[swapIdx];
-      pool[swapIdx] = tmp;
-      picked.push(pool[i]);
+      const swapIdx = rngInt(i, this.scratchPoolEnemies.length - 1);
+      const tmp = this.scratchPoolEnemies[i];
+      this.scratchPoolEnemies[i] = this.scratchPoolEnemies[swapIdx];
+      this.scratchPoolEnemies[swapIdx] = tmp;
+      this.scratchTargets.push(this.scratchPoolEnemies[i]);
     }
-    return picked;
+    return this.scratchTargets;
   }
 
   private findNearestUnvisited(
@@ -1509,40 +1803,14 @@ export class WeaponManager implements IWeaponManager {
   }
 
   private clearProjectiles(): void {
-    this.pendingSwordStrikes.length = 0;
-    this.pendingLightningStrikes.length = 0;
-
-    for (const w of this.skywardWaves) this.scene.remove(w.mesh);
-    this.skywardWaves.length = 0;
-
-    for (const b of this.boomerangs) {
-      this.scene.remove(b.mesh);
-      this.scene.remove(b.trail.mesh);
-      b.trail.dispose();
-    }
-    this.boomerangs.length = 0;
-
-    for (const b of this.bombs) {
-      this.disposeOwnedMeshMats(b.mesh);
-      this.scene.remove(b.mesh);
-      this.scene.remove(b.targetVisual.group);
-      b.targetVisual.dispose();
-    }
-    this.bombs.length = 0;
-    this.delayedExplosions.length = 0;
-
-    for (const w of this.whirlwinds) {
-      this.scene.remove(w.visual.group);
-      w.visual.dispose();
-    }
-    this.whirlwinds.length = 0;
-
-    for (const node of this.orbiterNodes) {
-      this.scene.remove(node.mesh);
-      this.disposeOwnedMeshMats(node.mesh);
-    }
-    this.orbiterNodes.length = 0;
-    this.orbiterDirty = true;
+    for (let i = 0; i < this.pendingSwordPool.length; i++) this.pendingSwordPool[i].active = false;
+    for (let i = 0; i < this.pendingLightningPool.length; i++) this.pendingLightningPool[i].active = false;
+    for (let i = 0; i < this.skywardWavePool.length; i++) this.skywardWavePool[i].active = false;
+    for (let i = 0; i < this.boomerangPool.length; i++) this.boomerangPool[i].active = false;
+    for (let i = 0; i < this.bombPool.length; i++) this.bombPool[i].active = false;
+    for (let i = 0; i < this.delayedExplosionPool.length; i++) this.delayedExplosionPool[i].active = false;
+    for (let i = 0; i < this.whirlwindPool.length; i++) this.whirlwindPool[i].active = false;
+    this.orbiterCount = 0;
   }
 
   public dispose(): void {

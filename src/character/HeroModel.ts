@@ -1,6 +1,446 @@
 import * as THREE from 'three';
-import { attachOutline, HeroPaletteMaterials } from './HeroMaterials';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { HeroPaletteMaterials, HeroSharedUniforms } from './HeroMaterials';
 import { HeroFaceControls, HeroRig, PELVIS_BASE_Y } from './HeroRig';
+
+// ============================================================================
+// Per-Bone Static Geometry Batching Shaders & Helpers
+// Preserves 100% identical BotW 3-band cel shading, Blood Moon rims, outlines,
+// hit-flash, and level-up aura while collapsing ~134 hero meshes + 38 shadows
+// into ~72 meshes + 15 major silhouette shadow casters!
+// ============================================================================
+
+const BAKED_CEL_VERT = /* glsl */ `
+  attribute vec3 aBaseColor;
+  attribute vec3 aShadowColor;
+  attribute vec3 aRimColor;
+  attribute vec4 aMatParams; // x=rimPower, y=rimIntensity, z=specIntensity, w=specShininess
+
+  varying vec3 vNormalWorld;
+  varying vec3 vWorldPos;
+  varying vec3 vBaseColor;
+  varying vec3 vShadowColor;
+  varying vec3 vRimColor;
+  varying vec4 vMatParams;
+
+  void main() {
+    vBaseColor = aBaseColor;
+    vShadowColor = aShadowColor;
+    vRimColor = aRimColor;
+    vMatParams = aMatParams;
+
+    vec4 worldPos = modelMatrix * vec4(position, 1.0);
+    vWorldPos = worldPos.xyz;
+    vNormalWorld = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+  }
+`;
+
+const BAKED_CEL_FRAG = /* glsl */ `
+  uniform vec3 uSunDir;
+  uniform vec3 uSunColor;
+  uniform vec3 uAmbientColor;
+  uniform float uHitFlash;
+  uniform float uGlowAmount;
+  uniform float uBloodMoon;
+
+  varying vec3 vNormalWorld;
+  varying vec3 vWorldPos;
+  varying vec3 vBaseColor;
+  varying vec3 vShadowColor;
+  varying vec3 vRimColor;
+  varying vec4 vMatParams;
+
+  void main() {
+    float nLen = length(vNormalWorld);
+    vec3 N = nLen > 1e-4 ? vNormalWorld / nLen : vec3(0.0, 1.0, 0.0);
+    if (!gl_FrontFacing) {
+      N = -N;
+    }
+    float lLen = length(uSunDir);
+    vec3 L = lLen > 1e-4 ? uSunDir / lLen : vec3(0.4, 0.8, 0.4);
+    vec3 viewRaw = cameraPosition - vWorldPos;
+    float camDist = max(length(viewRaw), 0.001);
+    vec3 V = viewRaw / camDist;
+
+    float bm = clamp(uBloodMoon, 0.0, 1.0);
+    vec3 baseCol = vBaseColor;
+    vec3 shCol = vShadowColor;
+    float rimPower = vMatParams.x;
+    float rimIntensity = vMatParams.y;
+    float specIntensity = vMatParams.z;
+    float specShininess = vMatParams.w;
+
+    float ndotl = dot(N, L);
+
+    // 3-band BotW cel ramp with smooth anti-aliased transitions (matches HeroMaterials.ts verbatim)
+    float litBand = smoothstep(0.10, 0.22, ndotl);
+    float midBand = smoothstep(-0.30, -0.14, ndotl);
+
+    vec3 dayShadowCol = mix(baseCol * 0.58, shCol, 0.60);
+    vec3 bmShadowCol = mix(baseCol * vec3(0.36, 0.30, 0.54) + vec3(0.032, 0.016, 0.048), shCol * vec3(0.72, 0.56, 0.88), 0.45);
+    vec3 shadowCol = mix(dayShadowCol, bmShadowCol, bm * 0.78);
+
+    vec3 midCol = baseCol * mix(vec3(0.94, 0.96, 1.0), vec3(0.92, 0.94, 1.02), bm);
+    vec3 sunTint = mix(uSunColor * 1.06, vec3(0.92, 0.96, 1.04), bm * 0.65);
+    vec3 warmLitCol = baseCol * mix(vec3(1.0), sunTint, 0.45);
+
+    vec3 color = mix(shadowCol, midCol, midBand);
+    color = mix(color, warmLitCol, litBand);
+
+    // Upward sky bounce fill
+    float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 activeAmbient = mix(uAmbientColor, vec3(0.28, 0.42, 0.68), bm * 0.75);
+    color += activeAmbient * baseCol * (0.12 * hemi);
+
+    // Crisp cel specular
+    vec3 halfRaw = L + V;
+    float hLen = length(halfRaw);
+    vec3 H = hLen > 1e-4 ? halfRaw / hLen : V;
+    float ndoth = max(dot(N, H), 0.0001);
+    if (specIntensity > 0.001) {
+      float spec = smoothstep(0.84, 0.92, pow(ndoth, specShininess));
+      color += sunTint * spec * specIntensity * 0.72;
+    }
+
+    // Crisp BotW sunlit gold rim in daylight & cool-cyan moonlit separation + crimson bounce in Blood Moon
+    float gameplayBoost = smoothstep(6.5, 13.5, camDist);
+    float ndotv = clamp(dot(N, V), 0.0, 1.0);
+    float fresnel = 1.0 - ndotv;
+    float rimEdgeLow = mix(0.52, 0.36, gameplayBoost);
+    float rimEdgeHigh = mix(0.76, 0.68, gameplayBoost);
+    float rimMask = smoothstep(rimEdgeLow, rimEdgeHigh, pow(max(fresnel, 0.0001), max(1.35, rimPower - gameplayBoost * 0.45)));
+    float sunRimBias = clamp(dot(N, L) * 0.55 + 0.65, 0.35, 1.0);
+    float upperMask = smoothstep(-0.1, 0.75, N.y);
+    float topSilhouette = smoothstep(0.15, 0.85, N.y) * gameplayBoost;
+
+    vec3 dayRimCol = mix(vRimColor, vec3(1.0, 0.90, 0.62), 0.32);
+    color += dayRimCol * rimMask * (rimIntensity * (1.0 + gameplayBoost * 0.38)) * sunRimBias * (1.0 - bm * 0.82);
+    color += mix(dayRimCol, vec3(1.0, 0.96, 0.84), 0.45) * topSilhouette * 0.12 * (1.0 - bm * 0.75);
+
+    if (bm > 0.001) {
+      float moonRim = smoothstep(0.28, 0.74, fresnel) * (0.45 + 0.55 * upperMask);
+      float crimsonBounce = smoothstep(0.34, 0.82, fresnel) * (1.0 - upperMask);
+      color += vec3(0.32, 0.86, 1.00) * moonRim * (0.58 + gameplayBoost * 0.26) * bm;
+      color += vec3(0.92, 0.14, 0.20) * crimsonBounce * 0.42 * bm;
+      color += vec3(0.45, 0.88, 1.00) * topSilhouette * 0.15 * bm;
+    }
+
+    float edgeInk = (1.0 - smoothstep(0.08, 0.24, ndotv)) * gameplayBoost * 0.42;
+    color = mix(color, mix(vec3(0.08, 0.06, 0.07), vec3(0.05, 0.02, 0.04), bm), edgeInk);
+
+    if (uHitFlash > 0.001) {
+      color = mix(color, vec3(0.88, 0.74, 0.64), clamp(uHitFlash * 0.82, 0.0, 0.86));
+    }
+
+    if (uGlowAmount > 0.001) {
+      float auraRim = pow(max(fresnel, 0.0001), 2.8);
+      color += vec3(1.0, 0.84, 0.34) * (auraRim * 0.42) * uGlowAmount;
+    }
+
+    // Sub-bloom shoulder compression (matches HeroMaterials.ts verbatim)
+    float maxCh = max(color.r, max(color.g, color.b));
+    if (maxCh > 0.76) {
+      float excess = maxCh - 0.76;
+      float compressed = 0.76 + (excess / (1.0 + excess * 7.0)) * 0.14;
+      color *= compressed / maxCh;
+    }
+
+    gl_FragColor = vec4(clamp(color, vec3(0.0), vec3(4.0)), 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+const BAKED_OUTLINE_VERT = /* glsl */ `
+  attribute float aOutlineWidth;
+  attribute vec3 aOutlineColor;
+
+  varying float vGameplayDist;
+  varying vec3 vOutlineColor;
+
+  void main() {
+    vOutlineColor = aOutlineColor;
+    vec4 mvOrigin = modelViewMatrix * vec4(position, 1.0);
+    float dist = max(-mvOrigin.z, 1.0);
+    vGameplayDist = smoothstep(6.5, 13.5, dist);
+    float distScale = mix(1.0, clamp(dist * 0.165, 1.0, 2.85), vGameplayDist);
+    vec3 displaced = position + normalize(normal) * (aOutlineWidth * distScale);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
+  }
+`;
+
+const BAKED_OUTLINE_FRAG = /* glsl */ `
+  varying float vGameplayDist;
+  varying vec3 vOutlineColor;
+
+  void main() {
+    vec3 inkColor = mix(vOutlineColor, vOutlineColor * 0.48, vGameplayDist);
+    gl_FragColor = vec4(inkColor, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+function createBakedHeroCelMaterial(
+  shared: HeroSharedUniforms,
+  doubleSided: boolean
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uSunDir: shared.uSunDir,
+      uSunColor: shared.uSunColor,
+      uAmbientColor: shared.uAmbientColor,
+      uHitFlash: shared.uHitFlash,
+      uGlowAmount: shared.uGlowAmount,
+      uBloodMoon: shared.uBloodMoon,
+    },
+    vertexShader: BAKED_CEL_VERT,
+    fragmentShader: BAKED_CEL_FRAG,
+    side: doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+  });
+}
+
+function createBakedOutlineMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: BAKED_OUTLINE_VERT,
+    fragmentShader: BAKED_OUTLINE_FRAG,
+    side: THREE.BackSide,
+    depthWrite: true,
+  });
+}
+
+const _batchObj = new THREE.Object3D();
+const _outlineColTmp = new THREE.Color();
+
+function makeTransformMatrix(
+  px = 0,
+  py = 0,
+  pz = 0,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+  sx = 1,
+  sy = 1,
+  sz = 1
+): THREE.Matrix4 {
+  _batchObj.position.set(px, py, pz);
+  _batchObj.rotation.set(rx, ry, rz);
+  _batchObj.scale.set(sx, sy, sz);
+  _batchObj.updateMatrix();
+  return _batchObj.matrix.clone();
+}
+
+function bakeCelPart(
+  geo: THREE.BufferGeometry,
+  srcMat: THREE.ShaderMaterial,
+  matrix?: THREE.Matrix4
+): THREE.BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo.clone();
+  if (!g.attributes.normal) {
+    g.computeVertexNormals();
+  }
+  if (matrix) {
+    g.applyMatrix4(matrix);
+  }
+  for (const attr of Object.keys(g.attributes)) {
+    if (attr !== 'position' && attr !== 'normal') {
+      g.deleteAttribute(attr);
+    }
+  }
+  const count = g.attributes.position.count;
+  const baseCol = srcMat.uniforms.uBaseColor.value as THREE.Color;
+  const shCol = srcMat.uniforms.uShadowColor.value as THREE.Color;
+  const rimCol = srcMat.uniforms.uRimColor.value as THREE.Color;
+  const rimPower = srcMat.uniforms.uRimPower.value as number;
+  const rimIntensity = srcMat.uniforms.uRimIntensity.value as number;
+  const specIntensity = srcMat.uniforms.uSpecIntensity.value as number;
+  const specShininess = srcMat.uniforms.uSpecShininess.value as number;
+
+  const baseArr = new Float32Array(count * 3);
+  const shArr = new Float32Array(count * 3);
+  const rimArr = new Float32Array(count * 3);
+  const paramArr = new Float32Array(count * 4);
+
+  for (let i = 0; i < count; i++) {
+    const i3 = i * 3;
+    baseArr[i3] = baseCol.r;
+    baseArr[i3 + 1] = baseCol.g;
+    baseArr[i3 + 2] = baseCol.b;
+
+    shArr[i3] = shCol.r;
+    shArr[i3 + 1] = shCol.g;
+    shArr[i3 + 2] = shCol.b;
+
+    rimArr[i3] = rimCol.r;
+    rimArr[i3 + 1] = rimCol.g;
+    rimArr[i3 + 2] = rimCol.b;
+
+    const i4 = i * 4;
+    paramArr[i4] = rimPower;
+    paramArr[i4 + 1] = rimIntensity;
+    paramArr[i4 + 2] = specIntensity;
+    paramArr[i4 + 3] = specShininess;
+  }
+
+  g.setAttribute('aBaseColor', new THREE.BufferAttribute(baseArr, 3));
+  g.setAttribute('aShadowColor', new THREE.BufferAttribute(shArr, 3));
+  g.setAttribute('aRimColor', new THREE.BufferAttribute(rimArr, 3));
+  g.setAttribute('aMatParams', new THREE.BufferAttribute(paramArr, 4));
+  return g;
+}
+
+function bakeOutlinePart(
+  geo: THREE.BufferGeometry,
+  width = 0.0042,
+  colorHex = 0x3b2a24,
+  matrix?: THREE.Matrix4
+): THREE.BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo.clone();
+  if (!g.attributes.normal) {
+    g.computeVertexNormals();
+  }
+  if (matrix) {
+    g.applyMatrix4(matrix);
+  }
+  for (const attr of Object.keys(g.attributes)) {
+    if (attr !== 'position' && attr !== 'normal') {
+      g.deleteAttribute(attr);
+    }
+  }
+  const count = g.attributes.position.count;
+  _outlineColTmp.setHex(colorHex);
+  const widthArr = new Float32Array(count);
+  const colArr = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    widthArr[i] = width;
+    const i3 = i * 3;
+    colArr[i3] = _outlineColTmp.r;
+    colArr[i3 + 1] = _outlineColTmp.g;
+    colArr[i3 + 2] = _outlineColTmp.b;
+  }
+  g.setAttribute('aOutlineWidth', new THREE.BufferAttribute(widthArr, 1));
+  g.setAttribute('aOutlineColor', new THREE.BufferAttribute(colArr, 3));
+  return g;
+}
+
+function bakeSameMatPart(
+  geo: THREE.BufferGeometry,
+  matrix?: THREE.Matrix4
+): THREE.BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo.clone();
+  if (!g.attributes.normal) {
+    g.computeVertexNormals();
+  }
+  if (!g.attributes.uv) {
+    const count = g.attributes.position.count;
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  }
+  if (matrix) {
+    g.applyMatrix4(matrix);
+  }
+  for (const attr of Object.keys(g.attributes)) {
+    if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
+      g.deleteAttribute(attr);
+    }
+  }
+  return g;
+}
+
+function bakeBasicColorPart(
+  geo: THREE.BufferGeometry,
+  srcMat: THREE.MeshBasicMaterial,
+  matrix?: THREE.Matrix4
+): THREE.BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo.clone();
+  if (matrix) {
+    g.applyMatrix4(matrix);
+  }
+  for (const attr of Object.keys(g.attributes)) {
+    if (attr !== 'position') {
+      g.deleteAttribute(attr);
+    }
+  }
+  const count = g.attributes.position.count;
+  const c = srcMat.color;
+  const colArr = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const i3 = i * 3;
+    colArr[i3] = c.r;
+    colArr[i3 + 1] = c.g;
+    colArr[i3 + 2] = c.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+  return g;
+}
+
+function mergeAndDispose(parts: THREE.BufferGeometry[], label: string): THREE.BufferGeometry {
+  const merged = mergeGeometries(parts, false);
+  for (let i = 0; i < parts.length; i++) {
+    parts[i].dispose();
+  }
+  if (!merged) {
+    throw new Error(`HeroModel: mergeGeometries failed for ${label}`);
+  }
+  return merged;
+}
+
+interface BoneBatch {
+  celParts: THREE.BufferGeometry[];
+  outlineParts: THREE.BufferGeometry[];
+}
+
+function createBoneBatch(): BoneBatch {
+  return { celParts: [], outlineParts: [] };
+}
+
+function pushBonePart(
+  batch: BoneBatch,
+  rawGeo: THREE.BufferGeometry,
+  srcMat: THREE.ShaderMaterial,
+  matrix?: THREE.Matrix4,
+  outlineWidth?: number,
+  outlineColor = 0x3b2a24,
+  disposeRaw = true
+): void {
+  batch.celParts.push(bakeCelPart(rawGeo, srcMat, matrix));
+  if (outlineWidth !== undefined) {
+    batch.outlineParts.push(bakeOutlinePart(rawGeo, outlineWidth, outlineColor, matrix));
+  }
+  if (disposeRaw) {
+    rawGeo.dispose();
+  }
+}
+
+function flushBoneBatch(
+  parent: THREE.Group,
+  batch: BoneBatch,
+  celMat: THREE.ShaderMaterial,
+  outlineMat: THREE.ShaderMaterial,
+  castShadow: boolean,
+  name: string
+): THREE.Mesh | null {
+  let bodyMesh: THREE.Mesh | null = null;
+  if (batch.celParts.length > 0) {
+    const geo = mergeAndDispose(batch.celParts, `${name}_cel`);
+    batch.celParts.length = 0;
+    bodyMesh = new THREE.Mesh(geo, celMat);
+    bodyMesh.name = name;
+    bodyMesh.castShadow = castShadow;
+    parent.add(bodyMesh);
+  }
+  if (batch.outlineParts.length > 0) {
+    const outGeo = mergeAndDispose(batch.outlineParts, `${name}_outline`);
+    batch.outlineParts.length = 0;
+    const outMesh = new THREE.Mesh(outGeo, outlineMat);
+    outMesh.name = `${name}_outline`;
+    outMesh.renderOrder = -1;
+    outMesh.castShadow = false;
+    outMesh.receiveShadow = false;
+    parent.add(outMesh);
+  }
+  return bodyMesh;
+}
 
 /**
  * Helper: creates a tapered curved hair lock using extruded/sculpted vertices along a 3D spline.
@@ -80,37 +520,30 @@ function createSculptedHeadGeometry(): THREE.BufferGeometry {
 
   for (let i = 0; i < pos.count; i++) {
     v.fromBufferAttribute(pos, i);
-    // Normalize vertical -1 (chin) to +1 (crown)
     const ny = v.y / 0.138;
     const nz = v.z / 0.138;
 
-    // Slightly taller oval cranium
     v.y *= 1.07;
 
-    // Gentle anime jaw taper below eye level
     if (ny < 0.05) {
       const t = Math.min(1, (0.05 - ny) / 1.05);
       const jawTaper = 1.0 - t * t * 0.34;
       v.x *= jawTaper;
-      // Pull chin gently forward and slightly narrower
       if (nz > -0.1) {
         v.z *= 1.0 - t * 0.12;
         if (ny < -0.55) {
           v.z += (t - 0.55) * 0.018 * Math.max(0, nz);
         }
       } else {
-        // Tuck underside of skull smoothly into neck
         v.z *= 1.0 - t * 0.25;
       }
     }
 
-    // Subtle soft cheek fullness around eye/mid-face
     if (ny > -0.45 && ny < 0.1 && nz > 0.2) {
       const cheek = Math.exp(-Math.pow((ny + 0.18) / 0.24, 2)) * Math.max(0, nz - 0.2);
       v.x *= 1.0 + cheek * 0.055;
     }
 
-    // Slight forehead softening
     if (ny > 0.35 && nz > 0.35) {
       v.z *= 0.96;
     }
@@ -141,14 +574,12 @@ function createHylianEarGeometry(side: 1 | -1): THREE.BufferGeometry {
     curveSegments: 8,
   });
   geo.translate(0, 0, -0.008);
-  // Sweep ear gently backward (-Z)
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const z = pos.getZ(i);
     const dist = Math.abs(x);
-    // Curve backward and taper thickness near tip
     const zOffset = -dist * 0.52 - dist * dist * 1.4;
     const zScale = Math.max(0.25, 1.0 - dist * 6.5);
     pos.setXYZ(i, x, y, z * zScale + zOffset);
@@ -158,12 +589,15 @@ function createHylianEarGeometry(side: 1 | -1): THREE.BufferGeometry {
 }
 
 /**
- * Helper to create a curved eye unit (sclera, layered cerulean-emerald iris, pupil,
- * catchlights, animated upper & lower eyelids, and happy crescent arc).
+ * Helper to create a curved eye unit (static sclera/lash baked into head-level basic mesh,
+ * layered iris merged into 1 draw call per iris, plus animated eyelids and happy crescent arc).
  */
 function buildEyeAssembly(
   side: 1 | -1,
-  mat: HeroPaletteMaterials
+  eyeMatrixInHead: THREE.Matrix4,
+  headStaticEyeParts: THREE.BufferGeometry[],
+  mat: HeroPaletteMaterials,
+  basicVColorMat: THREE.MeshBasicMaterial
 ): {
   group: THREE.Group;
   irisGroup: THREE.Group;
@@ -174,13 +608,12 @@ function buildEyeAssembly(
   const group = new THREE.Group();
   group.name = side > 0 ? 'EyeLeft' : 'EyeRight';
 
-  // Curved almond sclera
+  // Static sclera & upper lash rim baked into head's single static-eye mesh
   const scleraGeo = new THREE.CircleGeometry(0.028, 18);
   scleraGeo.scale(1.06, 0.94, 1);
-  const sclera = new THREE.Mesh(scleraGeo, mat.sclera);
-  group.add(sclera);
+  headStaticEyeParts.push(bakeBasicColorPart(scleraGeo, mat.sclera, eyeMatrixInHead));
+  scleraGeo.dispose();
 
-  // Upper lash rim curve (thick dark expressive anime lash line)
   const lashCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-0.031 * side, -0.004, 0.003),
     new THREE.Vector3(-0.015 * side, 0.024, 0.004),
@@ -188,61 +621,59 @@ function buildEyeAssembly(
     new THREE.Vector3(0.033 * side, 0.008, 0.003),
   ]);
   const lashGeo = new THREE.TubeGeometry(lashCurve, 12, 0.0036, 6, false);
-  const lash = new THREE.Mesh(lashGeo, mat.eyelash);
-  group.add(lash);
+  headStaticEyeParts.push(bakeBasicColorPart(lashGeo, mat.eyelash, eyeMatrixInHead));
+  lashGeo.dispose();
 
-  // Layered iris + pupil + bright twin catchlights
+  // Layered iris + pupil + bright twin catchlights merged into 1 vertex-colored mesh (6 -> 1 draw call!)
   const irisGroup = new THREE.Group();
+  const irisParts: THREE.BufferGeometry[] = [];
+
   const irisOuterGeo = new THREE.CircleGeometry(0.0195, 18);
   irisOuterGeo.scale(0.92, 1.06, 1);
-  const irisOuter = new THREE.Mesh(irisOuterGeo, mat.irisOuter);
-  irisOuter.position.z = 0.0014;
-  irisGroup.add(irisOuter);
+  irisParts.push(bakeBasicColorPart(irisOuterGeo, mat.irisOuter, makeTransformMatrix(0, 0, 0.0014)));
+  irisOuterGeo.dispose();
 
   const irisInnerGeo = new THREE.CircleGeometry(0.0152, 16);
   irisInnerGeo.scale(0.9, 1.04, 1);
-  const irisInner = new THREE.Mesh(irisInnerGeo, mat.irisInner);
-  irisInner.position.set(0, -0.0015, 0.0022);
-  irisGroup.add(irisInner);
+  irisParts.push(bakeBasicColorPart(irisInnerGeo, mat.irisInner, makeTransformMatrix(0, -0.0015, 0.0022)));
+  irisInnerGeo.dispose();
 
-  // Bright aqua lower crescent shine (classic BotW jewel-like eyes)
   const hiGeo = new THREE.RingGeometry(0.007, 0.013, 12, 1, Math.PI * 1.15, Math.PI * 0.7);
-  const hi = new THREE.Mesh(hiGeo, mat.irisHighlight);
-  hi.position.set(0, -0.001, 0.0029);
-  irisGroup.add(hi);
+  irisParts.push(bakeBasicColorPart(hiGeo, mat.irisHighlight, makeTransformMatrix(0, -0.001, 0.0029)));
+  hiGeo.dispose();
 
-  // Deep pupil
   const pupilGeo = new THREE.CircleGeometry(0.0082, 14);
   pupilGeo.scale(0.88, 1.05, 1);
-  const pupil = new THREE.Mesh(pupilGeo, mat.pupil);
-  pupil.position.set(0, 0.001, 0.0034);
-  irisGroup.add(pupil);
+  irisParts.push(bakeBasicColorPart(pupilGeo, mat.pupil, makeTransformMatrix(0, 0.001, 0.0034)));
+  pupilGeo.dispose();
 
-  // Twin bright white specular catchlights
-  const bigCatch = new THREE.Mesh(new THREE.CircleGeometry(0.0052, 10), mat.catchlight);
-  bigCatch.position.set(-0.0062, 0.0078, 0.0044);
-  irisGroup.add(bigCatch);
+  const bigCatchGeo = new THREE.CircleGeometry(0.0052, 10);
+  irisParts.push(bakeBasicColorPart(bigCatchGeo, mat.catchlight, makeTransformMatrix(-0.0062, 0.0078, 0.0044)));
+  bigCatchGeo.dispose();
 
-  const smallCatch = new THREE.Mesh(new THREE.CircleGeometry(0.0024, 8), mat.catchlight);
-  smallCatch.position.set(0.0065, -0.0068, 0.0044);
-  irisGroup.add(smallCatch);
+  const smallCatchGeo = new THREE.CircleGeometry(0.0024, 8);
+  irisParts.push(bakeBasicColorPart(smallCatchGeo, mat.catchlight, makeTransformMatrix(0.0065, -0.0068, 0.0044)));
+  smallCatchGeo.dispose();
 
+  const irisMerged = new THREE.Mesh(
+    mergeAndDispose(irisParts, side > 0 ? 'IrisLeft' : 'IrisRight'),
+    basicVColorMat
+  );
+  irisGroup.add(irisMerged);
   group.add(irisGroup);
 
-  // Upper animated eyelid (skin colored with dark lash bottom edge)
-  const lidGeo = new THREE.PlaneGeometry(0.068, 0.056);
-  const eyelidUpper = new THREE.Mesh(lidGeo, mat.skin);
+  // Upper & lower animated eyelids (hidden when wide open -> 0 draw calls most frames)
+  const eyelidUpper = new THREE.Mesh(new THREE.PlaneGeometry(0.068, 0.056), mat.skin);
   eyelidUpper.position.set(0, 0.025, 0.0052);
   eyelidUpper.scale.y = 0.14;
   group.add(eyelidUpper);
 
-  // Lower animated eyelid (for fierce squint & cheerful cheek push)
-  const eyelidLower = new THREE.Mesh(lidGeo, mat.skin);
+  const eyelidLower = new THREE.Mesh(new THREE.PlaneGeometry(0.068, 0.056), mat.skin);
   eyelidLower.position.set(0, -0.024, 0.0052);
   eyelidLower.scale.y = 0.08;
   group.add(eyelidLower);
 
-  // Happy joyful crescent arc (for levelUp & proud flourish!)
+  // Happy joyful crescent arc (visible during levelUp / proud flourish)
   const happyCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-0.024, -0.004, 0.0065),
     new THREE.Vector3(0, 0.013, 0.007),
@@ -260,8 +691,14 @@ function buildEyeAssembly(
 
 /**
  * Builds Kael's stylized Traveler's / Champion's Broadsword with glowing cyan runes.
+ * Collapses grip/pommel/guard into 1 baked cel mesh, 5 rune parts into 1 glow mesh,
+ * and guard+blade outlines into 1 outline mesh (11 -> 4 visible draw calls!).
  */
-function buildBroadsword(mat: HeroPaletteMaterials): {
+function buildBroadsword(
+  mat: HeroPaletteMaterials,
+  bakedCelFront: THREE.ShaderMaterial,
+  bakedOutlineMat: THREE.ShaderMaterial
+): {
   swordGroup: THREE.Group;
   baseMarker: THREE.Object3D;
   tipMarker: THREE.Object3D;
@@ -271,16 +708,15 @@ function buildBroadsword(mat: HeroPaletteMaterials): {
   const swordGroup = new THREE.Group();
   swordGroup.name = 'HeroBroadsword';
 
-  // Leather-wrapped grip (origin at grip center so hand holds it ergonomically!)
+  const hiltBatch = createBoneBatch();
+
+  // Leather-wrapped grip
   const gripGeo = new THREE.CylinderGeometry(0.017, 0.015, 0.17, 10);
-  const grip = new THREE.Mesh(gripGeo, mat.leatherDark);
-  swordGroup.add(grip);
+  pushBonePart(hiltBatch, gripGeo, mat.leatherDark);
 
   // Faceted golden pommel
-  const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.026, 0), mat.goldMetal);
-  pommel.position.y = -0.102;
-  pommel.scale.set(1.0, 1.2, 0.85);
-  swordGroup.add(pommel);
+  const pommelGeo = new THREE.OctahedronGeometry(0.026, 0);
+  pushBonePart(hiltBatch, pommelGeo, mat.goldMetal, makeTransformMatrix(0, -0.102, 0, 0, 0, 0, 1.0, 1.2, 0.85));
 
   // Winged BotW-inspired bronze/gold crossguard
   const guardShape = new THREE.Shape();
@@ -298,40 +734,27 @@ function buildBroadsword(mat: HeroPaletteMaterials): {
     bevelSegments: 2,
   });
   guardGeo.translate(0, 0, -0.012);
-  const guard = new THREE.Mesh(guardGeo, mat.goldMetal);
-  guard.position.y = 0.095;
-  attachOutline(guard, 0.0035);
-  swordGroup.add(guard);
-
-  // Glowing Sheikah gem in crossguard center
-  const guardGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.017, 0), mat.sheikahGlow);
-  guardGem.position.set(0, 0.102, 0);
-  guardGem.scale.set(0.85, 1.15, 1.35);
-  swordGroup.add(guardGem);
+  pushBonePart(hiltBatch, guardGeo, mat.goldMetal, makeTransformMatrix(0, 0.095, 0), 0.0035);
 
   // Sculpted diamond-cross-section broadsword blade (heroic length: 0.94 units!)
+  // Kept on mat.steelBlade directly so Master Blade evolution uniforms animate seamlessly.
   const bladeLen = 0.94;
   const bladeVerts = new Float32Array([
-    // Base (y = 0.11)
-    -0.044, 0.11, 0,      // 0 left edge
-    0, 0.11, 0.016,       // 1 front ridge
-    0.044, 0.11, 0,       // 2 right edge
-    0, 0.11, -0.016,      // 3 back ridge
-    // Mid-blade subtle taper (y = 0.80)
-    -0.034, 0.80, 0,      // 4 left
-    0, 0.80, 0.012,       // 5 front
-    0.034, 0.80, 0,       // 6 right
-    0, 0.80, -0.012,      // 7 back
-    // Sharp tip (y = 0.11 + bladeLen)
-    0, 0.11 + bladeLen, 0 // 8 tip
+    -0.044, 0.11, 0,
+    0, 0.11, 0.016,
+    0.044, 0.11, 0,
+    0, 0.11, -0.016,
+    -0.034, 0.80, 0,
+    0, 0.80, 0.012,
+    0.034, 0.80, 0,
+    0, 0.80, -0.012,
+    0, 0.11 + bladeLen, 0,
   ]);
   const bladeIndices = [
-    // Lower blade faces
     0, 1, 5, 0, 5, 4,
     1, 2, 6, 1, 6, 5,
     2, 3, 7, 2, 7, 6,
     3, 0, 4, 3, 4, 7,
-    // Tip pyramid
     4, 5, 8,
     5, 6, 8,
     6, 7, 8,
@@ -344,25 +767,32 @@ function buildBroadsword(mat: HeroPaletteMaterials): {
 
   const blade = new THREE.Mesh(bladeGeo, mat.steelBlade);
   blade.castShadow = true;
-  attachOutline(blade, 0.004);
   swordGroup.add(blade);
 
-  // Glowing cyan Sheikah rune strip etched up the center fuller (front & back)
-  const runeMeshes: THREE.Mesh[] = [];
-  const runeGeo = new THREE.BoxGeometry(0.011, 0.56, 0.024);
-  const runeMain = new THREE.Mesh(runeGeo, mat.sheikahGlow);
-  runeMain.position.set(0, 0.44, 0);
-  swordGroup.add(runeMain);
-  runeMeshes.push(runeMain, guardGem);
+  // Merge blade outline into the single sword outline mesh
+  hiltBatch.outlineParts.push(bakeOutlinePart(bladeGeo, 0.004));
+  flushBoneBatch(swordGroup, hiltBatch, bakedCelFront, bakedOutlineMat, false, 'SwordHilt');
 
-  // Small chevron rune accents
+  // Merge all 5 glowing Sheikah runes (guardGem + runeMain + 3 chevron pips) into 1 draw call!
+  const runeParts: THREE.BufferGeometry[] = [];
+  const guardGemGeo = new THREE.OctahedronGeometry(0.017, 0);
+  runeParts.push(bakeSameMatPart(guardGemGeo, makeTransformMatrix(0, 0.102, 0, 0, 0, 0, 0.85, 1.15, 1.35)));
+  guardGemGeo.dispose();
+
+  const runeGeo = new THREE.BoxGeometry(0.011, 0.56, 0.024);
+  runeParts.push(bakeSameMatPart(runeGeo, makeTransformMatrix(0, 0.44, 0)));
+  runeGeo.dispose();
+
+  const pipGeo = new THREE.OctahedronGeometry(0.011, 0);
   for (let i = 0; i < 3; i++) {
-    const pip = new THREE.Mesh(new THREE.OctahedronGeometry(0.011, 0), mat.sheikahGlow);
-    pip.position.set(0, 0.24 + i * 0.17, 0);
-    pip.scale.set(1.3, 0.7, 1.35);
-    swordGroup.add(pip);
-    runeMeshes.push(pip);
+    runeParts.push(bakeSameMatPart(pipGeo, makeTransformMatrix(0, 0.24 + i * 0.17, 0, 0, 0, 0, 1.3, 0.7, 1.35)));
   }
+  pipGeo.dispose();
+
+  const mergedRunes = new THREE.Mesh(mergeAndDispose(runeParts, 'SwordRunes'), mat.sheikahGlow);
+  mergedRunes.name = 'SwordRunes';
+  swordGroup.add(mergedRunes);
+  const runeMeshes: THREE.Mesh[] = [mergedRunes];
 
   // Evolved Skyward Master Blade golden-cyan energy edge aura (hidden until evolved!)
   const auraMat = new THREE.MeshBasicMaterial({
@@ -373,7 +803,7 @@ function buildBroadsword(mat: HeroPaletteMaterials): {
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  const masterAura = new THREE.Mesh(bladeGeo, auraMat);
+  const masterAura = new THREE.Mesh(bladeGeo.clone(), auraMat);
   masterAura.scale.set(1.42, 1.07, 1.5);
   masterAura.visible = false;
   swordGroup.add(masterAura);
@@ -391,12 +821,14 @@ function buildBroadsword(mat: HeroPaletteMaterials): {
 }
 
 /**
- * Builds the ornate Hylian-inspired Crest Shield mounted cleanly on Kael's back.
+ * Bakes the ornate Hylian-inspired Crest Shield directly into the Chest static batch
+ * (at its exact back-mounted transform) so the entire torso + scabbard + shield = 1 draw call!
  */
-function buildHylianShield(mat: HeroPaletteMaterials): THREE.Group {
-  const shield = new THREE.Group();
-  shield.name = 'HeroCrestShield';
-
+function bakeHylianShieldIntoBatch(
+  chestBatch: BoneBatch,
+  shieldWorldInChest: THREE.Matrix4,
+  mat: HeroPaletteMaterials
+): void {
   const shape = new THREE.Shape();
   shape.moveTo(0, -0.27);
   shape.quadraticCurveTo(0.19, -0.17, 0.20, 0.11);
@@ -404,6 +836,8 @@ function buildHylianShield(mat: HeroPaletteMaterials): THREE.Group {
   shape.quadraticCurveTo(0, 0.28, -0.17, 0.23);
   shape.lineTo(-0.20, 0.11);
   shape.quadraticCurveTo(-0.19, -0.17, 0, -0.27);
+
+  const partMat = new THREE.Matrix4();
 
   const rimGeo = new THREE.ExtrudeGeometry(shape, {
     depth: 0.028,
@@ -413,10 +847,7 @@ function buildHylianShield(mat: HeroPaletteMaterials): THREE.Group {
     bevelSegments: 2,
   });
   rimGeo.translate(0, 0, -0.014);
-  const rim = new THREE.Mesh(rimGeo, mat.goldMetal);
-  rim.castShadow = true;
-  attachOutline(rim, 0.0045);
-  shield.add(rim);
+  pushBonePart(chestBatch, rimGeo, mat.goldMetal, shieldWorldInChest, 0.0045);
 
   const faceGeo = new THREE.ExtrudeGeometry(shape, {
     depth: 0.016,
@@ -424,27 +855,20 @@ function buildHylianShield(mat: HeroPaletteMaterials): THREE.Group {
   });
   faceGeo.scale(0.86, 0.87, 1);
   faceGeo.translate(0, 0, -0.025);
-  const face = new THREE.Mesh(faceGeo, mat.shieldBlue);
-  shield.add(face);
+  pushBonePart(chestBatch, faceGeo, mat.shieldBlue, shieldWorldInChest);
 
   // Crimson winged crest emblem on the shield back face (-Z is outward facing from Kael's back!)
   const crestWingGeo = new THREE.BoxGeometry(0.19, 0.042, 0.012);
-  const crestWing = new THREE.Mesh(crestWingGeo, mat.shieldCrest);
-  crestWing.position.set(0, 0.02, -0.026);
-  shield.add(crestWing);
+  partMat.multiplyMatrices(shieldWorldInChest, makeTransformMatrix(0, 0.02, -0.026));
+  pushBonePart(chestBatch, crestWingGeo, mat.shieldCrest, partMat);
 
-  const crestDiamond = new THREE.Mesh(new THREE.OctahedronGeometry(0.052, 0), mat.goldMetal);
-  crestDiamond.scale.set(0.95, 1.3, 0.25);
-  crestDiamond.position.set(0, 0.08, -0.027);
-  shield.add(crestDiamond);
+  const crestDiamondGeo = new THREE.OctahedronGeometry(0.052, 0);
+  partMat.multiplyMatrices(shieldWorldInChest, makeTransformMatrix(0, 0.08, -0.027, 0, 0, 0, 0.95, 1.3, 0.25));
+  pushBonePart(chestBatch, crestDiamondGeo, mat.goldMetal, partMat);
 
-  const crestTri = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.075, 3), mat.shieldCrest);
-  crestTri.rotation.x = Math.PI;
-  crestTri.position.set(0, -0.07, -0.027);
-  crestTri.scale.set(1, 1, 0.25);
-  shield.add(crestTri);
-
-  return shield;
+  const crestTriGeo = new THREE.ConeGeometry(0.042, 0.075, 3);
+  partMat.multiplyMatrices(shieldWorldInChest, makeTransformMatrix(0, -0.07, -0.027, Math.PI, 0, 0, 1, 1, 0.25));
+  pushBonePart(chestBatch, crestTriGeo, mat.shieldCrest, partMat);
 }
 
 /**
@@ -460,7 +884,6 @@ function buildAncientBow(mat: HeroPaletteMaterials): {
   bowGroup.name = 'HeroAncientBow';
   bowGroup.visible = false;
 
-  // Curved glowing cyan bow limbs
   const limbCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, -0.44, -0.02),
     new THREE.Vector3(0, -0.26, 0.14),
@@ -474,22 +897,20 @@ function buildAncientBow(mat: HeroPaletteMaterials): {
   const coreLimb = new THREE.Mesh(new THREE.TubeGeometry(limbCurve, 22, 0.009, 6, false), mat.ancientBowCore);
   bowGroup.add(coreLimb);
 
-  // Dark Ancient Sheikah central riser grip
   const riser = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.18, 8), mat.sheikahBody);
   riser.position.set(0, 0, 0.165);
   bowGroup.add(riser);
 
   // Glowing bowstring halves (pivot dynamically with draw pull!)
-  const strGeo = new THREE.CylinderGeometry(0.0055, 0.0055, 0.42, 6);
-  const bowStringTop = new THREE.Mesh(strGeo, mat.ancientBowCore);
+  const bowStringTop = new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0055, 0.42, 6), mat.ancientBowCore);
   bowStringTop.position.set(0, 0.21, 0.01);
   bowGroup.add(bowStringTop);
 
-  const bowStringBot = new THREE.Mesh(strGeo, mat.ancientBowCore);
+  const bowStringBot = new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0055, 0.42, 6), mat.ancientBowCore);
   bowStringBot.position.set(0, -0.21, 0.01);
   bowGroup.add(bowStringBot);
 
-  // Glowing Ancient Energy Arrow (mounted in bowGroup aligned along +Z aiming forward)
+  // Glowing Ancient Energy Arrow (merge tip + fletch into 1 glow mesh)
   const arrowGroup = new THREE.Group();
   arrowGroup.name = 'HeroAncientArrow';
   const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.62, 6), mat.ancientBowCore);
@@ -497,15 +918,17 @@ function buildAncientBow(mat: HeroPaletteMaterials): {
   shaft.position.z = 0.08;
   arrowGroup.add(shaft);
 
-  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.12, 4), mat.ancientBowGlow);
-  tip.rotation.x = Math.PI * 0.5;
-  tip.position.z = 0.42;
-  arrowGroup.add(tip);
+  const arrowGlowParts: THREE.BufferGeometry[] = [];
+  const tipGeo = new THREE.ConeGeometry(0.032, 0.12, 4);
+  arrowGlowParts.push(bakeSameMatPart(tipGeo, makeTransformMatrix(0, 0, 0.42, Math.PI * 0.5, 0, 0)));
+  tipGeo.dispose();
 
-  const fletch = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.09, 4), mat.ancientBowGlow);
-  fletch.rotation.x = -Math.PI * 0.5;
-  fletch.position.z = -0.21;
-  arrowGroup.add(fletch);
+  const fletchGeo = new THREE.ConeGeometry(0.028, 0.09, 4);
+  arrowGlowParts.push(bakeSameMatPart(fletchGeo, makeTransformMatrix(0, 0, -0.21, -Math.PI * 0.5, 0, 0)));
+  fletchGeo.dispose();
+
+  const arrowGlow = new THREE.Mesh(mergeAndDispose(arrowGlowParts, 'ArrowGlow'), mat.ancientBowGlow);
+  arrowGroup.add(arrowGlow);
 
   bowGroup.add(arrowGroup);
 
@@ -523,6 +946,12 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   bodyPivot.name = 'HeroBodyPivot';
   root.add(bodyPivot);
 
+  // Shared per-bone baked cel, outline & vertex-colored basic materials
+  const bakedCelFront = createBakedHeroCelMaterial(mat.shared, false);
+  const bakedCelDouble = createBakedHeroCelMaterial(mat.shared, true);
+  const bakedOutlineMat = createBakedOutlineMaterial();
+  const basicVColorMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+
   // =========================================================================
   // PELVIS, WAIST BELT, SHEIKAH SLATE & DYNAMIC TUNIC FLAPS
   // =========================================================================
@@ -531,7 +960,9 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   pelvis.position.set(0, PELVIS_BASE_Y, 0);
   bodyPivot.add(pelvis);
 
-  // Sculpted pelvis core (tunic lower waist transitioning cleanly into trousers)
+  const pelvisBatch = createBoneBatch();
+
+  // Sculpted pelvis core
   const pelvisLathe = new THREE.LatheGeometry(
     [
       new THREE.Vector2(0.095, -0.075),
@@ -542,58 +973,67 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     18
   );
   pelvisLathe.scale(1.12, 1.0, 0.84);
-  const pelvisMesh = new THREE.Mesh(pelvisLathe, mat.tunic);
-  pelvisMesh.castShadow = true;
-  attachOutline(pelvisMesh, 0.005);
-  pelvis.add(pelvisMesh);
+  pushBonePart(pelvisBatch, pelvisLathe, mat.tunic, undefined, 0.005);
 
   // Thick leather waist belt
   const beltGeo = new THREE.TorusGeometry(0.152, 0.028, 10, 22);
   beltGeo.rotateX(Math.PI * 0.5);
   beltGeo.scale(1.14, 1.15, 0.86);
-  const belt = new THREE.Mesh(beltGeo, mat.leatherDark);
-  belt.position.y = 0.035;
-  belt.castShadow = true;
-  attachOutline(belt, 0.004);
-  pelvis.add(belt);
+  pushBonePart(pelvisBatch, beltGeo, mat.leatherDark, makeTransformMatrix(0, 0.035, 0), 0.004);
 
-  // Golden belt buckle at front (+Z)
-  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.064, 0.032), mat.goldMetal);
-  buckle.position.set(0, 0.036, 0.145);
-  attachOutline(buckle, 0.003);
-  pelvis.add(buckle);
-
-  const buckleCenter = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.034, 0.036), mat.leatherDark);
-  buckleCenter.position.set(0, 0.036, 0.147);
-  pelvis.add(buckleCenter);
+  // Golden belt buckle + center at front (+Z)
+  pushBonePart(
+    pelvisBatch,
+    new THREE.BoxGeometry(0.078, 0.064, 0.032),
+    mat.goldMetal,
+    makeTransformMatrix(0, 0.036, 0.145),
+    0.003
+  );
+  pushBonePart(
+    pelvisBatch,
+    new THREE.BoxGeometry(0.044, 0.034, 0.036),
+    mat.leatherDark,
+    makeTransformMatrix(0, 0.036, 0.147)
+  );
 
   // Adventurer leather pouch on left hip (+X)
-  const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.088, 0.092), mat.leatherWarm);
-  pouch.position.set(0.175, -0.005, 0.02);
-  pouch.rotation.z = -0.14;
-  attachOutline(pouch, 0.0035);
-  pelvis.add(pouch);
+  pushBonePart(
+    pelvisBatch,
+    new THREE.BoxGeometry(0.068, 0.088, 0.092),
+    mat.leatherWarm,
+    makeTransformMatrix(0.175, -0.005, 0.02, 0, 0, -0.14),
+    0.0035
+  );
 
   // Glowing Sheikah Slate mounted on right hip (-X, slightly rear-side)
-  const slateGroup = new THREE.Group();
-  slateGroup.position.set(-0.182, -0.012, -0.015);
-  slateGroup.rotation.set(0.08, -0.32, 0.16);
-  const slateBody = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.125, 0.082), mat.sheikahBody);
-  attachOutline(slateBody, 0.0035);
-  slateGroup.add(slateBody);
+  const slateMatInPelvis = makeTransformMatrix(-0.182, -0.012, -0.015, 0.08, -0.32, 0.16);
+  pushBonePart(
+    pelvisBatch,
+    new THREE.BoxGeometry(0.032, 0.125, 0.082),
+    mat.sheikahBody,
+    slateMatInPelvis,
+    0.0035
+  );
 
-  const slateRim = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.005, 6, 14), mat.goldMetal);
-  slateRim.rotation.y = Math.PI * 0.5;
-  slateRim.position.set(-0.017, 0.005, 0);
-  slateGroup.add(slateRim);
+  const slateRimWorld = new THREE.Matrix4().multiplyMatrices(
+    slateMatInPelvis,
+    makeTransformMatrix(-0.017, 0.005, 0, 0, Math.PI * 0.5, 0)
+  );
+  pushBonePart(pelvisBatch, new THREE.TorusGeometry(0.028, 0.005, 6, 14), mat.goldMetal, slateRimWorld);
 
+  flushBoneBatch(pelvis, pelvisBatch, bakedCelDouble, bakedOutlineMat, true, 'PelvisMerged');
+
+  // Keep glowing Sheikah Slate lens on mat.sheikahGlow (pulsed HDR bloom!)
+  const slateGlowGroup = new THREE.Group();
+  slateGlowGroup.position.set(-0.182, -0.012, -0.015);
+  slateGlowGroup.rotation.set(0.08, -0.32, 0.16);
   const sheikahSlateGlow = new THREE.Mesh(new THREE.CircleGeometry(0.023, 14), mat.sheikahGlow);
   sheikahSlateGlow.rotation.y = -Math.PI * 0.5;
   sheikahSlateGlow.position.set(-0.0185, 0.005, 0);
-  slateGroup.add(sheikahSlateGlow);
-  pelvis.add(slateGroup);
+  slateGlowGroup.add(sheikahSlateGlow);
+  pelvis.add(slateGlowGroup);
 
-  // 4 Articulated Flared Tunic Skirt Flaps (front, back, left, right) with golden hem trim!
+  // 4 Articulated Flared Tunic Skirt Flaps (each merges tunic flap + gold hem trim into 1 draw call!)
   const makeTunicFlap = (
     name: string,
     widthTop: number,
@@ -619,7 +1059,6 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
       bevelSegments: 1,
     });
     geo.translate(0, 0, -0.008);
-    // Curve flap gently outward as it descends so thighs never clip
     const p = geo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < p.count; i++) {
       const y = p.getY(i);
@@ -629,18 +1068,16 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     }
     geo.computeVertexNormals();
 
-    const mesh = new THREE.Mesh(geo, mat.tunic);
-    mesh.castShadow = true;
-    attachOutline(mesh, 0.0035);
-    pivot.add(mesh);
-
-    // Golden embroidered hem border along bottom edge
-    const trim = new THREE.Mesh(
+    const flapBatch = createBoneBatch();
+    pushBonePart(flapBatch, geo, mat.tunic, undefined, 0.0035);
+    pushBonePart(
+      flapBatch,
       new THREE.BoxGeometry(widthBot * 0.94, 0.024, 0.022),
-      mat.tunicTrim
+      mat.tunicTrim,
+      makeTransformMatrix(0, -length + 0.004, curveOut * 0.95)
     );
-    trim.position.set(0, -length + 0.004, curveOut * 0.95);
-    pivot.add(trim);
+    // Tunic flaps sit right around pelvis & thighs which already cast shadows (saves 4 shadow draw calls!)
+    flushBoneBatch(pivot, flapBatch, bakedCelDouble, bakedOutlineMat, false, name);
 
     return pivot;
   };
@@ -672,14 +1109,14 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   ];
 
   // =========================================================================
-  // SPINE, CONToured CHAMPION'S TUNIC CHEST, BALDRIC & NECK
+  // SPINE, CONTOURED CHAMPION'S TUNIC CHEST, BALDRIC, SCABBARD & SHIELD
   // =========================================================================
   const spineLower = new THREE.Group();
   spineLower.name = 'SpineLower';
   spineLower.position.set(0, 0.06, 0);
   pelvis.add(spineLower);
 
-  // Tapered athletic waist midsection
+  const waistBatch = createBoneBatch();
   const waistGeo = new THREE.LatheGeometry(
     [
       new THREE.Vector2(0.134, -0.02),
@@ -689,10 +1126,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     18
   );
   waistGeo.scale(1.12, 1.0, 0.84);
-  const waistMesh = new THREE.Mesh(waistGeo, mat.tunic);
-  waistMesh.castShadow = true;
-  attachOutline(waistMesh, 0.0045);
-  spineLower.add(waistMesh);
+  pushBonePart(waistBatch, waistGeo, mat.tunic, undefined, 0.0045);
+  flushBoneBatch(spineLower, waistBatch, bakedCelDouble, bakedOutlineMat, true, 'SpineLowerMerged');
 
   const spineUpper = new THREE.Group();
   spineUpper.name = 'SpineUpper';
@@ -703,6 +1138,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   chest.name = 'Chest';
   chest.position.set(0, 0.14, 0);
   spineUpper.add(chest);
+
+  const chestBatch = createBoneBatch();
 
   // Broad athletic sculpted upper torso / Champion's Tunic chest
   const chestGeo = new THREE.LatheGeometry(
@@ -716,132 +1153,128 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     20
   );
   chestGeo.scale(1.14, 1.0, 0.82);
-  const chestMesh = new THREE.Mesh(chestGeo, mat.tunic);
-  chestMesh.castShadow = true;
-  attachOutline(chestMesh, 0.005);
-  chest.add(chestMesh);
+  pushBonePart(chestBatch, chestGeo, mat.tunic, undefined, 0.005);
 
   // Golden V-collar embroidery + ivory undershirt peek at chest front
-  const vNeckUndershirt = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.12, 4), mat.undershirt);
-  vNeckUndershirt.rotation.set(Math.PI, Math.PI * 0.25, 0);
-  vNeckUndershirt.scale.set(1.1, 1.0, 0.4);
-  vNeckUndershirt.position.set(0, 0.065, 0.135);
-  chest.add(vNeckUndershirt);
+  pushBonePart(
+    chestBatch,
+    new THREE.ConeGeometry(0.065, 0.12, 4),
+    mat.undershirt,
+    makeTransformMatrix(0, 0.065, 0.135, Math.PI, Math.PI * 0.25, 0, 1.1, 1.0, 0.4)
+  );
 
   for (const side of [-1, 1] as const) {
-    const trimBar = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.135, 0.022), mat.tunicTrim);
-    trimBar.position.set(side * 0.046, 0.062, 0.145);
-    trimBar.rotation.z = side * 0.44;
-    trimBar.rotation.x = -0.18;
-    chest.add(trimBar);
+    pushBonePart(
+      chestBatch,
+      new THREE.BoxGeometry(0.022, 0.135, 0.022),
+      mat.tunicTrim,
+      makeTransformMatrix(side * 0.046, 0.062, 0.145, -0.18, 0, side * 0.44)
+    );
   }
 
-  // Champion's Emblem on center chest (crisp golden-ivory diamond crest)
-  const emblem = new THREE.Mesh(new THREE.OctahedronGeometry(0.042, 0), mat.tunicTrim);
-  emblem.scale.set(1.15, 0.85, 0.25);
-  emblem.position.set(0, -0.025, 0.146);
-  chest.add(emblem);
+  // Champion's Emblem on center chest
+  pushBonePart(
+    chestBatch,
+    new THREE.OctahedronGeometry(0.042, 0),
+    mat.tunicTrim,
+    makeTransformMatrix(0, -0.025, 0.146, 0, 0, 0, 1.15, 0.85, 0.25)
+  );
 
-  // Diagonal leather sword baldric strap across chest (from left shoulder to right hip)
-  const strapCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.145, 0.095, 0.06),
-    new THREE.Vector3(0.04, 0.015, 0.152),
-    new THREE.Vector3(-0.135, -0.145, 0.122),
-    new THREE.Vector3(-0.155, -0.155, -0.08),
-    new THREE.Vector3(0.0, -0.02, -0.152),
-    new THREE.Vector3(0.145, 0.095, -0.06),
-  ], true);
-  const strapGeo = new THREE.TubeGeometry(strapCurve, 28, 0.019, 6, true);
-  const baldric = new THREE.Mesh(strapGeo, mat.leatherWarm);
-  attachOutline(baldric, 0.003);
-  chest.add(baldric);
+  // Diagonal leather sword baldric strap across chest
+  const strapCurve = new THREE.CatmullRomCurve3(
+    [
+      new THREE.Vector3(0.145, 0.095, 0.06),
+      new THREE.Vector3(0.04, 0.015, 0.152),
+      new THREE.Vector3(-0.135, -0.145, 0.122),
+      new THREE.Vector3(-0.155, -0.155, -0.08),
+      new THREE.Vector3(0.0, -0.02, -0.152),
+      new THREE.Vector3(0.145, 0.095, -0.06),
+    ],
+    true
+  );
+  pushBonePart(chestBatch, new THREE.TubeGeometry(strapCurve, 28, 0.019, 6, true), mat.leatherWarm, undefined, 0.003);
 
-  // Brass baldric buckle on upper-left chest
-  const strapBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.036, 0.026), mat.goldMetal);
-  strapBuckle.position.set(0.075, 0.042, 0.145);
-  strapBuckle.rotation.z = -0.68;
-  chest.add(strapBuckle);
+  // Brass baldric buckle
+  pushBonePart(
+    chestBatch,
+    new THREE.BoxGeometry(0.045, 0.036, 0.026),
+    mat.goldMetal,
+    makeTransformMatrix(0.075, 0.042, 0.145, 0, 0, -0.68)
+  );
 
-  // Snug Crimson Scarf Collar Wrap around upper chest / neck base
+  // Snug Crimson Scarf Collar Wrap + golden accent band
   const scarfCollarGeo = new THREE.TorusGeometry(0.118, 0.044, 10, 22);
   scarfCollarGeo.rotateX(Math.PI * 0.5);
   scarfCollarGeo.scale(1.16, 0.92, 1.06);
-  const scarfCollar = new THREE.Mesh(scarfCollarGeo, mat.scarfMain);
-  scarfCollar.position.set(0, 0.112, 0.008);
-  scarfCollar.rotation.x = 0.12;
-  scarfCollar.castShadow = true;
-  attachOutline(scarfCollar, 0.0045);
-  chest.add(scarfCollar);
+  pushBonePart(
+    chestBatch,
+    scarfCollarGeo,
+    mat.scarfMain,
+    makeTransformMatrix(0, 0.112, 0.008, 0.12, 0, 0),
+    0.0045
+  );
 
-  // Golden stripe band hugging front-right of scarf collar
   const scarfCollarAccentGeo = new THREE.TorusGeometry(0.122, 0.015, 8, 18);
   scarfCollarAccentGeo.rotateX(Math.PI * 0.5);
   scarfCollarAccentGeo.scale(1.16, 0.92, 1.06);
-  const scarfCollarAccent = new THREE.Mesh(scarfCollarAccentGeo, mat.scarfAccent);
-  scarfCollarAccent.position.set(0, 0.094, 0.012);
-  scarfCollarAccent.rotation.x = 0.14;
-  chest.add(scarfCollarAccent);
+  pushBonePart(
+    chestBatch,
+    scarfCollarAccentGeo,
+    mat.scarfAccent,
+    makeTransformMatrix(0, 0.094, 0.012, 0.14, 0, 0)
+  );
 
-  // Scarf anchor routed cleanly over Kael's right-back shoulder so it flows OUTSIDE the shield!
+  // Scarf anchor routed cleanly over Kael's right-back shoulder
   const scarfAnchor = new THREE.Object3D();
   scarfAnchor.position.set(-0.112, 0.112, -0.112);
   chest.add(scarfAnchor);
 
-  // Back Scabbard + Hylian Shield + Docked Sword Slot
+  // Back Scabbard + Hylian Shield + Docked Sword Slot (anchors kept intact; static meshes baked into Chest!)
   const backScabbard = new THREE.Group();
   backScabbard.name = 'BackScabbard';
   backScabbard.position.set(0, 0.015, -0.158);
   chest.add(backScabbard);
 
-  // Stylized leather & bronze scabbard angled diagonally across back
   const scabbardMeshGroup = new THREE.Group();
   scabbardMeshGroup.position.set(0.03, 0.02, -0.025);
   scabbardMeshGroup.rotation.z = -0.52;
 
-  const scabbardBody = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.036, 0.022, 0.78, 8),
-    mat.leatherDark
+  const backScabbardMat = makeTransformMatrix(0, 0.015, -0.158);
+  const scabbardInChest = new THREE.Matrix4().multiplyMatrices(
+    backScabbardMat,
+    makeTransformMatrix(0.03, 0.02, -0.025, 0, 0, -0.52)
   );
-  scabbardBody.scale.set(1.25, 1, 0.52);
-  scabbardBody.position.y = -0.15;
-  attachOutline(scabbardBody, 0.0032);
-  scabbardMeshGroup.add(scabbardBody);
+  const partMat = new THREE.Matrix4();
 
-  const scabbardCollar = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.042, 0.04, 0.06, 8),
-    mat.goldMetal
-  );
-  scabbardCollar.scale.set(1.28, 1, 0.58);
-  scabbardCollar.position.y = 0.24;
-  scabbardMeshGroup.add(scabbardCollar);
+  partMat.multiplyMatrices(scabbardInChest, makeTransformMatrix(0, -0.15, 0, 0, 0, 0, 1.25, 1, 0.52));
+  pushBonePart(chestBatch, new THREE.CylinderGeometry(0.036, 0.022, 0.78, 8), mat.leatherDark, partMat, 0.0032);
 
-  const scabbardTip = new THREE.Mesh(
-    new THREE.ConeGeometry(0.028, 0.09, 6),
-    mat.goldMetal
-  );
-  scabbardTip.rotation.x = Math.PI;
-  scabbardTip.scale.set(1.2, 1, 0.55);
-  scabbardTip.position.y = -0.56;
-  scabbardMeshGroup.add(scabbardTip);
+  partMat.multiplyMatrices(scabbardInChest, makeTransformMatrix(0, 0.24, 0, 0, 0, 0, 1.28, 1, 0.58));
+  pushBonePart(chestBatch, new THREE.CylinderGeometry(0.042, 0.04, 0.06, 8), mat.goldMetal, partMat);
 
-  // Docked sword slot coaxially inside scabbard mouth (zero clipping during bowShot!)
+  partMat.multiplyMatrices(scabbardInChest, makeTransformMatrix(0, -0.56, 0, Math.PI, 0, 0, 1.2, 1, 0.55));
+  pushBonePart(chestBatch, new THREE.ConeGeometry(0.028, 0.09, 6), mat.goldMetal, partMat);
+
+  // Docked sword slot coaxially inside scabbard mouth
   const backSwordSlot = new THREE.Group();
   backSwordSlot.position.set(0, 0.35, 0);
   backSwordSlot.rotation.set(0, 0, Math.PI);
   scabbardMeshGroup.add(backSwordSlot);
-
   backScabbard.add(scabbardMeshGroup);
 
-  // Hylian-inspired Crest Shield strapped neatly on Kael's left-center back
-  const shield = buildHylianShield(mat);
-  shield.position.set(0.042, -0.025, -0.068);
-  shield.rotation.set(0.06, 0.06, 0.14);
-  shield.scale.setScalar(0.84);
-  backScabbard.add(shield);
+  // Hylian-inspired Crest Shield baked directly into Chest batch (casts shadow with chest!)
+  const shieldInChest = new THREE.Matrix4().multiplyMatrices(
+    backScabbardMat,
+    makeTransformMatrix(0.042, -0.025, -0.068, 0.06, 0.06, 0.14, 0.84, 0.84, 0.84)
+  );
+  bakeHylianShieldIntoBatch(chestBatch, shieldInChest, mat);
 
   const shieldColliderAnchor = new THREE.Object3D();
   shieldColliderAnchor.position.set(0.042, -0.025, -0.095);
   backScabbard.add(shieldColliderAnchor);
+
+  // Flush entire chest + baldric + scarf collar + scabbard + Hylian shield into 1 cel + 1 outline!
+  flushBoneBatch(chest, chestBatch, bakedCelDouble, bakedOutlineMat, true, 'ChestMerged');
 
   // =========================================================================
   // NECK, SCULPTED HEAD, EXPRESSIVE FACE, HYLIAN EARS & WINDSWEPT HAIR
@@ -860,44 +1293,48 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   head.position.set(0, 0.075, 0);
   neck.add(head);
 
+  const headBatch = createBoneBatch();
+
   const headGeo = createSculptedHeadGeometry();
-  const headMesh = new THREE.Mesh(headGeo, mat.skin);
-  headMesh.position.set(0, 0.138, 0.006);
-  headMesh.castShadow = true;
-  attachOutline(headMesh, 0.0055);
-  head.add(headMesh);
+  pushBonePart(headBatch, headGeo, mat.skin, makeTransformMatrix(0, 0.138, 0.006), 0.0055);
 
   // Subtle cute sculpted nose
   const noseGeo = new THREE.ConeGeometry(0.015, 0.032, 6);
   noseGeo.rotateX(Math.PI * 0.44);
-  const nose = new THREE.Mesh(noseGeo, mat.skin);
-  nose.position.set(0, 0.108, 0.141);
-  nose.scale.set(0.85, 0.9, 0.72);
-  head.add(nose);
+  pushBonePart(headBatch, noseGeo, mat.skin, makeTransformMatrix(0, 0.108, 0.141, 0, 0, 0, 0.85, 0.9, 0.72));
 
-  // Rosy cheek blushes for warmth & charm
+  // Rosy cheek blushes merged into 1 draw call
+  const blushParts: THREE.BufferGeometry[] = [];
   for (const side of [-1, 1] as const) {
     const blushGeo = new THREE.CircleGeometry(0.024, 12);
     blushGeo.scale(1.25, 0.65, 1);
-    const blush = new THREE.Mesh(blushGeo, mat.cheekBlush);
-    blush.position.set(side * 0.076, 0.098, 0.116);
-    blush.rotation.y = side * 0.48;
-    blush.rotation.x = 0.14;
-    head.add(blush);
+    blushParts.push(
+      bakeSameMatPart(blushGeo, makeTransformMatrix(side * 0.076, 0.098, 0.116, 0.14, side * 0.48, 0))
+    );
+    blushGeo.dispose();
   }
+  const blushMesh = new THREE.Mesh(mergeAndDispose(blushParts, 'CheekBlush'), mat.cheekBlush);
+  head.add(blushMesh);
 
-  // Expressive Eyes (Left = +X, Right = -X)
-  const eyeLeft = buildEyeAssembly(1, mat);
+  // Expressive Eyes (static sclera & lashes merged into 1 head mesh; each iris = 1 merged mesh)
+  const headStaticEyeParts: THREE.BufferGeometry[] = [];
+
+  const eyeLeftMat = makeTransformMatrix(0.052, 0.136, 0.132, -0.04, 0.26, 0);
+  const eyeLeft = buildEyeAssembly(1, eyeLeftMat, headStaticEyeParts, mat, basicVColorMat);
   eyeLeft.group.position.set(0.052, 0.136, 0.132);
   eyeLeft.group.rotation.y = 0.26;
   eyeLeft.group.rotation.x = -0.04;
   head.add(eyeLeft.group);
 
-  const eyeRight = buildEyeAssembly(-1, mat);
+  const eyeRightMat = makeTransformMatrix(-0.052, 0.136, 0.132, -0.04, -0.26, 0);
+  const eyeRight = buildEyeAssembly(-1, eyeRightMat, headStaticEyeParts, mat, basicVColorMat);
   eyeRight.group.position.set(-0.052, 0.136, 0.132);
   eyeRight.group.rotation.y = -0.26;
   eyeRight.group.rotation.x = -0.04;
   head.add(eyeRight.group);
+
+  const staticEyesMesh = new THREE.Mesh(mergeAndDispose(headStaticEyeParts, 'HeadStaticEyes'), basicVColorMat);
+  head.add(staticEyesMesh);
 
   // Articulated Eyebrows
   const buildBrow = (side: 1 | -1): THREE.Group => {
@@ -907,10 +1344,7 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
       new THREE.Vector3(0, 0.005, 0.003),
       new THREE.Vector3(0.026 * side, -0.004, -0.003),
     ]);
-    const browMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(curve, 8, 0.0052, 6, false),
-      mat.brow
-    );
+    const browMesh = new THREE.Mesh(new THREE.TubeGeometry(curve, 8, 0.0052, 6, false), mat.brow);
     browGroup.add(browMesh);
     return browGroup;
   };
@@ -935,7 +1369,6 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     return new THREE.Mesh(new THREE.TubeGeometry(c, 10, r, 6, false), mat.mouthLine);
   };
 
-  // Confident gentle closed smile (default idle!)
   const mouthNeutral = makeMouthCurve(
     [
       [-0.022, 0.003, -0.004],
@@ -946,7 +1379,6 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   );
   mouthAnchor.add(mouthNeutral);
 
-  // Warm cheerful smile
   const mouthSmile = makeMouthCurve(
     [
       [-0.028, 0.008, -0.006],
@@ -958,7 +1390,6 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   mouthSmile.visible = false;
   mouthAnchor.add(mouthSmile);
 
-  // Focused combat grit
   const mouthFierce = makeMouthCurve(
     [
       [-0.023, -0.003, -0.004],
@@ -970,23 +1401,31 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   mouthFierce.visible = false;
   mouthAnchor.add(mouthFierce);
 
-  // Heroic athletic battle-cry mouth (wide fierce D-shape with crisp upper teeth edge!)
+  // Battle-cry mouth merged into 1 vertex-colored mesh inside mouthShout Group
   const mouthShout = new THREE.Group();
   const shoutShape = new THREE.Shape();
   shoutShape.moveTo(-0.026, 0.006);
   shoutShape.quadraticCurveTo(0, 0.011, 0.026, 0.006);
   shoutShape.quadraticCurveTo(0.022, -0.015, 0, -0.015);
   shoutShape.quadraticCurveTo(-0.022, -0.015, -0.026, 0.006);
-  const shoutInner = new THREE.Mesh(new THREE.ShapeGeometry(shoutShape), mat.mouthInner);
-  shoutInner.position.z = 0.002;
-  mouthShout.add(shoutInner);
-  const shoutTeeth = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.0055, 0.002), mat.sclera);
-  shoutTeeth.position.set(0, 0.0045, 0.003);
-  mouthShout.add(shoutTeeth);
+  const shoutInnerGeo = new THREE.ShapeGeometry(shoutShape);
+  const shoutTeethGeo = new THREE.BoxGeometry(0.036, 0.0055, 0.002);
+  const shoutMerged = new THREE.Mesh(
+    mergeAndDispose(
+      [
+        bakeBasicColorPart(shoutInnerGeo, mat.mouthInner, makeTransformMatrix(0, 0, 0.002)),
+        bakeBasicColorPart(shoutTeethGeo, mat.sclera, makeTransformMatrix(0, 0.0045, 0.003)),
+      ],
+      'MouthShout'
+    ),
+    basicVColorMat
+  );
+  shoutInnerGeo.dispose();
+  shoutTeethGeo.dispose();
+  mouthShout.add(shoutMerged);
   mouthShout.visible = false;
   mouthAnchor.add(mouthShout);
 
-  // Hurt wince zigzag
   const mouthWince = makeMouthCurve(
     [
       [-0.024, -0.005, -0.004],
@@ -999,16 +1438,24 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   mouthWince.visible = false;
   mouthAnchor.add(mouthWince);
 
-  // Triumphant beaming open grin (levelUp!)
+  // Joy grin merged into 1 vertex-colored mesh inside mouthJoy Group
   const mouthJoy = new THREE.Group();
   const joyGeo = new THREE.CircleGeometry(0.023, 14, Math.PI, Math.PI);
   joyGeo.scale(1.15, 0.88, 1);
-  const joyInner = new THREE.Mesh(joyGeo, mat.mouthInner);
-  joyInner.position.set(0, 0.008, 0.002);
-  mouthJoy.add(joyInner);
-  const joyTeeth = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.006, 0.003), mat.sclera);
-  joyTeeth.position.set(0, 0.005, 0.003);
-  mouthJoy.add(joyTeeth);
+  const joyTeethGeo = new THREE.BoxGeometry(0.036, 0.006, 0.003);
+  const joyMerged = new THREE.Mesh(
+    mergeAndDispose(
+      [
+        bakeBasicColorPart(joyGeo, mat.mouthInner, makeTransformMatrix(0, 0.008, 0.002)),
+        bakeBasicColorPart(joyTeethGeo, mat.sclera, makeTransformMatrix(0, 0.005, 0.003)),
+      ],
+      'MouthJoy'
+    ),
+    basicVColorMat
+  );
+  joyGeo.dispose();
+  joyTeethGeo.dispose();
+  mouthJoy.add(joyMerged);
   mouthJoy.visible = false;
   mouthAnchor.add(mouthJoy);
 
@@ -1031,62 +1478,57 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     mouthJoy,
   };
 
-  // Pointed Hylian Ears
+  // Pointed Hylian Ears (independently perked/twitched by HeroAnimator)
   const earLeft = new THREE.Group();
   earLeft.name = 'EarLeft';
   earLeft.position.set(0.128, 0.128, -0.006);
-  const earLeftMesh = new THREE.Mesh(createHylianEarGeometry(1), mat.skin);
-  attachOutline(earLeftMesh, 0.0035);
-  earLeft.add(earLeftMesh);
+  const earLeftBatch = createBoneBatch();
+  pushBonePart(earLeftBatch, createHylianEarGeometry(1), mat.skin, undefined, 0.0035);
+  flushBoneBatch(earLeft, earLeftBatch, bakedCelFront, bakedOutlineMat, false, 'EarLeftMesh');
   head.add(earLeft);
 
   const earRight = new THREE.Group();
   earRight.name = 'EarRight';
   earRight.position.set(-0.128, 0.128, -0.006);
-  const earRightMesh = new THREE.Mesh(createHylianEarGeometry(-1), mat.skin);
-  attachOutline(earRightMesh, 0.0035);
-  earRight.add(earRightMesh);
+  const earRightBatch = createBoneBatch();
+  pushBonePart(earRightBatch, createHylianEarGeometry(-1), mat.skin, undefined, 0.0035);
+  flushBoneBatch(earRight, earRightBatch, bakedCelFront, bakedOutlineMat, false, 'EarRightMesh');
   head.add(earRight);
 
-  // Sculpted Windswept BotW Hair (clean high forehead hairline -> 100% unobstructed eyes & brows!)
+  // Sculpted Windswept BotW Hair — ALL 12 static head hair parts merged into 1 single mat.hair mesh!
+  // (Preserves mat.hair halo sheen; drops 12 draw calls + 12 shadows -> 1 draw call + 1 shadow!)
+  const headHairParts: THREE.BufferGeometry[] = [];
+
   const hairCapGeo = new THREE.SphereGeometry(0.146, 24, 18, 0, Math.PI * 2, 0, Math.PI * 0.49);
-  const hairCap = new THREE.Mesh(hairCapGeo, mat.hair);
-  hairCap.position.set(0, 0.172, -0.018);
-  hairCap.rotation.x = -0.36; // Lifts front hairline to y≈0.224 (well above brows at 0.181!)
-  hairCap.scale.set(1.03, 1.02, 1.02);
-  hairCap.castShadow = true;
-  attachOutline(hairCap, 0.0024, 0x6b4722);
-  head.add(hairCap);
+  const hairCapMat = makeTransformMatrix(0, 0.172, -0.018, -0.36, 0, 0, 1.03, 1.02, 1.02);
+  headHairParts.push(bakeSameMatPart(hairCapGeo, hairCapMat));
+  headBatch.outlineParts.push(bakeOutlinePart(hairCapGeo, 0.0024, 0x6b4722, hairCapMat));
+  hairCapGeo.dispose();
 
-  // Back hair volume dome (covers nape & back of cranium strictly behind ears)
-  const backHairCap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.142, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.52),
-    mat.hair
-  );
-  backHairCap.position.set(0, 0.140, -0.034);
-  backHairCap.rotation.x = -Math.PI * 0.56;
-  backHairCap.scale.set(1.02, 1.04, 0.95);
-  attachOutline(backHairCap, 0.0024, 0x6b4722);
-  head.add(backHairCap);
+  const backHairCapGeo = new THREE.SphereGeometry(0.142, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.52);
+  const backHairCapMat = makeTransformMatrix(0, 0.140, -0.034, -Math.PI * 0.56, 0, 0, 1.02, 1.04, 0.95);
+  headHairParts.push(bakeSameMatPart(backHairCapGeo, backHairCapMat));
+  headBatch.outlineParts.push(bakeOutlinePart(backHairCapGeo, 0.0024, 0x6b4722, backHairCapMat));
+  backHairCapGeo.dispose();
 
-  const addLock = (
-    parent: THREE.Group,
+  const pushHairLock = (
+    list: THREE.BufferGeometry[],
     pts: [number, number, number][],
     w: number,
     h: number,
-    withSilhouetteOutline: boolean = false
+    outlineList?: THREE.BufferGeometry[]
   ) => {
-    const m = new THREE.Mesh(createHairLockGeometry(pts, w, h), mat.hair);
-    m.castShadow = true;
-    if (withSilhouetteOutline) {
-      attachOutline(m, 0.0022, 0x6b4722);
+    const lockGeo = createHairLockGeometry(pts, w, h);
+    list.push(bakeSameMatPart(lockGeo));
+    if (outlineList) {
+      outlineList.push(bakeOutlinePart(lockGeo, 0.0022, 0x6b4722));
     }
-    parent.add(m);
+    lockGeo.dispose();
   };
 
-  // Crown cowlick & parted wispy BotW forehead bangs (framing forehead ABOVE brows, never hiding eyes!)
-  addLock(
-    head,
+  // Crown cowlick & parted wispy BotW forehead bangs
+  pushHairLock(
+    headHairParts,
     [
       [-0.01, 0.292, 0.005],
       [0.032, 0.340, 0.015],
@@ -1095,9 +1537,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     0.026,
     0.018
   );
-  // Subtle center wispy lock dipping only to upper forehead between brows (y=0.194)
-  addLock(
-    head,
+  pushHairLock(
+    headHairParts,
     [
       [-0.012, 0.292, 0.035],
       [0.0, 0.258, 0.128],
@@ -1106,9 +1547,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     0.028,
     0.017
   );
-  // Swept right-forehead parting lock curving cleanly toward right temple
-  addLock(
-    head,
+  pushHairLock(
+    headHairParts,
     [
       [-0.022, 0.292, 0.038],
       [-0.068, 0.258, 0.125],
@@ -1117,9 +1557,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     0.036,
     0.020
   );
-  // Swept left-forehead parting lock curving cleanly toward left temple
-  addLock(
-    head,
+  pushHairLock(
+    headHairParts,
     [
       [0.020, 0.292, 0.038],
       [0.072, 0.258, 0.125],
@@ -1128,10 +1567,9 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     0.036,
     0.020
   );
-  // Upper crown layered feather locks for rich BotW volume
   for (const side of [-1, 1] as const) {
-    addLock(
-      head,
+    pushHairLock(
+      headHairParts,
       [
         [side * 0.03, 0.30, 0.005],
         [side * 0.105, 0.275, 0.048],
@@ -1140,61 +1578,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
       0.036,
       0.022
     );
-  }
-
-  // Side swept temple locks framing cheeks (outside eye line, animated with spring physics!)
-  const bangLeft = new THREE.Group();
-  bangLeft.position.set(0.116, 0.228, 0.066);
-  addLock(
-    bangLeft,
-    [
-      [0, 0, 0],
-      [0.030, -0.064, 0.020],
-      [0.016, -0.145, 0.008],
-    ],
-    0.032,
-    0.018
-  );
-  addLock(
-    bangLeft,
-    [
-      [0.008, -0.012, -0.028],
-      [0.046, -0.075, -0.020],
-      [0.034, -0.138, -0.050],
-    ],
-    0.028,
-    0.016
-  );
-  head.add(bangLeft);
-
-  const bangRight = new THREE.Group();
-  bangRight.position.set(-0.116, 0.228, 0.066);
-  addLock(
-    bangRight,
-    [
-      [0, 0, 0],
-      [-0.030, -0.064, 0.020],
-      [-0.016, -0.145, 0.008],
-    ],
-    0.032,
-    0.018
-  );
-  addLock(
-    bangRight,
-    [
-      [-0.008, -0.012, -0.028],
-      [-0.046, -0.075, -0.020],
-      [-0.034, -0.138, -0.050],
-    ],
-    0.028,
-    0.016
-  );
-  head.add(bangRight);
-
-  // Swept side-back feathered spikes behind the ears
-  for (const side of [-1, 1] as const) {
-    addLock(
-      head,
+    pushHairLock(
+      headHairParts,
       [
         [side * 0.095, 0.23, -0.055],
         [side * 0.148, 0.185, -0.105],
@@ -1203,8 +1588,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
       0.036,
       0.022
     );
-    addLock(
-      head,
+    pushHairLock(
+      headHairParts,
       [
         [side * 0.055, 0.255, -0.085],
         [side * 0.092, 0.21, -0.158],
@@ -1215,7 +1600,68 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     );
   }
 
-  // Tied BotW Champion Low Ponytail / Back Hair Tuft (spring-animated!)
+  const headHairMesh = new THREE.Mesh(mergeAndDispose(headHairParts, 'HeadHairMerged'), mat.hair);
+  headHairMesh.name = 'HeadHairMerged';
+  headHairMesh.castShadow = true;
+  head.add(headHairMesh);
+
+  // Flush head skin + merged head/haircap outline
+  flushBoneBatch(head, headBatch, bakedCelFront, bakedOutlineMat, true, 'HeadMerged');
+
+  // Side swept temple locks (spring-animated; each merges 2 locks into 1 mat.hair mesh!)
+  const bangLeft = new THREE.Group();
+  bangLeft.position.set(0.116, 0.228, 0.066);
+  const bangLeftParts: THREE.BufferGeometry[] = [];
+  pushHairLock(
+    bangLeftParts,
+    [
+      [0, 0, 0],
+      [0.030, -0.064, 0.020],
+      [0.016, -0.145, 0.008],
+    ],
+    0.032,
+    0.018
+  );
+  pushHairLock(
+    bangLeftParts,
+    [
+      [0.008, -0.012, -0.028],
+      [0.046, -0.075, -0.020],
+      [0.034, -0.138, -0.050],
+    ],
+    0.028,
+    0.016
+  );
+  bangLeft.add(new THREE.Mesh(mergeAndDispose(bangLeftParts, 'BangLeft'), mat.hair));
+  head.add(bangLeft);
+
+  const bangRight = new THREE.Group();
+  bangRight.position.set(-0.116, 0.228, 0.066);
+  const bangRightParts: THREE.BufferGeometry[] = [];
+  pushHairLock(
+    bangRightParts,
+    [
+      [0, 0, 0],
+      [-0.030, -0.064, 0.020],
+      [-0.016, -0.145, 0.008],
+    ],
+    0.032,
+    0.018
+  );
+  pushHairLock(
+    bangRightParts,
+    [
+      [-0.008, -0.012, -0.028],
+      [-0.046, -0.075, -0.020],
+      [-0.034, -0.138, -0.050],
+    ],
+    0.028,
+    0.016
+  );
+  bangRight.add(new THREE.Mesh(mergeAndDispose(bangRightParts, 'BangRight'), mat.hair));
+  head.add(bangRight);
+
+  // Tied BotW Champion Low Ponytail (spring-animated; 3 locks merged into 1 mat.hair mesh!)
   const hairTuft = new THREE.Group();
   hairTuft.name = 'HairPonytail';
   hairTuft.position.set(0, 0.102, -0.135);
@@ -1223,8 +1669,10 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   tie.rotation.x = Math.PI * 0.35;
   hairTuft.add(tie);
 
-  addLock(
-    hairTuft,
+  const tuftParts: THREE.BufferGeometry[] = [];
+  const tuftOutlines: THREE.BufferGeometry[] = [];
+  pushHairLock(
+    tuftParts,
     [
       [0, 0, 0],
       [0, -0.055, -0.075],
@@ -1232,10 +1680,10 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     ],
     0.042,
     0.03,
-    true
+    tuftOutlines
   );
-  addLock(
-    hairTuft,
+  pushHairLock(
+    tuftParts,
     [
       [0.014, -0.005, -0.005],
       [0.042, -0.058, -0.068],
@@ -1244,8 +1692,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     0.028,
     0.02
   );
-  addLock(
-    hairTuft,
+  pushHairLock(
+    tuftParts,
     [
       [-0.014, -0.005, -0.005],
       [-0.042, -0.058, -0.068],
@@ -1254,6 +1702,10 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     0.028,
     0.02
   );
+  hairTuft.add(new THREE.Mesh(mergeAndDispose(tuftParts, 'HairPonytail'), mat.hair));
+  const tuftOutline = new THREE.Mesh(mergeAndDispose(tuftOutlines, 'HairPonytail_outline'), bakedOutlineMat);
+  tuftOutline.renderOrder = -1;
+  hairTuft.add(tuftOutline);
   head.add(hairTuft);
 
   // =========================================================================
@@ -1261,84 +1713,79 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   // =========================================================================
   const buildArm = (side: 1 | -1) => {
     const isLeft = side > 0;
+    const prefix = isLeft ? 'Left' : 'Right';
+
     const shoulder = new THREE.Group();
-    shoulder.name = isLeft ? 'LeftShoulder' : 'RightShoulder';
+    shoulder.name = `${prefix}Shoulder`;
     shoulder.position.set(side * 0.165, 0.072, 0);
     chest.add(shoulder);
 
-    // Sculpted cerulean shoulder cap (closes joint gap seamlessly!)
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.078, 14, 12), mat.tunic);
-    cap.scale.set(1.06, 0.94, 0.96);
-    cap.position.set(side * 0.045, -0.01, 0);
-    cap.castShadow = true;
-    attachOutline(cap, 0.0045);
-    shoulder.add(cap);
+    const shoulderBatch = createBoneBatch();
+    pushBonePart(
+      shoulderBatch,
+      new THREE.SphereGeometry(0.078, 14, 12),
+      mat.tunic,
+      makeTransformMatrix(side * 0.045, -0.01, 0, 0, 0, 0, 1.06, 0.94, 0.96),
+      0.0045
+    );
 
-    // Asymmetric layered bronze/leather pauldron on LEFT shoulder (+X)
     if (isLeft) {
-      const pauldron = new THREE.Mesh(
+      pushBonePart(
+        shoulderBatch,
         new THREE.SphereGeometry(0.098, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
-        mat.pauldronBronze
+        mat.pauldronBronze,
+        makeTransformMatrix(0.055, 0.012, 0, 0, 0, -0.35, 1.12, 0.85, 1.06),
+        0.0045
       );
-      pauldron.position.set(0.055, 0.012, 0);
-      pauldron.rotation.z = -0.35;
-      pauldron.scale.set(1.12, 0.85, 1.06);
-      pauldron.castShadow = true;
-      attachOutline(pauldron, 0.0045);
-      shoulder.add(pauldron);
-
-      const pauldronRim = new THREE.Mesh(
+      pushBonePart(
+        shoulderBatch,
         new THREE.TorusGeometry(0.092, 0.011, 6, 16),
-        mat.goldMetal
+        mat.goldMetal,
+        makeTransformMatrix(0.068, -0.008, 0, Math.PI * 0.5, 0.35, 0)
       );
-      pauldronRim.rotation.x = Math.PI * 0.5;
-      pauldronRim.rotation.y = 0.35;
-      pauldronRim.position.set(0.068, -0.008, 0);
-      shoulder.add(pauldronRim);
     }
+    flushBoneBatch(shoulder, shoulderBatch, bakedCelDouble, bakedOutlineMat, false, `${prefix}ShoulderMerged`);
 
     const upperArm = new THREE.Group();
-    upperArm.name = isLeft ? 'LeftUpperArm' : 'RightUpperArm';
+    upperArm.name = `${prefix}UpperArm`;
     upperArm.position.set(side * 0.052, -0.015, 0);
     shoulder.add(upperArm);
 
-    // Cerulean short tunic sleeve + ivory undershirt sleeve
-    const sleeveUpper = new THREE.Mesh(
+    const upperArmBatch = createBoneBatch();
+    pushBonePart(
+      upperArmBatch,
       new THREE.CylinderGeometry(0.062, 0.056, 0.145, 12),
-      mat.tunic
+      mat.tunic,
+      makeTransformMatrix(0, -0.068, 0),
+      0.004
     );
-    sleeveUpper.position.y = -0.068;
-    sleeveUpper.castShadow = true;
-    attachOutline(sleeveUpper, 0.004);
-    upperArm.add(sleeveUpper);
-
-    const sleeveTrim = new THREE.Mesh(
+    pushBonePart(
+      upperArmBatch,
       new THREE.CylinderGeometry(0.061, 0.061, 0.02, 12),
-      mat.tunicTrim
+      mat.tunicTrim,
+      makeTransformMatrix(0, -0.132, 0)
     );
-    sleeveTrim.position.y = -0.132;
-    upperArm.add(sleeveTrim);
-
-    const sleeveLower = new THREE.Mesh(
+    pushBonePart(
+      upperArmBatch,
       new THREE.CylinderGeometry(0.050, 0.044, 0.13, 12),
-      mat.undershirt
+      mat.undershirt,
+      makeTransformMatrix(0, -0.185, 0),
+      0.0038
     );
-    sleeveLower.position.y = -0.185;
-    sleeveLower.castShadow = true;
-    attachOutline(sleeveLower, 0.0038);
-    upperArm.add(sleeveLower);
-
-    // Smooth elbow cap sphere (zero gaps at extreme bend!)
-    const elbowCap = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 10), mat.undershirt);
-    elbowCap.position.y = -0.245;
-    upperArm.add(elbowCap);
+    pushBonePart(
+      upperArmBatch,
+      new THREE.SphereGeometry(0.045, 10, 10),
+      mat.undershirt,
+      makeTransformMatrix(0, -0.245, 0)
+    );
+    flushBoneBatch(upperArm, upperArmBatch, bakedCelDouble, bakedOutlineMat, true, `${prefix}UpperArmMerged`);
 
     const forearm = new THREE.Group();
-    forearm.name = isLeft ? 'LeftForearm' : 'RightForearm';
+    forearm.name = `${prefix}Forearm`;
     forearm.position.set(0, -0.245, 0);
     upperArm.add(forearm);
 
-    // Sculpted leather gauntlet vambrace with flared cuff & brass bands
+    const forearmBatch = createBoneBatch();
     const gauntletGeo = new THREE.LatheGeometry(
       [
         new THREE.Vector2(0.036, -0.22),
@@ -1349,47 +1796,47 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
       ],
       14
     );
-    const gauntlet = new THREE.Mesh(gauntletGeo, mat.leatherWarm);
-    gauntlet.castShadow = true;
-    attachOutline(gauntlet, 0.004);
-    forearm.add(gauntlet);
-
-    const cuffBand = new THREE.Mesh(
+    pushBonePart(forearmBatch, gauntletGeo, mat.leatherWarm, undefined, 0.004);
+    pushBonePart(
+      forearmBatch,
       new THREE.CylinderGeometry(0.058, 0.056, 0.022, 12),
-      mat.leatherDark
+      mat.leatherDark,
+      makeTransformMatrix(0, -0.03, 0)
     );
-    cuffBand.position.y = -0.03;
-    forearm.add(cuffBand);
-
-    const wristBand = new THREE.Mesh(
+    pushBonePart(
+      forearmBatch,
       new THREE.CylinderGeometry(0.042, 0.040, 0.022, 10),
-      mat.goldMetal
+      mat.goldMetal,
+      makeTransformMatrix(0, -0.205, 0)
     );
-    wristBand.position.y = -0.205;
-    forearm.add(wristBand);
+    flushBoneBatch(forearm, forearmBatch, bakedCelFront, bakedOutlineMat, true, `${prefix}ForearmMerged`);
 
     const hand = new THREE.Group();
-    hand.name = isLeft ? 'LeftHand' : 'RightHand';
+    hand.name = `${prefix}Hand`;
     hand.position.set(0, -0.225, 0);
     forearm.add(hand);
 
-    // Stylized sculpted glove-mitten hand with thumb (expressive silhouette, not a cube!)
-    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 10), mat.leatherDark);
-    palm.scale.set(0.78, 1.15, 0.95);
-    palm.position.set(0, -0.032, 0.005);
-    attachOutline(palm, 0.003);
-    hand.add(palm);
-
-    const fingers = new THREE.Mesh(new THREE.CapsuleGeometry(0.026, 0.042, 5, 8), mat.skin);
-    fingers.scale.set(0.85, 0.95, 1.05);
-    fingers.position.set(-side * 0.006, -0.068, 0.015);
-    fingers.rotation.x = -0.22;
-    hand.add(fingers);
-
-    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.014, 0.028, 4, 6), mat.skin);
-    thumb.position.set(-side * 0.024, -0.042, 0.032);
-    thumb.rotation.set(0.45, 0, side * 0.4);
-    hand.add(thumb);
+    const handBatch = createBoneBatch();
+    pushBonePart(
+      handBatch,
+      new THREE.SphereGeometry(0.042, 10, 10),
+      mat.leatherDark,
+      makeTransformMatrix(0, -0.032, 0.005, 0, 0, 0, 0.78, 1.15, 0.95),
+      0.003
+    );
+    pushBonePart(
+      handBatch,
+      new THREE.CapsuleGeometry(0.026, 0.042, 5, 8),
+      mat.skin,
+      makeTransformMatrix(-side * 0.006, -0.068, 0.015, -0.22, 0, 0, 0.85, 0.95, 1.05)
+    );
+    pushBonePart(
+      handBatch,
+      new THREE.CapsuleGeometry(0.014, 0.028, 4, 6),
+      mat.skin,
+      makeTransformMatrix(-side * 0.024, -0.042, 0.032, 0.45, 0, side * 0.4)
+    );
+    flushBoneBatch(hand, handBatch, bakedCelFront, bakedOutlineMat, false, `${prefix}HandMerged`);
 
     return { shoulder, upperArm, forearm, hand };
   };
@@ -1397,21 +1844,19 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   const leftArm = buildArm(1);
   const rightArm = buildArm(-1);
 
-  // Sword mount in Kael's right hand (grip sits naturally inside palm)
+  // Sword mount in Kael's right hand
   const swordMount = new THREE.Group();
   swordMount.name = 'SwordMount';
   swordMount.position.set(0, -0.055, 0.028);
-  // Default ergonomic grip orientation: blade points forward-outward from hand
   swordMount.rotation.set(Math.PI * 0.48, 0, 0);
   rightArm.hand.add(swordMount);
 
-  const swordBuilt = buildBroadsword(mat);
+  const swordBuilt = buildBroadsword(mat, bakedCelFront, bakedOutlineMat);
   swordMount.add(swordBuilt.swordGroup);
 
   // Ancient Energy Bow mounted on Kael's left hand
   const bowBuilt = buildAncientBow(mat);
   bowBuilt.bowGroup.position.set(0, -0.055, 0.035);
-  // Align bow vertical (+Y -> world +Y) and arrow aiming forward (+Z -> world +Z) when left arm extends forward
   bowBuilt.bowGroup.rotation.set(Math.PI * 0.5, 0, 0);
   leftArm.hand.add(bowBuilt.bowGroup);
 
@@ -1420,20 +1865,19 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   // =========================================================================
   const buildLeg = (side: 1 | -1) => {
     const isLeft = side > 0;
+    const prefix = isLeft ? 'Left' : 'Right';
+
     const hip = new THREE.Group();
-    hip.name = isLeft ? 'LeftHip' : 'RightHip';
+    hip.name = `${prefix}Hip`;
     hip.position.set(side * 0.106, -0.035, 0);
     pelvis.add(hip);
 
     const thigh = new THREE.Group();
-    thigh.name = isLeft ? 'LeftThigh' : 'RightThigh';
+    thigh.name = `${prefix}Thigh`;
     hip.add(thigh);
 
-    // Rounded hip socket (ensures zero seam inside tunic flaps)
-    const hipCap = new THREE.Mesh(new THREE.SphereGeometry(0.082, 12, 10), mat.trousers);
-    thigh.add(hipCap);
-
-    // Tapered athletic adventurer trousers
+    const thighBatch = createBoneBatch();
+    pushBonePart(thighBatch, new THREE.SphereGeometry(0.082, 12, 10), mat.trousers);
     const thighGeo = new THREE.LatheGeometry(
       [
         new THREE.Vector2(0.058, -0.39),
@@ -1443,22 +1887,21 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
       ],
       14
     );
-    const thighMesh = new THREE.Mesh(thighGeo, mat.trousers);
-    thighMesh.castShadow = true;
-    attachOutline(thighMesh, 0.0045);
-    thigh.add(thighMesh);
-
-    // Sculpted knee joint & leather knee cap (hides bend cleanly!)
-    const kneeCap = new THREE.Mesh(new THREE.SphereGeometry(0.061, 12, 10), mat.trousers);
-    kneeCap.position.y = -0.39;
-    thigh.add(kneeCap);
+    pushBonePart(thighBatch, thighGeo, mat.trousers, undefined, 0.0045);
+    pushBonePart(
+      thighBatch,
+      new THREE.SphereGeometry(0.061, 12, 10),
+      mat.trousers,
+      makeTransformMatrix(0, -0.39, 0)
+    );
+    flushBoneBatch(thigh, thighBatch, bakedCelFront, bakedOutlineMat, true, `${prefix}ThighMerged`);
 
     const shin = new THREE.Group();
-    shin.name = isLeft ? 'LeftShin' : 'RightShin';
+    shin.name = `${prefix}Shin`;
     shin.position.set(0, -0.39, 0);
     thigh.add(shin);
 
-    // Tall cuffed leather adventurer boot shaft
+    const shinBatch = createBoneBatch();
     const bootShaftGeo = new THREE.LatheGeometry(
       [
         new THREE.Vector2(0.048, -0.365),
@@ -1469,12 +1912,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
       ],
       14
     );
-    const bootShaft = new THREE.Mesh(bootShaftGeo, mat.leatherDark);
-    bootShaft.castShadow = true;
-    attachOutline(bootShaft, 0.0045);
-    shin.add(bootShaft);
+    pushBonePart(shinBatch, bootShaftGeo, mat.leatherDark, undefined, 0.0045);
 
-    // Folded warm-leather boot cuff right below knee
     const bootCuffGeo = new THREE.LatheGeometry(
       [
         new THREE.Vector2(0.074, -0.11),
@@ -1484,56 +1923,63 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
       ],
       14
     );
-    const bootCuff = new THREE.Mesh(bootCuffGeo, mat.leatherWarm);
-    attachOutline(bootCuff, 0.004);
-    shin.add(bootCuff);
+    pushBonePart(shinBatch, bootCuffGeo, mat.leatherWarm, undefined, 0.004);
 
-    // Boot instep leather strap + small brass buckle
-    const bootStrap = new THREE.Mesh(
+    pushBonePart(
+      shinBatch,
       new THREE.TorusGeometry(0.057, 0.009, 6, 14),
-      mat.leatherWarm
+      mat.leatherWarm,
+      makeTransformMatrix(0, -0.28, 0, Math.PI * 0.5, 0, 0)
     );
-    bootStrap.rotation.x = Math.PI * 0.5;
-    bootStrap.position.y = -0.28;
-    shin.add(bootStrap);
+    pushBonePart(
+      shinBatch,
+      new THREE.SphereGeometry(0.050, 10, 8),
+      mat.leatherDark,
+      makeTransformMatrix(0, -0.365, 0)
+    );
+    flushBoneBatch(shin, shinBatch, bakedCelFront, bakedOutlineMat, true, `${prefix}ShinMerged`);
 
-    // Ankle socket
-    const ankleCap = new THREE.Mesh(new THREE.SphereGeometry(0.050, 10, 8), mat.leatherDark);
-    ankleCap.position.y = -0.365;
-    shin.add(ankleCap);
-
-    // Articulated Foot & Heel (sole sits at y = -0.08 relative to ankle -> world Y = 0.000!)
     const foot = new THREE.Group();
-    foot.name = isLeft ? 'LeftFoot' : 'RightFoot';
+    foot.name = `${prefix}Foot`;
     foot.position.set(0, -0.365, 0);
     shin.add(foot);
 
-    const heelMesh = new THREE.Mesh(new THREE.BoxGeometry(0.096, 0.074, 0.135), mat.leatherDark);
-    heelMesh.position.set(0, -0.042, 0.025);
-    heelMesh.castShadow = true;
-    attachOutline(heelMesh, 0.004);
-    foot.add(heelMesh);
+    const footBatch = createBoneBatch();
+    pushBonePart(
+      footBatch,
+      new THREE.BoxGeometry(0.096, 0.074, 0.135),
+      mat.leatherDark,
+      makeTransformMatrix(0, -0.042, 0.025),
+      0.004
+    );
+    pushBonePart(
+      footBatch,
+      new THREE.BoxGeometry(0.102, 0.022, 0.142),
+      mat.sheikahBody,
+      makeTransformMatrix(0, -0.069, 0.025)
+    );
+    flushBoneBatch(foot, footBatch, bakedCelFront, bakedOutlineMat, false, `${prefix}FootMerged`);
 
-    const soleHeel = new THREE.Mesh(new THREE.BoxGeometry(0.102, 0.022, 0.142), mat.sheikahBody);
-    soleHeel.position.set(0, -0.069, 0.025);
-    foot.add(soleHeel);
-
-    // Articulated Toe Box (pivots cleanly at ball of foot for ergonomic toe-off!)
     const toe = new THREE.Group();
-    toe.name = isLeft ? 'LeftToe' : 'RightToe';
+    toe.name = `${prefix}Toe`;
     toe.position.set(0, -0.055, 0.095);
     foot.add(toe);
 
-    const toeUpper = new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 10), mat.leatherDark);
-    toeUpper.scale.set(0.95, 0.62, 1.38);
-    toeUpper.position.set(0, 0.004, 0.036);
-    toeUpper.castShadow = true;
-    attachOutline(toeUpper, 0.0038);
-    toe.add(toeUpper);
-
-    const toeSole = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.02, 0.095), mat.sheikahBody);
-    toeSole.position.set(0, -0.015, 0.038);
-    toe.add(toeSole);
+    const toeBatch = createBoneBatch();
+    pushBonePart(
+      toeBatch,
+      new THREE.SphereGeometry(0.052, 12, 10),
+      mat.leatherDark,
+      makeTransformMatrix(0, 0.004, 0.036, 0, 0, 0, 0.95, 0.62, 1.38),
+      0.0038
+    );
+    pushBonePart(
+      toeBatch,
+      new THREE.BoxGeometry(0.092, 0.02, 0.095),
+      mat.sheikahBody,
+      makeTransformMatrix(0, -0.015, 0.038)
+    );
+    flushBoneBatch(toe, toeBatch, bakedCelFront, bakedOutlineMat, false, `${prefix}ToeMerged`);
 
     return { hip, thigh, shin, foot, toe };
   };
@@ -1563,7 +2009,6 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     scarfUvs[v0 * 2 + 1] = 0;
     scarfUvs[v1 * 2] = u;
     scarfUvs[v1 * 2 + 1] = 1;
-    // Initialize safe upward normals
     scarfNormals[v0 * 3 + 1] = 1;
     scarfNormals[v1 * 3 + 1] = 1;
   }
@@ -1587,18 +2032,16 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   scarfMesh.frustumCulled = false;
   scarfGroup.add(scarfMesh);
 
-  // 3 sculpted golden fringe tassels attached cleanly to the smooth ribbon tip!
+  // 3 sculpted golden fringe tassels merged into 1 single mesh!
   const scarfTasselGroup = new THREE.Group();
   scarfTasselGroup.name = 'HeroScarfTassels';
+  const tasselParts: THREE.BufferGeometry[] = [];
+  const tasselGeo = new THREE.ConeGeometry(0.016, 0.072, 5);
   for (let f = -1; f <= 1; f++) {
-    const tassel = new THREE.Mesh(
-      new THREE.ConeGeometry(0.016, 0.072, 5),
-      mat.scarfAccent
-    );
-    tassel.rotation.x = Math.PI * 0.5;
-    tassel.position.set(f * 0.055, 0, 0.032);
-    scarfTasselGroup.add(tassel);
+    tasselParts.push(bakeSameMatPart(tasselGeo, makeTransformMatrix(f * 0.055, 0, 0.032, Math.PI * 0.5, 0, 0)));
   }
+  tasselGeo.dispose();
+  scarfTasselGroup.add(new THREE.Mesh(mergeAndDispose(tasselParts, 'ScarfTassels'), mat.scarfAccent));
   scarfGroup.add(scarfTasselGroup);
 
   return {

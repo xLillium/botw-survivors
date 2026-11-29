@@ -27,7 +27,7 @@ import { rng } from '../utils/rng';
 type DamagePopupKind = 'damage' | 'heal' | 'playerHurt';
 
 interface PooledDamageNumber {
-  el: HTMLSpanElement;
+  el: HTMLDivElement;
   textEl: HTMLSpanElement;
   active: boolean;
   age: number;
@@ -42,6 +42,9 @@ interface PooledDamageNumber {
   isCrit: boolean;
   isHeal: boolean;
   popToggle: boolean;
+  lastOpacityKey: number;
+  lastXKey: number;
+  lastYKey: number;
 }
 
 const BIOME_LABELS: Record<BiomePhase, string> = {
@@ -168,8 +171,11 @@ export class UIManager implements IUIManager {
   private lastPhase: GamePhase | null = null;
   private lastBiome: BiomePhase | null = null;
   private lastLevel = -1;
+  private lastXpTenths = -1;
   private lastHeartSig = '__init__';
-  private lastWeaponsSig = '__init__';
+  private lastWeaponsLayoutSig = '__init__';
+  private weaponSlotCdEls: Array<HTMLDivElement | null> = [null, null, null, null, null, null];
+  private lastWeaponCdSteps: number[] = [-1, -1, -1, -1, -1, -1];
   private lastRelicsSig = '__init__';
   private lastTimeText = '';
   private lastKills = -1;
@@ -177,6 +183,20 @@ export class UIManager implements IUIManager {
   private lastMuted: boolean | null = null;
   private lastMouseFollow: boolean | null = null;
   private lastLowQuality: boolean | null = null;
+  private lastBloodVignetteActive: boolean | null = null;
+  private lastBossBarShown: boolean | null = null;
+  private lastBossName = '';
+  private lastBossSub = '';
+  private lastBossHp = -1;
+  private lastBossMaxHp = -1;
+  private lastStaminaVisible: boolean | null = null;
+  private lastStaminaExhausted: boolean | null = null;
+  private lastStaminaXKey = -99999;
+  private lastStaminaYKey = -99999;
+  private lastStaminaOffsetKey = -1;
+  private lastBannerHasBoss: boolean | null = null;
+  private lastBannerVisible: boolean | null = null;
+  private currentBannerTitle = '';
   private lastSummaryPhase: GamePhase | null = null;
   private lastShowcaseState: HeroAnimState | undefined;
   private lastShowcaseCycle: boolean | undefined;
@@ -216,18 +236,19 @@ export class UIManager implements IUIManager {
     this.xpTrackEl.appendChild(this.xpFillEl);
     this.root.appendChild(this.xpTrackEl);
 
-    // Floating Damage Number Layer (pre-allocated pool)
+    // Floating Damage Number Layer (pre-allocated fixed pool of reusable HTMLDivElements)
     this.dmgLayerEl = document.createElement('div');
     this.dmgLayerEl.className = 'botw-dmg-layer';
     for (let i = 0; i < DAMAGE_POOL_SIZE; i++) {
-      const span = document.createElement('span');
-      span.className = 'botw-dmg-num';
+      const div = document.createElement('div');
+      div.className = 'botw-dmg-num';
+      div.style.display = 'none';
       const textEl = document.createElement('span');
       textEl.className = 'botw-dmg-text';
-      span.appendChild(textEl);
-      this.dmgLayerEl.appendChild(span);
+      div.appendChild(textEl);
+      this.dmgLayerEl.appendChild(div);
       this.dmgPool.push({
-        el: span,
+        el: div,
         textEl,
         active: false,
         age: 0,
@@ -242,6 +263,9 @@ export class UIManager implements IUIManager {
         isCrit: false,
         isHeal: false,
         popToggle: false,
+        lastOpacityKey: 0,
+        lastXKey: -99999,
+        lastYKey: -99999,
       });
     }
     this.root.appendChild(this.dmgLayerEl);
@@ -583,7 +607,8 @@ export class UIManager implements IUIManager {
       snapshot.phase === 'paused'
     ) {
       this.updateCombatHud(snapshot, safeDt);
-    } else {
+    } else if (this.lastStaminaVisible !== false) {
+      this.lastStaminaVisible = false;
       this.staminaEl.classList.remove('is-visible');
     }
 
@@ -643,7 +668,9 @@ export class UIManager implements IUIManager {
         const d = this.dmgPool[i];
         if (d.active) {
           d.active = false;
+          d.lastOpacityKey = 0;
           d.el.style.opacity = '0';
+          d.el.style.display = 'none';
         }
       }
     }
@@ -679,7 +706,10 @@ export class UIManager implements IUIManager {
       snapshot.bloodMoonActive &&
       snapshot.phase !== 'title' &&
       snapshot.phase !== 'showcase';
-    this.bloodVignette.classList.toggle('is-active', isBlood);
+    if (this.lastBloodVignetteActive !== isBlood) {
+      this.lastBloodVignetteActive = isBlood;
+      this.bloodVignette.classList.toggle('is-active', isBlood);
+    }
 
     if (this.flashDuration > 0) {
       this.flashAge += dt;
@@ -696,9 +726,13 @@ export class UIManager implements IUIManager {
   private updateCombatHud(snapshot: HudSnapshot, dt: number): void {
     const p = snapshot.player;
 
-    // XP Bar
+    // XP Bar (skip DOM style write when quantized 0.1% value is unchanged)
     const xpPct = p.xpToNext > 0 ? Math.max(0, Math.min(100, (p.xp / p.xpToNext) * 100)) : 0;
-    this.xpFillEl.style.width = `${xpPct.toFixed(1)}%`;
+    const xpTenths = Math.round(xpPct * 10);
+    if (xpTenths !== this.lastXpTenths) {
+      this.lastXpTenths = xpTenths;
+      this.xpFillEl.style.width = `${(xpTenths * 0.1).toFixed(1)}%`;
+    }
 
     // Level medallion
     if (this.lastLevel !== p.level) {
@@ -752,47 +786,86 @@ export class UIManager implements IUIManager {
       this.rupeesValEl.textContent = formatNumber(p.rupees);
     }
 
-    // Boss Health Bar
-    if (snapshot.activeBoss && snapshot.activeBoss.hp > 0) {
+    // Boss Health Bar (cache-guarded DOM writes)
+    const showBoss = Boolean(snapshot.activeBoss && snapshot.activeBoss.hp > 0);
+    if (showBoss !== this.lastBossBarShown) {
+      this.lastBossBarShown = showBoss;
+      this.bossBarEl.classList.toggle('botw-hidden', !showBoss);
+    }
+    if (showBoss && snapshot.activeBoss) {
       const b = snapshot.activeBoss;
-      this.bossBarEl.classList.remove('botw-hidden');
-      this.bossNameEl.textContent = b.name;
-      this.bossSubEl.textContent = b.subtitle ?? '';
-      this.bossHpTextEl.textContent = `${formatNumber(Math.max(0, b.hp))} / ${formatNumber(b.maxHp)}`;
-      const pct = Math.max(0, Math.min(100, (b.hp / Math.max(1, b.maxHp)) * 100));
-      this.bossFillEl.style.width = `${pct.toFixed(1)}%`;
-    } else {
-      this.bossBarEl.classList.add('botw-hidden');
+      if (this.lastBossName !== b.name) {
+        this.lastBossName = b.name;
+        this.bossNameEl.textContent = b.name;
+      }
+      const sub = b.subtitle ?? '';
+      if (this.lastBossSub !== sub) {
+        this.lastBossSub = sub;
+        this.bossSubEl.textContent = sub;
+      }
+      const bhp = Math.max(0, b.hp);
+      if (this.lastBossHp !== bhp || this.lastBossMaxHp !== b.maxHp) {
+        this.lastBossHp = bhp;
+        this.lastBossMaxHp = b.maxHp;
+        this.bossHpTextEl.textContent = `${formatNumber(bhp)} / ${formatNumber(b.maxHp)}`;
+        const pct = Math.max(0, Math.min(100, (bhp / Math.max(1, b.maxHp)) * 100));
+        this.bossFillEl.style.width = `${pct.toFixed(1)}%`;
+      }
     }
 
-    // Active Weapons (6 slots)
-    const weaponsSig = snapshot.weapons
-      .map((w) => `${w.id}:${w.level}:${w.evolved ? 1 : 0}:${Math.round(w.cooldownRatio * 20)}`)
-      .join('|');
-    if (weaponsSig !== this.lastWeaponsSig) {
-      this.lastWeaponsSig = weaponsSig;
+    // Active Weapons (6 slots): rebuild static SVG DOM ONLY when loadout/levels change;
+    // update cooldown overlay transforms independently without innerHTML churn!
+    let weaponsLayoutSig = '';
+    for (let i = 0; i < snapshot.weapons.length; i++) {
+      const w = snapshot.weapons[i];
+      if (i > 0) weaponsLayoutSig += '|';
+      weaponsLayoutSig += `${w.id}:${w.level}:${w.evolved ? 1 : 0}`;
+    }
+    if (weaponsLayoutSig !== this.lastWeaponsLayoutSig) {
+      this.lastWeaponsLayoutSig = weaponsLayoutSig;
       let html = '<span class="botw-slot-tag">Arms</span>';
       for (let i = 0; i < 6; i++) {
         const w = snapshot.weapons[i];
         if (!w) {
           html += '<div class="botw-slot"></div>';
         } else {
-          const cdPct = Math.max(0, Math.min(1, w.cooldownRatio));
-          const cdStyle = cdPct > 0.04 ? `transform:scaleY(${cdPct.toFixed(2)})` : 'transform:scaleY(0)';
           html += `
             <div class="botw-slot is-filled ${w.evolved ? 'is-evolved' : ''}" title="${esc(w.evolved && w.evolvedName ? w.evolvedName : w.name)}">
               <div class="botw-slot-icon">${getUpgradeIcon(w.id)}</div>
-              <div class="botw-slot-cd" style="${cdStyle}"></div>
+              <div class="botw-slot-cd" data-cd-idx="${i}" style="transform:scaleY(0)"></div>
               <span class="botw-slot-lvl">${w.evolved ? '★' : `L${w.level}`}</span>
             </div>
           `;
         }
       }
       this.weaponsRowEl.innerHTML = html;
+      for (let i = 0; i < 6; i++) {
+        this.weaponSlotCdEls[i] = this.weaponsRowEl.querySelector(
+          `[data-cd-idx="${i}"]`,
+        ) as HTMLDivElement | null;
+        this.lastWeaponCdSteps[i] = -1;
+      }
+    }
+
+    for (let i = 0; i < 6; i++) {
+      const cdEl = this.weaponSlotCdEls[i];
+      const w = snapshot.weapons[i];
+      if (!cdEl || !w) continue;
+      const cdPct = Math.max(0, Math.min(1, w.cooldownRatio));
+      const step = cdPct > 0.04 ? Math.round(cdPct * 25) : 0;
+      if (step !== this.lastWeaponCdSteps[i]) {
+        this.lastWeaponCdSteps[i] = step;
+        cdEl.style.transform = step > 0 ? `scaleY(${(step / 25).toFixed(2)})` : 'scaleY(0)';
+      }
     }
 
     // Active Relics (6 slots)
-    const relicsSig = snapshot.relics.map((r) => `${r.id}:${r.level}`).join('|');
+    let relicsSig = '';
+    for (let i = 0; i < snapshot.relics.length; i++) {
+      const r = snapshot.relics[i];
+      if (i > 0) relicsSig += '|';
+      relicsSig += `${r.id}:${r.level}`;
+    }
     if (relicsSig !== this.lastRelicsSig) {
       this.lastRelicsSig = relicsSig;
       let html = '<span class="botw-slot-tag">Relics</span>';
@@ -812,7 +885,7 @@ export class UIManager implements IUIManager {
       this.relicsRowEl.innerHTML = html;
     }
 
-    // World-Anchored Circular Stamina Wheel
+    // World-Anchored Circular Stamina Wheel (cache-guarded writes)
     const ratio = p.maxStamina > 0 ? Math.max(0, Math.min(1, p.stamina / p.maxStamina)) : 1;
     const activeUse = ratio < 0.995 || p.isDashing;
     if (activeUse) {
@@ -825,32 +898,58 @@ export class UIManager implements IUIManager {
       snapshot.phase === 'playing' &&
       snapshot.heroScreenPos.visible &&
       (activeUse || this.staminaHoldTimer > 0);
+    const exhausted = ratio < 0.25;
 
-    this.staminaEl.classList.toggle('is-visible', showWheel);
-    this.staminaEl.classList.toggle('is-exhausted', ratio < 0.25);
+    if (this.lastStaminaVisible !== showWheel) {
+      this.lastStaminaVisible = showWheel;
+      this.staminaEl.classList.toggle('is-visible', showWheel);
+    }
+    if (this.lastStaminaExhausted !== exhausted) {
+      this.lastStaminaExhausted = exhausted;
+      this.staminaEl.classList.toggle('is-exhausted', exhausted);
+    }
 
     if (showWheel) {
       const vw = window.innerWidth || 1280;
       const vh = window.innerHeight || 720;
       const sx = Math.max(24, Math.min(vw - 68, snapshot.heroScreenPos.x + 34));
       const sy = Math.max(24, Math.min(vh - 68, snapshot.heroScreenPos.y - 44));
-      this.staminaEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`;
+      const xKey = Math.round(sx * 10);
+      const yKey = Math.round(sy * 10);
+      if (xKey !== this.lastStaminaXKey || yKey !== this.lastStaminaYKey) {
+        this.lastStaminaXKey = xKey;
+        this.lastStaminaYKey = yKey;
+        this.staminaEl.style.transform = `translate3d(${(xKey * 0.1).toFixed(1)}px, ${(yKey * 0.1).toFixed(1)}px, 0)`;
+      }
       const offset = STAMINA_CIRCUMFERENCE * (1 - ratio);
-      this.staminaFillCircle.setAttribute('stroke-dashoffset', offset.toFixed(2));
+      const offsetKey = Math.round(offset * 100);
+      if (offsetKey !== this.lastStaminaOffsetKey) {
+        this.lastStaminaOffsetKey = offsetKey;
+        this.staminaFillCircle.setAttribute('stroke-dashoffset', (offsetKey * 0.01).toFixed(2));
+      }
     }
+  }
+
+  private setBannerVisible(visible: boolean): void {
+    if (this.lastBannerVisible === visible) return;
+    this.lastBannerVisible = visible;
+    this.bannerEl.classList.toggle('is-visible', visible);
   }
 
   private updateBanner(snapshot: HudSnapshot, dt: number): void {
     const bossVisible = Boolean(snapshot.activeBoss && snapshot.activeBoss.hp > 0);
     const bossJustAppeared = bossVisible && !this.lastBossVisible;
     this.lastBossVisible = bossVisible;
-    this.bannerEl.classList.toggle('has-boss', bossVisible);
+    if (this.lastBannerHasBoss !== bossVisible) {
+      this.lastBannerHasBoss = bossVisible;
+      this.bannerEl.classList.toggle('has-boss', bossVisible);
+    }
 
     // Never show transient banners outside active gameplay (e.g. during level-up, pause, chest, or summary)
     if (snapshot.phase !== 'playing') {
       this.manualBannerTimer = 0;
       this.lastSnapshotBannerKey = '';
-      this.bannerEl.classList.remove('is-visible');
+      this.setBannerVisible(false);
       return;
     }
 
@@ -858,42 +957,46 @@ export class UIManager implements IUIManager {
     if (bossJustAppeared && !snapshot.waveBanner) {
       this.manualBannerTimer = 0;
       this.lastSnapshotBannerKey = '';
-      this.bannerEl.classList.remove('is-visible');
+      this.setBannerVisible(false);
     }
 
-    // Suppress duplicate transient boss banner whenever the Boss HP bar is active
-    const bossNameLower = snapshot.activeBoss?.name.trim().toLowerCase() ?? '';
-    const isDuplicateBossBanner = (title: string): boolean =>
-      bossVisible && bossNameLower.length > 0 && title.trim().toLowerCase() === bossNameLower;
+    const bossNameLower = bossVisible && snapshot.activeBoss ? snapshot.activeBoss.name.trim().toLowerCase() : '';
 
     if (this.manualBannerTimer > 0) {
       this.manualBannerTimer = Math.max(0, this.manualBannerTimer - dt);
-      if (isDuplicateBossBanner(this.bannerTitleEl.textContent ?? '')) {
+      if (bossVisible && bossNameLower.length > 0 && this.currentBannerTitle.trim().toLowerCase() === bossNameLower) {
         this.manualBannerTimer = 0;
-        this.bannerEl.classList.remove('is-visible');
+        this.setBannerVisible(false);
         return;
       }
       if (this.manualBannerTimer === 0 && !snapshot.waveBanner) {
-        this.bannerEl.classList.remove('is-visible');
+        this.setBannerVisible(false);
       }
       return;
     }
 
     const wb = snapshot.waveBanner;
-    if (wb && !isDuplicateBossBanner(wb.title)) {
+    const isDupBoss =
+      wb !== null &&
+      bossVisible &&
+      bossNameLower.length > 0 &&
+      wb.title.trim().toLowerCase() === bossNameLower;
+
+    if (wb && !isDupBoss) {
       const key = `${wb.title}|${wb.subtitle ?? ''}|${wb.accent ?? ''}`;
       if (key !== this.lastSnapshotBannerKey) {
         this.lastSnapshotBannerKey = key;
         this.applyBannerContent(wb.title, wb.subtitle, wb.accent);
       }
-      this.bannerEl.classList.add('is-visible');
+      this.setBannerVisible(true);
     } else {
       this.lastSnapshotBannerKey = '';
-      this.bannerEl.classList.remove('is-visible');
+      this.setBannerVisible(false);
     }
   }
 
   private applyBannerContent(title: string, subtitle?: string, accent?: string): void {
+    this.currentBannerTitle = title;
     this.bannerTitleEl.textContent = title;
     this.bannerSubEl.textContent = subtitle ?? '';
     this.bannerSubEl.classList.toggle('botw-hidden', !subtitle);
@@ -1104,8 +1207,13 @@ export class UIManager implements IUIManager {
       mergeTarget.el.className = `botw-dmg-num${mergeTarget.isCrit ? ' is-crit' : ''}${mergeTarget.isHeal ? ' is-heal' : ''}`;
       mergeTarget.el.style.color = mergeTarget.isCrit ? '' : (evt.color ?? mergeTarget.el.style.color);
       mergeTarget.textEl.className = `botw-dmg-text ${mergeTarget.popToggle ? 'is-pop-a' : 'is-pop-b'}`;
-      mergeTarget.el.style.opacity = '1';
-      mergeTarget.el.style.transform = `translate3d(${mergeTarget.x.toFixed(1)}px, ${mergeTarget.y.toFixed(1)}px, 0)`;
+      if (mergeTarget.lastOpacityKey !== 1000) {
+        mergeTarget.lastOpacityKey = 1000;
+        mergeTarget.el.style.opacity = '1';
+      }
+      mergeTarget.lastXKey = Math.round(mergeTarget.x * 10);
+      mergeTarget.lastYKey = Math.round(mergeTarget.y * 10);
+      mergeTarget.el.style.transform = `translate3d(${(mergeTarget.lastXKey * 0.1).toFixed(1)}px, ${(mergeTarget.lastYKey * 0.1).toFixed(1)}px, 0)`;
       return;
     }
 
@@ -1124,6 +1232,7 @@ export class UIManager implements IUIManager {
     }
     if (!slot) slot = oldest;
 
+    const wasInactive = !slot.active;
     slot.active = true;
     slot.age = 0;
     slot.lastMergeTime = this.uiClock;
@@ -1142,8 +1251,14 @@ export class UIManager implements IUIManager {
     slot.el.className = `botw-dmg-num${evt.isCrit ? ' is-crit' : ''}${isHeal ? ' is-heal' : ''}`;
     slot.el.style.color = evt.isCrit ? '' : (evt.color ?? '');
     slot.textEl.className = `botw-dmg-text ${slot.popToggle ? 'is-pop-a' : 'is-pop-b'}`;
+    if (wasInactive) {
+      slot.el.style.display = 'block';
+    }
+    slot.lastOpacityKey = 1000;
     slot.el.style.opacity = '1';
-    slot.el.style.transform = `translate3d(${slot.x.toFixed(1)}px, ${slot.y.toFixed(1)}px, 0)`;
+    slot.lastXKey = Math.round(slot.x * 10);
+    slot.lastYKey = Math.round(slot.y * 10);
+    slot.el.style.transform = `translate3d(${(slot.lastXKey * 0.1).toFixed(1)}px, ${(slot.lastYKey * 0.1).toFixed(1)}px, 0)`;
   }
 
   private updateDamageNumbers(dt: number): void {
@@ -1154,7 +1269,9 @@ export class UIManager implements IUIManager {
       d.age += dt;
       if (d.age >= d.duration) {
         d.active = false;
+        d.lastOpacityKey = 0;
         d.el.style.opacity = '0';
+        d.el.style.display = 'none';
         continue;
       }
 
@@ -1168,16 +1285,26 @@ export class UIManager implements IUIManager {
 
       // Hold cleanly at full opacity through ~66%, then ease out cleanly
       const opacity = t > 0.66 ? Math.max(0, 1 - (t - 0.66) / 0.34) : 1;
+      const opKey = Math.round(opacity * 1000);
+      if (opKey !== d.lastOpacityKey) {
+        d.lastOpacityKey = opKey;
+        d.el.style.opacity = opKey === 1000 ? '1' : (opKey * 0.001).toFixed(3);
+      }
 
-      d.el.style.opacity = opacity.toFixed(3);
-      d.el.style.transform = `translate3d(${d.x.toFixed(1)}px, ${d.y.toFixed(1)}px, 0)`;
+      const xKey = Math.round(d.x * 10);
+      const yKey = Math.round(d.y * 10);
+      if (xKey !== d.lastXKey || yKey !== d.lastYKey) {
+        d.lastXKey = xKey;
+        d.lastYKey = yKey;
+        d.el.style.transform = `translate3d(${(xKey * 0.1).toFixed(1)}px, ${(yKey * 0.1).toFixed(1)}px, 0)`;
+      }
     }
   }
 
   public showBanner(title: string, subtitle?: string, accent?: string, duration = 2.0): void {
     this.applyBannerContent(title, subtitle, accent);
     this.manualBannerTimer = Math.min(2.2, Math.max(1.4, duration));
-    this.bannerEl.classList.add('is-visible');
+    this.setBannerVisible(true);
   }
 
   public triggerScreenFlash(color: string, opacity = 0.38, duration = 0.32): void {

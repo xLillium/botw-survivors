@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { rng, rngRange } from '../utils/rng';
+import { rngRange } from '../utils/rng';
 
 export type WeaponTier = 1 | 2 | 3;
 
@@ -9,34 +9,27 @@ export function getWeaponTier(level: number, evolved: boolean): WeaponTier {
   return 1;
 }
 
-interface TransientEffect {
-  object: THREE.Object3D;
-  age: number;
-  maxAge: number;
-  update: (t: number, dt: number) => void;
-  dispose: () => void;
-}
-
-export interface BoomerangRibbonTrail {
-  mesh: THREE.Mesh;
-  update: (pos: THREE.Vector3, tangentX: number, tangentZ: number, dt: number) => void;
-  dispose: () => void;
-}
-
-export interface WhirlwindVisual {
-  group: THREE.Group;
-  helixOuter: THREE.Mesh;
-  helixInner: THREE.Mesh | null;
-  leafOrbit: THREE.Group;
-  update: (dt: number, elapsed: number, lifeScale: number) => void;
-  dispose: () => void;
-}
-
-// Module-level scratch vectors to guarantee zero per-frame allocations in hot loops
+// ============================================================================
+// SCRATCH MATH OBJECTS (Zero per-frame allocations)
+// ============================================================================
 const TMP_UP = new THREE.Vector3(0, 1, 0);
 const TMP_DIR = new THREE.Vector3();
 const TMP_NORM = new THREE.Vector3();
-const TMP_MID = new THREE.Vector3();
+const TMP_POS = new THREE.Vector3();
+const TMP_POS2 = new THREE.Vector3();
+const TMP_SCALE = new THREE.Vector3();
+const TMP_QUAT = new THREE.Quaternion();
+const TMP_EULER = new THREE.Euler();
+const TMP_MAT4 = new THREE.Matrix4();
+const TMP_COLOR = new THREE.Color();
+
+// Scratch lightning polyline points (max 10 points + 3 fork scratch vectors)
+const SCRATCH_BOLT_PTS: THREE.Vector3[] = Array.from({ length: 12 }, () => new THREE.Vector3());
+const SCRATCH_FORK_MID = new THREE.Vector3();
+const SCRATCH_FORK_END = new THREE.Vector3();
+const SCRATCH_ARC_P1 = new THREE.Vector3();
+const SCRATCH_ARC_P2 = new THREE.Vector3();
+const SCRATCH_ARC_BRANCH = new THREE.Vector3();
 
 /**
  * Creates a NaN/Inf-safe linear HDR THREE.Color for selective pmndrs Bloom
@@ -51,44 +44,160 @@ export function createHdrColor(hex: number, boost: number): THREE.Color {
   return c;
 }
 
+/** Zero-alloc HDR RGB writer into TMP_COLOR. */
+function setHdrRgb(hex: number, boost: number): THREE.Color {
+  const safeBoost = Number.isFinite(boost) ? Math.max(0, Math.min(3.2, boost)) : 1.0;
+  TMP_COLOR.setHex(hex).multiplyScalar(safeBoost);
+  TMP_COLOR.r = Number.isFinite(TMP_COLOR.r) ? Math.max(0, Math.min(3.5, TMP_COLOR.r)) : 0;
+  TMP_COLOR.g = Number.isFinite(TMP_COLOR.g) ? Math.max(0, Math.min(3.5, TMP_COLOR.g)) : 0;
+  TMP_COLOR.b = Number.isFinite(TMP_COLOR.b) ? Math.max(0, Math.min(3.5, TMP_COLOR.b)) : 0;
+  return TMP_COLOR;
+}
+
 // ============================================================================
-// NaN-SAFE CUSTOM GLSL SHADERS (Linear HDR <= 3.5 for pmndrs selective Bloom)
+// NaN-SAFE INSTANCED GLSL SHADERS (Linear HDR <= 3.5 for pmndrs selective Bloom)
 // ============================================================================
 
-const COMMON_VERT = /* glsl */ `
-  varying vec2 vUv;
+const INSTANCED_VERT_COLOR_VERT = /* glsl */ `
+  attribute vec4 aVertColor;
+  varying vec4 vColor;
   void main() {
-    vUv = uv;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vColor = aVertColor;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
   }
 `;
 
-const SLASH_ARC_FRAG = /* glsl */ `
-  uniform sampler2D uNoiseTex;
-  uniform vec3 uFillColor;
-  uniform vec3 uEdgeColor;
-  uniform vec3 uCoreColor;
-  uniform float uOpacity;
-  uniform float uProgress;
+const INSTANCED_VERT_COLOR_FRAG = /* glsl */ `
+  varying vec4 vColor;
+  void main() {
+    float a = clamp(vColor.a, 0.0, 1.0);
+    if (a < 0.01) discard;
+    vec3 col = clamp(vColor.rgb, vec3(0.0), vec3(3.5));
+    gl_FragColor = vec4(col, a);
+  }
+`;
+
+const INSTANCED_BILLBOARD_VERT = /* glsl */ `
+  attribute vec3 aWorldPos;
+  attribute vec3 aScaleRot;
+  attribute vec4 aColorAlpha;
   varying vec2 vUv;
+  varying vec4 vColorAlpha;
+  void main() {
+    vUv = uv;
+    vColorAlpha = aColorAlpha;
+    vec4 mvPos = viewMatrix * vec4(aWorldPos, 1.0);
+    float c = cos(aScaleRot.z);
+    float s = sin(aScaleRot.z);
+    vec2 p = position.xy * aScaleRot.xy;
+    mvPos.xy += vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const INSTANCED_BILLBOARD_FRAG = /* glsl */ `
+  uniform sampler2D uMap;
+  uniform float uMaxHdr;
+  varying vec2 vUv;
+  varying vec4 vColorAlpha;
+  void main() {
+    vec4 tex = texture2D(uMap, vUv);
+    float a = clamp(tex.a * vColorAlpha.a, 0.0, 1.0);
+    if (a < 0.01) discard;
+    vec3 col = clamp(tex.rgb * vColorAlpha.rgb, vec3(0.0), vec3(uMaxHdr));
+    gl_FragColor = vec4(col, a);
+  }
+`;
+
+const INSTANCED_COLOR_ALPHA_VERT = /* glsl */ `
+  attribute vec4 aColorAlpha;
+  varying vec4 vColorAlpha;
+  void main() {
+    vColorAlpha = aColorAlpha;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  }
+`;
+
+const INSTANCED_COLOR_ALPHA_FRAG = /* glsl */ `
+  uniform float uMaxHdr;
+  varying vec4 vColorAlpha;
+  void main() {
+    float a = clamp(vColorAlpha.a, 0.0, 1.0);
+    if (a < 0.01) discard;
+    vec3 col = clamp(vColorAlpha.rgb, vec3(0.0), vec3(uMaxHdr));
+    gl_FragColor = vec4(col, a);
+  }
+`;
+
+const INSTANCED_DECAL_VERT = /* glsl */ `
+  attribute vec4 aColorAlpha;
+  varying vec2 vUv;
+  varying vec4 vColorAlpha;
+  void main() {
+    vUv = uv;
+    vColorAlpha = aColorAlpha;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  }
+`;
+
+const INSTANCED_DECAL_FRAG = /* glsl */ `
+  uniform sampler2D uMap;
+  uniform float uMaxHdr;
+  varying vec2 vUv;
+  varying vec4 vColorAlpha;
+  void main() {
+    vec4 tex = texture2D(uMap, vUv);
+    float a = clamp(tex.a * vColorAlpha.a, 0.0, 1.0);
+    if (a < 0.01) discard;
+    vec3 col = clamp(tex.rgb * vColorAlpha.rgb, vec3(0.0), vec3(uMaxHdr));
+    gl_FragColor = vec4(col, a);
+  }
+`;
+
+const INSTANCED_SLASH_ARC_VERT = /* glsl */ `
+  attribute vec3 aFillColor;
+  attribute vec3 aEdgeColor;
+  attribute vec3 aCoreColor;
+  attribute vec2 aParams;
+  varying vec2 vUv;
+  varying vec3 vFillColor;
+  varying vec3 vEdgeColor;
+  varying vec3 vCoreColor;
+  varying vec2 vParams;
+  void main() {
+    vUv = uv;
+    vFillColor = aFillColor;
+    vEdgeColor = aEdgeColor;
+    vCoreColor = aCoreColor;
+    vParams = aParams;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  }
+`;
+
+const INSTANCED_SLASH_ARC_FRAG = /* glsl */ `
+  uniform sampler2D uNoiseTex;
+  varying vec2 vUv;
+  varying vec3 vFillColor;
+  varying vec3 vEdgeColor;
+  varying vec3 vCoreColor;
+  varying vec2 vParams;
 
   void main() {
-    // vUv.x: 0..1 along crescent arc (tail -> leading tip), vUv.y: 0=inner -> 1=outer cutting edge
+    float uProgress = vParams.x;
+    float uOpacity = vParams.y;
     float tipFade = smoothstep(0.0, 0.16, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
     vec2 streakUv = vec2(vUv.x * 1.8 - uProgress * 1.4, vUv.y * 1.3);
     vec4 n = texture2D(uNoiseTex, streakUv);
 
-    // Painterly streak erosion trailing behind the blade sweep
     float dissolveMask = smoothstep(uProgress * 0.65 - 0.15, uProgress * 0.65 + 0.35, vUv.x * 0.72 + n.g * 0.45);
     float innerWash = smoothstep(0.02, 0.68, vUv.y) * (0.14 + 0.12 * n.g);
     float outerEdge = smoothstep(0.74, 0.94, vUv.y);
     float hotRim = smoothstep(0.88, 0.99, vUv.y);
     float streakHighlight = smoothstep(0.58, 0.92, n.g) * smoothstep(0.35, 0.85, vUv.y);
 
-    // Translucent interior keeps hero silhouette clear; razor outer blade carries crisp HDR bloom
-    vec3 col = mix(uFillColor, uEdgeColor, clamp(outerEdge + streakHighlight * 0.45, 0.0, 1.0));
-    col = mix(col, uCoreColor, hotRim * 0.75);
-    col += uCoreColor * (0.35 * hotRim * (0.65 + 0.35 * n.b));
+    vec3 col = mix(vFillColor, vEdgeColor, clamp(outerEdge + streakHighlight * 0.45, 0.0, 1.0));
+    col = mix(col, vCoreColor, hotRim * 0.75);
+    col += vCoreColor * (0.35 * hotRim * (0.65 + 0.35 * n.b));
     col = clamp(col, vec3(0.0), vec3(3.5));
 
     float alpha = (innerWash + outerEdge * 0.78 + streakHighlight * 0.24) * tipFade * mix(0.35, 1.0, dissolveMask) * clamp(uOpacity, 0.0, 1.0);
@@ -99,21 +208,38 @@ const SLASH_ARC_FRAG = /* glsl */ `
   }
 `;
 
-const SHOCKWAVE_RING_FRAG = /* glsl */ `
-  uniform sampler2D uNoiseTex;
-  uniform vec3 uOuterColor;
-  uniform vec3 uCoreColor;
-  uniform float uProgress;
-  uniform float uOpacity;
-  uniform float uThickness;
+const INSTANCED_SHOCKWAVE_VERT = /* glsl */ `
+  attribute vec3 aOuterColor;
+  attribute vec3 aCoreColor;
+  attribute vec3 aParams;
   varying vec2 vUv;
+  varying vec3 vOuterColor;
+  varying vec3 vCoreColor;
+  varying vec3 vParams;
+  void main() {
+    vUv = uv;
+    vOuterColor = aOuterColor;
+    vCoreColor = aCoreColor;
+    vParams = aParams;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  }
+`;
+
+const INSTANCED_SHOCKWAVE_FRAG = /* glsl */ `
+  uniform sampler2D uNoiseTex;
+  varying vec2 vUv;
+  varying vec3 vOuterColor;
+  varying vec3 vCoreColor;
+  varying vec3 vParams;
 
   void main() {
+    float uProgress = vParams.x;
+    float uOpacity = vParams.y;
+    float uThickness = vParams.z;
     vec2 p = vUv * 2.0 - 1.0;
     float r = length(p);
     if (r > 0.99) discard;
 
-    // Guard atan against (0, 0)
     vec2 sp = p + vec2(1e-5, 0.0);
     float ang = atan(sp.y, sp.x) / 6.2831853 + 0.5;
     vec4 n = texture2D(uNoiseTex, vec2(ang * 3.0 + uProgress * 0.35, r * 1.8 - uProgress * 1.1));
@@ -122,7 +248,6 @@ const SHOCKWAVE_RING_FRAG = /* glsl */ `
     float thick = max(0.03, uThickness * (1.0 - uProgress * 0.42));
     float d = r - waveR;
 
-    // Crisp leading outer crest + eroded wispy inward wake
     float leadBand = exp(-((d / max(0.015, thick * 0.42)) * (d / max(0.015, thick * 0.42))));
     float wakeMask = smoothstep(waveR - thick * 2.3, waveR, r) * (1.0 - smoothstep(waveR, waveR + thick * 0.65, r));
     float wakeNoise = smoothstep(0.28, 0.85, n.r * 0.55 + n.b * 0.45);
@@ -130,7 +255,7 @@ const SHOCKWAVE_RING_FRAG = /* glsl */ `
     float intensity = clamp(leadBand * 0.95 + wakeMask * wakeNoise * 0.65, 0.0, 1.3);
     float edgeFade = 1.0 - smoothstep(0.86, 0.99, r);
 
-    vec3 col = mix(uOuterColor, uCoreColor, clamp(leadBand * 0.88 + n.b * 0.25, 0.0, 1.0));
+    vec3 col = mix(vOuterColor, vCoreColor, clamp(leadBand * 0.88 + n.b * 0.25, 0.0, 1.0));
     col = clamp(col, vec3(0.0), vec3(3.5));
 
     float alpha = clamp(intensity * edgeFade * clamp(uOpacity, 0.0, 1.0), 0.0, 0.95);
@@ -140,17 +265,34 @@ const SHOCKWAVE_RING_FRAG = /* glsl */ `
   }
 `;
 
-const VORTEX_RIBBON_FRAG = /* glsl */ `
-  uniform sampler2D uNoiseTex;
-  uniform vec3 uBaseColor;
-  uniform vec3 uCrestColor;
-  uniform float uTime;
-  uniform float uSpeed;
-  uniform float uOpacity;
+const INSTANCED_VORTEX_VERT = /* glsl */ `
+  attribute vec3 aBaseColor;
+  attribute vec3 aCrestColor;
+  attribute vec3 aParams;
   varying vec2 vUv;
+  varying vec3 vBaseColor;
+  varying vec3 vCrestColor;
+  varying vec3 vParams;
+  void main() {
+    vUv = uv;
+    vBaseColor = aBaseColor;
+    vCrestColor = aCrestColor;
+    vParams = aParams;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  }
+`;
+
+const INSTANCED_VORTEX_FRAG = /* glsl */ `
+  uniform sampler2D uNoiseTex;
+  varying vec2 vUv;
+  varying vec3 vBaseColor;
+  varying vec3 vCrestColor;
+  varying vec3 vParams;
 
   void main() {
-    // vUv.x: 0..1 along helix height, vUv.y: 0..1 across ribbon width
+    float uTime = vParams.x;
+    float uSpeed = vParams.y;
+    float uOpacity = vParams.z;
     float endFade = smoothstep(0.0, 0.14, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
     float crossEdge = sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265);
     float crossShape = pow(max(0.0001, crossEdge), 1.35);
@@ -163,10 +305,9 @@ const VORTEX_RIBBON_FRAG = /* glsl */ `
     float streaks = smoothstep(0.22, 0.86, n1.g * 0.65 + n2.g * 0.35);
     float brightSpine = smoothstep(0.62, 0.96, crossEdge) * smoothstep(0.45, 0.92, n1.g);
 
-    vec3 col = mix(uBaseColor, uCrestColor, clamp(brightSpine * 0.85 + streaks * 0.3, 0.0, 1.0));
+    vec3 col = mix(vBaseColor, vCrestColor, clamp(brightSpine * 0.85 + streaks * 0.3, 0.0, 1.0));
     col = clamp(col, vec3(0.0), vec3(3.5));
 
-    // Keep low-to-mid opacity so enemies and hero remain clearly readable through the cyclone
     float alpha = (0.18 + streaks * 0.52 + brightSpine * 0.28) * crossShape * endFade * clamp(uOpacity, 0.0, 1.0);
     alpha = clamp(alpha, 0.0, 0.82);
     if (alpha < 0.01) discard;
@@ -175,16 +316,33 @@ const VORTEX_RIBBON_FRAG = /* glsl */ `
   }
 `;
 
-const RIBBON_TRAIL_FRAG = /* glsl */ `
-  uniform sampler2D uNoiseTex;
-  uniform vec3 uEdgeColor;
-  uniform vec3 uCoreColor;
-  uniform float uTime;
-  uniform float uOpacity;
+const BATCHED_RIBBON_TRAIL_VERT = /* glsl */ `
+  attribute vec3 aEdgeColor;
+  attribute vec3 aCoreColor;
+  attribute vec2 aParams;
   varying vec2 vUv;
+  varying vec3 vEdgeColor;
+  varying vec3 vCoreColor;
+  varying vec2 vParams;
+  void main() {
+    vUv = uv;
+    vEdgeColor = aEdgeColor;
+    vCoreColor = aCoreColor;
+    vParams = aParams;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const BATCHED_RIBBON_TRAIL_FRAG = /* glsl */ `
+  uniform sampler2D uNoiseTex;
+  varying vec2 vUv;
+  varying vec3 vEdgeColor;
+  varying vec3 vCoreColor;
+  varying vec2 vParams;
 
   void main() {
-    // vUv.x: 0 = tail -> 1 = projectile head; vUv.y: 0..1 across width
+    float uTime = vParams.x;
+    float uOpacity = vParams.y;
     float alongFade = pow(max(0.0001, vUv.x), 1.35) * (1.0 - smoothstep(0.92, 1.0, vUv.x));
     float centerDist = abs(vUv.y * 2.0 - 1.0);
     float widthShape = 1.0 - smoothstep(0.12, 1.0, centerDist);
@@ -193,7 +351,7 @@ const RIBBON_TRAIL_FRAG = /* glsl */ `
     vec4 n = texture2D(uNoiseTex, vec2(vUv.x * 2.4 - uTime * 2.6, vUv.y));
     float streaks = 0.55 + 0.45 * n.g;
 
-    vec3 col = mix(uEdgeColor, uCoreColor, clamp(coreLine * 0.82 + n.b * 0.2, 0.0, 1.0));
+    vec3 col = mix(vEdgeColor, vCoreColor, clamp(coreLine * 0.82 + n.b * 0.2, 0.0, 1.0));
     col = clamp(col, vec3(0.0), vec3(3.5));
 
     float alpha = alongFade * widthShape * streaks * clamp(uOpacity, 0.0, 1.0);
@@ -261,7 +419,6 @@ function createSmokePuffTexture(): THREE.CanvasTexture {
     const img = ctx.createImageData(size, size);
     const data = img.data;
 
-    // 5 painterly cloud lobes creating a billowing asymmetric silhouette (never a flat disc)
     const lobes = [
       { cx: 0.0, cy: -0.06, rad: 0.46, w: 1.0 },
       { cx: -0.22, cy: 0.06, rad: 0.34, w: 0.82 },
@@ -290,7 +447,6 @@ function createSmokePuffTexture(): THREE.CanvasTexture {
         const smoothEdge = edgeFade * edgeFade * (3 - 2 * edgeFade);
         const alpha = Math.max(0, Math.min(1, (puff * (0.76 + 0.34 * n) - 0.10) * smoothEdge * 1.15));
 
-        // Top-lit BotW painterly shading: brighter sunlit top crest, slightly warmer-dark underside
         const topLight = Math.max(0, Math.min(1, 0.72 - ny * 0.28 + (n - 0.5) * 0.18));
         const shadeR = Math.round((0.80 + 0.20 * topLight) * 255);
         const shadeG = Math.round((0.78 + 0.22 * topLight) * 255);
@@ -312,7 +468,7 @@ function createSmokePuffTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Crisp BotW 4+4 star-glint & impact spark texture (128x128, ref-009 inspired). */
+/** Crisp BotW 4+4 star-glint & impact spark texture (128x128). */
 function createStarGlintTexture(): THREE.CanvasTexture {
   const size = 128;
   const canvas = document.createElement('canvas');
@@ -332,7 +488,6 @@ function createStarGlintTexture(): THREE.CanvasTexture {
         const ax = Math.abs(nx);
         const ay = Math.abs(ny);
 
-        // Hot incandescent core + sharp primary cross needles + subtle 45-deg secondary spikes
         const core = Math.exp(-r * r * 24.0);
         const halo = Math.exp(-r * r * 4.5) * 0.42;
         const spikeH = Math.exp(-ay * 18.0 - ax * 2.8);
@@ -376,15 +531,10 @@ function createEnergyNoiseTexture(): THREE.CanvasTexture {
       const v = y / size;
       for (let x = 0; x < size; x++) {
         const u = x / size;
-        // R: organic domain-warped FBM erosion
         const warpU = u + (periodicFbm(u, v, 4, 4, 2) - 0.5) * 0.14;
         const warpV = v + (periodicFbm(u + 0.37, v + 0.61, 4, 4, 2) - 0.5) * 0.14;
         const organic = periodicFbm(warpU, warpV, 6, 6, 3);
-
-        // G: 4:1 anisotropic painterly brush streaks along U (slashes, trails, vortexes)
         const streak = periodicFbm(u, v, 3, 12, 3);
-
-        // B: crisp electric/energy caustic ridges
         const ridgeRaw = periodicFbm(u, v, 8, 8, 3);
         const ridge = Math.max(0, 1 - Math.abs(ridgeRaw * 2 - 1) * 2.1);
 
@@ -404,7 +554,7 @@ function createEnergyNoiseTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Crisp BotW Sheikah concentric rune seal / strike reticle / scorch texture (256x256, ref-006 inspired). */
+/** Crisp BotW Sheikah concentric rune seal / strike reticle / scorch texture (256x256). */
 function createSheikahRuneTexture(): THREE.CanvasTexture {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -416,7 +566,6 @@ function createSheikahRuneTexture(): THREE.CanvasTexture {
     const cy = size * 0.5;
     ctx.clearRect(0, 0, size, size);
 
-    // Subtle soft glow ring backing
     const grad = ctx.createRadialGradient(cx, cy, size * 0.24, cx, cy, size * 0.48);
     grad.addColorStop(0.0, 'rgba(255,255,255,0.0)');
     grad.addColorStop(0.68, 'rgba(255,255,255,0.12)');
@@ -430,19 +579,16 @@ function createSheikahRuneTexture(): THREE.CanvasTexture {
     ctx.strokeStyle = 'rgba(255,255,255,0.96)';
     ctx.lineCap = 'butt';
 
-    // Outer sharp ring
     ctx.lineWidth = 5;
     ctx.beginPath();
     ctx.arc(cx, cy, size * 0.43, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Inner rune track ring
     ctx.lineWidth = 2.6;
     ctx.beginPath();
     ctx.arc(cx, cy, size * 0.34, 0, Math.PI * 2);
     ctx.stroke();
 
-    // 16 Sheikah geometric glyph notches between outer and inner ring
     const glyphCount = 16;
     for (let i = 0; i < glyphCount; i++) {
       const a0 = (i / glyphCount) * Math.PI * 2 + 0.04;
@@ -452,7 +598,6 @@ function createSheikahRuneTexture(): THREE.CanvasTexture {
       ctx.arc(cx, cy, size * 0.385, a0, a1);
       ctx.stroke();
 
-      // Radial tick strut
       const am = (a0 + a1) * 0.5;
       ctx.lineWidth = 2.4;
       ctx.beginPath();
@@ -461,7 +606,6 @@ function createSheikahRuneTexture(): THREE.CanvasTexture {
       ctx.stroke();
     }
 
-    // 4 cardinal diamond arrowheads (BotW Sheikah eye / compass motif)
     ctx.fillStyle = 'rgba(255,255,255,0.98)';
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2;
@@ -478,7 +622,6 @@ function createSheikahRuneTexture(): THREE.CanvasTexture {
       ctx.restore();
     }
 
-    // Inner delicate Sheikah octagon crest
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     for (let i = 0; i < 8; i++) {
@@ -500,16 +643,277 @@ function createSheikahRuneTexture(): THREE.CanvasTexture {
 }
 
 // ============================================================================
-// WEAPON VFX CONTROLLER
+// POOLED TRANSIENT PARTICLE & EFFECT STRUCTS (Fixed capacities, 0 runtime alloc)
 // ============================================================================
 
-/**
- * Shared procedural VFX textures, anti-circle 3D weapon geometries, NaN-safe HDR shaders,
- * and anticipation -> impact -> aftermath transient choreography for all 6 weapons + evolutions.
- */
+const MAX_STARS = 256;
+const MAX_SMOKES = 160;
+const MAX_SHARDS = 192;
+const MAX_BOLT_SEGS = 256;
+const MAX_RUNE_DECALS = 40;
+const MAX_CHAR_DECALS = 24;
+const MAX_THIN_RINGS = 64;
+const MAX_CORES = 20;
+const MAX_SLASH_ARCS = 24;
+const MAX_SPIN_RINGS = 12;
+const MAX_ORBITER_TRAILS = 16;
+const MAX_SHOCKWAVES = 28;
+const MAX_SKYWARD_WAVES = 16;
+const MAX_BOOMERANGS = 20;
+const MAX_BOOMERANG_TRAIL_SEGS = 14;
+const MAX_BOMBS = 16;
+const MAX_ORBITERS = 16;
+const MAX_WHIRLWINDS = 16;
+const MAX_LEAVES = 256;
+const MAX_FEATHERS = 192;
+
+const CHAMPION_COLORS = [0x38e4ff, 0xff7838, 0x52f2a6, 0xffd740] as const;
+
+interface StarParticle {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  dragY: number;
+  r: number;
+  g: number;
+  b: number;
+  baseOpacity: number;
+  scaleX0: number;
+  scaleY0: number;
+  scaleX1: number;
+  scaleY1: number;
+  rot: number;
+  rotSpeed: number;
+  // 0 = linear fade; 1 = pulse swell (sword anticipation); 2 = quick flare (1 - t*1.85); 3 = crackle hop; 4 = grow-fade
+  mode: number;
+  hopBaseX: number;
+  hopPhase: number;
+}
+
+interface SmokeParticle {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  delay: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  dragXZ: number;
+  dragY: number;
+  liftY: number;
+  r: number;
+  g: number;
+  b: number;
+  peakOpacity: number;
+  startScale: number;
+  endScale: number;
+  rot: number;
+  rotSpeed: number;
+  fadeMode: number; // 0 = bomb puff (fadeIn*fadeOut), 1 = simple (1-t)
+}
+
+interface ShardParticle {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  gravity: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  spinX: number;
+  spinZ: number;
+  r: number;
+  g: number;
+  b: number;
+  baseOpacity: number;
+  shrinkRate: number;
+  minY: number;
+}
+
+interface BoltSegment {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  isGlow: boolean; // false -> boltCoreMesh (Normal), true -> boltGlowMesh (Additive)
+  x: number;
+  y: number;
+  z: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+  radius0: number;
+  radius1: number;
+  length: number;
+  r: number;
+  g: number;
+  b: number;
+  baseOpacity: number;
+  fadeMult: number;
+  flickerFreq: number;
+  flickerThresh: number;
+  flickerLow: number;
+}
+
+interface TransientSlash {
+  active: boolean;
+  isSpin: boolean;
+  age: number;
+  maxAge: number;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  startYaw: number;
+  sweepDelta: number;
+  rollZ: number;
+  extraYawDelta: number;
+  scaleMult: number;
+  scaleStart: number;
+  scaleGrow: number;
+  progressMult: number;
+  fillR: number;
+  fillG: number;
+  fillB: number;
+  edgeR: number;
+  edgeG: number;
+  edgeB: number;
+  coreR: number;
+  coreG: number;
+  coreB: number;
+  baseOpacity: number;
+}
+
+interface TransientShockwave {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  delay: number;
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  outerR: number;
+  outerG: number;
+  outerB: number;
+  coreR: number;
+  coreG: number;
+  coreB: number;
+  baseOpacity: number;
+  thickness: number;
+  easePow: number;
+}
+
+interface TransientRuneDecal {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  rotSpeed: number;
+  scale0: number;
+  scale1: number;
+  r: number;
+  g: number;
+  b: number;
+  baseOpacity: number;
+  mode: number; // 0 = scorch cool-down (pow(1-t,1.4)), 1 = lightning reticle flicker
+}
+
+interface TransientCharDecal {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  baseOpacity: number;
+}
+
+interface TransientThinRing {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  x: number;
+  y: number;
+  z: number;
+  scale0: number;
+  scale1: number;
+  r: number;
+  g: number;
+  b: number;
+  baseOpacity: number;
+  easeOut: boolean;
+}
+
+interface TransientCoreSphere {
+  active: boolean;
+  isPlasma: boolean;
+  age: number;
+  maxAge: number;
+  x: number;
+  y: number;
+  z: number;
+  r0: number;
+  r1: number;
+  ySquash: number;
+  r: number;
+  g: number;
+  b: number;
+  baseOpacity: number;
+  fadeMult: number;
+}
+
+interface TransientLeaf {
+  active: boolean;
+  isFeather: boolean;
+  age: number;
+  maxAge: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  spin: number;
+  baseScale: number;
+  r: number;
+  g: number;
+  b: number;
+}
+
+// ============================================================================
+// WEAPON VFX CONTROLLER (100% Pooled + InstancedMesh Batched)
+// ============================================================================
+
 export class WeaponVFX {
   private readonly scene: THREE.Scene;
-  private effects: TransientEffect[] = [];
+  private readonly ownedGeos: THREE.BufferGeometry[] = [];
+  private readonly ownedMats: THREE.Material[] = [];
 
   // Shared procedural VFX textures (baked ONCE at init, disposed in dispose())
   public readonly smokePuffTex: THREE.CanvasTexture;
@@ -517,58 +921,159 @@ export class WeaponVFX {
   public readonly energyNoiseTex: THREE.CanvasTexture;
   public readonly sheikahRuneTex: THREE.CanvasTexture;
 
-  // Shared reusable 3D geometries (anti-circle topology diversity)
-  public readonly slashArcGeo: THREE.BufferGeometry;
-  public readonly spinRingGeo: THREE.BufferGeometry;
-  public readonly waveBladeGeo: THREE.BufferGeometry;
-  public readonly waveRimGeo: THREE.BufferGeometry;
-  public readonly orbiterTrailGeo: THREE.BufferGeometry;
-  public readonly boomerangWingGeo: THREE.BufferGeometry;
-  public readonly boomerangTrimGeo: THREE.BufferGeometry;
-  public readonly chakramGeo: THREE.BufferGeometry;
-  public readonly bombCoreGeo: THREE.IcosahedronGeometry;
-  public readonly bombCageGeo: THREE.BufferGeometry;
-  public readonly sheikahPrismGeo: THREE.BufferGeometry;
-  public readonly guardianTurretGeo: THREE.BufferGeometry;
-  public readonly helicalOuterGeo: THREE.BufferGeometry;
-  public readonly helicalInnerGeo: THREE.BufferGeometry;
-  public readonly korokLeafGeo: THREE.BufferGeometry;
-  public readonly ritoFeatherGeo: THREE.BufferGeometry;
-  public readonly groundQuadGeo: THREE.PlaneGeometry;
-  public readonly sphereGeo: THREE.SphereGeometry;
-  public readonly ringGeo: THREE.RingGeometry;
-  public readonly thinRingGeo: THREE.RingGeometry;
-  public readonly octaGeo: THREE.OctahedronGeometry;
-  public readonly boxGeo: THREE.BoxGeometry;
-  public readonly cylinderGeo: THREE.CylinderGeometry;
+  // InstancedMesh pools for ALL transient VFX & active projectiles
+  private readonly starMesh: THREE.InstancedMesh;
+  private readonly starPosAttr: THREE.InstancedBufferAttribute;
+  private readonly starScaleRotAttr: THREE.InstancedBufferAttribute;
+  private readonly starColorAttr: THREE.InstancedBufferAttribute;
+  private starFrameCount = 0;
 
-  // Shared materials for active projectiles & reusable accent layers
-  public readonly mats: {
-    cyanGlow: THREE.MeshBasicMaterial;
-    goldGlow: THREE.MeshBasicMaterial;
-    emeraldGlow: THREE.MeshBasicMaterial;
-    orangeGlow: THREE.MeshBasicMaterial;
-    violetGlow: THREE.MeshBasicMaterial;
-    whiteGlow: THREE.MeshBasicMaterial;
-    waveFillGold: THREE.MeshBasicMaterial;
-    waveFillCyan: THREE.MeshBasicMaterial;
-    bombShell: THREE.MeshBasicMaterial;
-    bombShellEvolved: THREE.MeshBasicMaterial;
-    bombCageCyan: THREE.MeshBasicMaterial;
-    bombCageOrange: THREE.MeshBasicMaterial;
-    boomerangBody: THREE.MeshBasicMaterial;
-    boomerangEdge: THREE.MeshBasicMaterial;
-    boomerangRune: THREE.MeshBasicMaterial;
-    chakramEdge: THREE.MeshBasicMaterial;
-    chakramGoldHalo: THREE.MeshBasicMaterial;
-    guardianStone: THREE.MeshBasicMaterial;
-    guardianAccent: THREE.MeshBasicMaterial;
-    orbiterTrim: THREE.MeshBasicMaterial;
-    leafGreen: THREE.MeshBasicMaterial;
-    leafMint: THREE.MeshBasicMaterial;
-    featherTurquoise: THREE.MeshBasicMaterial;
-    featherWhite: THREE.MeshBasicMaterial;
-  };
+  private readonly smokeMesh: THREE.InstancedMesh;
+  private readonly smokePosAttr: THREE.InstancedBufferAttribute;
+  private readonly smokeScaleRotAttr: THREE.InstancedBufferAttribute;
+  private readonly smokeColorAttr: THREE.InstancedBufferAttribute;
+
+  private readonly shardMesh: THREE.InstancedMesh;
+  private readonly shardColorAttr: THREE.InstancedBufferAttribute;
+
+  private readonly boltCoreMesh: THREE.InstancedMesh;
+  private readonly boltCoreColorAttr: THREE.InstancedBufferAttribute;
+  private readonly boltGlowMesh: THREE.InstancedMesh;
+  private readonly boltGlowColorAttr: THREE.InstancedBufferAttribute;
+
+  private readonly runeDecalMesh: THREE.InstancedMesh;
+  private readonly runeDecalColorAttr: THREE.InstancedBufferAttribute;
+  private runeDecalFrameCount = 0;
+
+  private readonly charDecalMesh: THREE.InstancedMesh;
+  private readonly charDecalColorAttr: THREE.InstancedBufferAttribute;
+
+  private readonly thinRingMesh: THREE.InstancedMesh;
+  private readonly thinRingColorAttr: THREE.InstancedBufferAttribute;
+  private thinRingFrameCount = 0;
+
+  private readonly coreSphereMesh: THREE.InstancedMesh;
+  private readonly coreSphereColorAttr: THREE.InstancedBufferAttribute;
+  private readonly plasmaDomeMesh: THREE.InstancedMesh;
+  private readonly plasmaDomeColorAttr: THREE.InstancedBufferAttribute;
+
+  private readonly slashArcMesh: THREE.InstancedMesh;
+  private readonly slashFillAttr: THREE.InstancedBufferAttribute;
+  private readonly slashEdgeAttr: THREE.InstancedBufferAttribute;
+  private readonly slashCoreAttr: THREE.InstancedBufferAttribute;
+  private readonly slashParamsAttr: THREE.InstancedBufferAttribute;
+
+  private readonly spinRingMesh: THREE.InstancedMesh;
+  private readonly spinFillAttr: THREE.InstancedBufferAttribute;
+  private readonly spinEdgeAttr: THREE.InstancedBufferAttribute;
+  private readonly spinCoreAttr: THREE.InstancedBufferAttribute;
+  private readonly spinParamsAttr: THREE.InstancedBufferAttribute;
+
+  private readonly orbiterTrailMesh: THREE.InstancedMesh;
+  private readonly orbTrailFillAttr: THREE.InstancedBufferAttribute;
+  private readonly orbTrailEdgeAttr: THREE.InstancedBufferAttribute;
+  private readonly orbTrailCoreAttr: THREE.InstancedBufferAttribute;
+  private readonly orbTrailParamsAttr: THREE.InstancedBufferAttribute;
+  private orbiterTrailFrameCount = 0;
+
+  private readonly shockwaveMesh: THREE.InstancedMesh;
+  private readonly shockOuterAttr: THREE.InstancedBufferAttribute;
+  private readonly shockCoreAttr: THREE.InstancedBufferAttribute;
+  private readonly shockParamsAttr: THREE.InstancedBufferAttribute;
+
+  // Batched projectile InstancedMeshes (all 6 weapons)
+  private readonly skywardWaveMesh: THREE.InstancedMesh;
+  private skywardWaveFrameCount = 0;
+
+  private readonly boomerangT1Mesh: THREE.InstancedMesh;
+  private readonly boomerangT2Mesh: THREE.InstancedMesh;
+  private readonly chakramT3Mesh: THREE.InstancedMesh;
+  private boomerangT1Count = 0;
+  private boomerangT2Count = 0;
+  private chakramT3Count = 0;
+
+  // Single dynamic batched BufferGeometry for ALL active boomerang ribbon trails
+  private readonly boomerangTrailMesh: THREE.Mesh;
+  private readonly trailPosAttr: THREE.BufferAttribute;
+  private readonly trailEdgeAttr: THREE.BufferAttribute;
+  private readonly trailCoreAttr: THREE.BufferAttribute;
+  private readonly trailParamsAttr: THREE.BufferAttribute;
+  private trailFrameCount = 0;
+
+  private readonly bombT1Mesh: THREE.InstancedMesh;
+  private readonly bombT2Mesh: THREE.InstancedMesh;
+  private readonly bombT3Mesh: THREE.InstancedMesh;
+  private bombT1Count = 0;
+  private bombT2Count = 0;
+  private bombT3Count = 0;
+
+  private readonly orbiterT1Mesh: THREE.InstancedMesh;
+  private readonly orbiterT2Mesh: THREE.InstancedMesh;
+  private readonly guardianT3Mesh: THREE.InstancedMesh;
+  private orbiterT1Count = 0;
+  private orbiterT2Count = 0;
+  private guardianT3Count = 0;
+
+  private readonly whirlwindOuterMesh: THREE.InstancedMesh;
+  private readonly wwOuterBaseAttr: THREE.InstancedBufferAttribute;
+  private readonly wwOuterCrestAttr: THREE.InstancedBufferAttribute;
+  private readonly wwOuterParamsAttr: THREE.InstancedBufferAttribute;
+  private wwOuterCount = 0;
+
+  private readonly whirlwindInnerMesh: THREE.InstancedMesh;
+  private readonly wwInnerBaseAttr: THREE.InstancedBufferAttribute;
+  private readonly wwInnerCrestAttr: THREE.InstancedBufferAttribute;
+  private readonly wwInnerParamsAttr: THREE.InstancedBufferAttribute;
+  private wwInnerCount = 0;
+
+  private readonly leafMesh: THREE.InstancedMesh;
+  private readonly leafColorAttr: THREE.InstancedBufferAttribute;
+  private leafFrameCount = 0;
+
+  private readonly featherMesh: THREE.InstancedMesh;
+  private readonly featherColorAttr: THREE.InstancedBufferAttribute;
+  private featherFrameCount = 0;
+
+  // Pre-allocated transient effect pools
+  private readonly stars: StarParticle[] = [];
+  private readonly smokes: SmokeParticle[] = [];
+  private readonly shards: ShardParticle[] = [];
+  private readonly bolts: BoltSegment[] = [];
+  private readonly slashes: TransientSlash[] = [];
+  private readonly shockwaves: TransientShockwave[] = [];
+  private readonly runeDecals: TransientRuneDecal[] = [];
+  private readonly charDecals: TransientCharDecal[] = [];
+  private readonly thinRings: TransientThinRing[] = [];
+  private readonly coreSpheres: TransientCoreSphere[] = [];
+  private readonly leaves: TransientLeaf[] = [];
+
+  private starCursor = 0;
+  private smokeCursor = 0;
+  private shardCursor = 0;
+  private boltCursor = 0;
+  private slashCursor = 0;
+  private shockwaveCursor = 0;
+  private runeDecalCursor = 0;
+  private charDecalCursor = 0;
+  private thinRingCursor = 0;
+  private coreSphereCursor = 0;
+  private leafCursor = 0;
+
+  // Precomputed linear colors for zero-alloc per-frame submissions
+  private readonly colLeafGreen = new THREE.Color(0x4ed46a);
+  private readonly colLeafMint = new THREE.Color(0x82f0c8);
+  private readonly colFeatherTurq = createHdrColor(0x44f5dd, 1.55);
+  private readonly colFeatherWhite = createHdrColor(0xdffff8, 1.75);
+  private readonly colCyanGlow = createHdrColor(0x3ee4ff, 1.70);
+  private readonly colEmeraldGlow = createHdrColor(0x4ef2a6, 1.58);
+  private readonly colOrangeGlow = createHdrColor(0xff7d28, 1.90);
+  private readonly colChakramGold = createHdrColor(0xffe060, 1.85);
+  private readonly colTrailEdgeT1 = createHdrColor(0x42e092, 1.50);
+  private readonly colTrailCoreT1 = createHdrColor(0xc2ffe0, 1.85);
+  private readonly colTrailEdgeT2 = createHdrColor(0x38e4ff, 1.50);
+  private readonly colTrailCoreT2 = createHdrColor(0x98fbff, 1.85);
+  private readonly colTrailEdgeT3 = createHdrColor(0xffe060, 1.85);
+  private readonly colTrailCoreT3 = createHdrColor(0x7effd8, 2.25);
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -579,348 +1084,1171 @@ export class WeaponVFX {
     this.energyNoiseTex = createEnergyNoiseTexture();
     this.sheikahRuneTex = createSheikahRuneTexture();
 
-    // 2. Build shared distinct 3D geometries ONCE
-    this.slashArcGeo = createCrescentRibbonGeometry(1.0, 0.44, Math.PI * 0.90, 24);
-    this.spinRingGeo = createCrescentRibbonGeometry(1.0, 0.62, Math.PI * 1.98, 36);
-    this.waveBladeGeo = createCrescentRibbonGeometry(1.0, 0.52, Math.PI * 0.74, 20);
-    this.waveRimGeo = createCrescentRibbonGeometry(1.04, 0.85, Math.PI * 0.74, 20);
-    this.orbiterTrailGeo = createCrescentRibbonGeometry(1.0, 0.74, Math.PI * 0.46, 14);
+    // 2. Build base procedural geometries ONCE (disposed after baking merged meshes if temporary)
+    const slashArcGeo = createCrescentRibbonGeometry(1.0, 0.44, Math.PI * 0.90, 24);
+    const spinRingGeo = createCrescentRibbonGeometry(1.0, 0.62, Math.PI * 1.98, 36);
+    const waveBladeGeo = createCrescentRibbonGeometry(1.0, 0.52, Math.PI * 0.74, 20);
+    const waveRimGeo = createCrescentRibbonGeometry(1.04, 0.85, Math.PI * 0.74, 20);
+    const orbiterTrailGeo = createCrescentRibbonGeometry(1.0, 0.74, Math.PI * 0.46, 14);
 
-    this.boomerangWingGeo = createBoomerangWingGeometry(1.0, 0.24, 0.08);
-    this.boomerangTrimGeo = createBoomerangWingGeometry(1.06, 0.10, 0.095);
-    this.chakramGeo = createChakramGeometry(1.12, 0.74, 6);
+    const boomerangWingGeo = createBoomerangWingGeometry(1.0, 0.24, 0.08);
+    const boomerangTrimGeo = createBoomerangWingGeometry(1.06, 0.10, 0.095);
+    const chakramGeo = createChakramGeometry(1.12, 0.74, 6);
 
-    this.bombCoreGeo = new THREE.IcosahedronGeometry(0.46, 1);
-    this.bombCageGeo = createFacetedBombCageGeometry(0.58);
+    const bombCoreGeo = new THREE.IcosahedronGeometry(0.46, 1);
+    const bombCageGeo = createFacetedBombCageGeometry(0.58);
 
-    this.sheikahPrismGeo = createSheikahPrismGeometry();
-    this.guardianTurretGeo = createGuardianTurretGeometry();
+    const sheikahPrismGeo = createSheikahPrismGeometry();
+    const guardianTurretGeo = createGuardianTurretGeometry();
 
-    this.helicalOuterGeo = createHelicalVortexRibbonGeometry(1.75, 1.0, 0.36, 0.96, 0.36, 44, 0);
-    this.helicalInnerGeo = createHelicalVortexRibbonGeometry(1.95, 0.92, 0.24, 0.66, 0.28, 38, Math.PI);
+    const helicalOuterGeo = createHelicalVortexRibbonGeometry(1.75, 1.0, 0.36, 0.96, 0.36, 44, 0);
+    const helicalInnerGeo = createHelicalVortexRibbonGeometry(1.95, 0.92, 0.24, 0.66, 0.28, 38, Math.PI);
 
-    this.korokLeafGeo = createKorokLeafGeometry();
-    this.ritoFeatherGeo = createRitoFeatherGeometry();
+    const korokLeafGeo = createKorokLeafGeometry();
+    const ritoFeatherGeo = createRitoFeatherGeometry();
 
-    this.groundQuadGeo = new THREE.PlaneGeometry(2, 2);
-    this.groundQuadGeo.rotateX(-Math.PI / 2);
+    const groundQuadBase = new THREE.PlaneGeometry(2, 2);
+    groundQuadBase.rotateX(-Math.PI / 2);
 
-    this.sphereGeo = new THREE.SphereGeometry(1, 14, 10);
-    this.ringGeo = new THREE.RingGeometry(0.84, 1.0, 28);
-    this.ringGeo.rotateX(-Math.PI / 2);
-    this.thinRingGeo = new THREE.RingGeometry(0.90, 1.0, 32);
-    this.thinRingGeo.rotateX(-Math.PI / 2);
+    const sphereBase = new THREE.SphereGeometry(1, 14, 10);
+    const thinRingBase = new THREE.RingGeometry(0.90, 1.0, 32);
+    thinRingBase.rotateX(-Math.PI / 2);
+    const octaBase = new THREE.OctahedronGeometry(1, 0);
+    const cylinderBase = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
+    const billboardQuadBase = new THREE.PlaneGeometry(1, 1);
 
-    this.octaGeo = new THREE.OctahedronGeometry(1, 0);
-    this.boxGeo = new THREE.BoxGeometry(1, 1, 1);
-    this.cylinderGeo = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
+    // 3. Create InstancedMesh pools for transient VFX
+    // 3a. Billboard Star Glints / Motes / Embers / Impact Flares (1 draw call)
+    {
+      const geo = this.trackGeo(billboardQuadBase.clone());
+      this.starPosAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_STARS * 3), 3);
+      this.starPosAttr.setUsage(THREE.DynamicDrawUsage);
+      this.starScaleRotAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_STARS * 3), 3);
+      this.starScaleRotAttr.setUsage(THREE.DynamicDrawUsage);
+      this.starColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_STARS * 4), 4);
+      this.starColorAttr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('aWorldPos', this.starPosAttr);
+      geo.setAttribute('aScaleRot', this.starScaleRotAttr);
+      geo.setAttribute('aColorAlpha', this.starColorAttr);
 
-    // 3. Shared materials
-    this.mats = {
-      cyanGlow: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0x3ee4ff, 1.70),
+      const mat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: {
+            uMap: { value: this.starGlintTex },
+            uMaxHdr: { value: 3.5 },
+          },
+          vertexShader: INSTANCED_BILLBOARD_VERT,
+          fragmentShader: INSTANCED_BILLBOARD_FRAG,
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          toneMapped: false,
+        }),
+      );
+      this.starMesh = this.createInstanced(geo, mat, MAX_STARS, 6);
+    }
+
+    // 3b. Billboard Soft Painterly Smoke Puffs & Wisps (1 draw call)
+    {
+      const geo = this.trackGeo(billboardQuadBase.clone());
+      this.smokePosAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SMOKES * 3), 3);
+      this.smokePosAttr.setUsage(THREE.DynamicDrawUsage);
+      this.smokeScaleRotAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SMOKES * 3), 3);
+      this.smokeScaleRotAttr.setUsage(THREE.DynamicDrawUsage);
+      this.smokeColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SMOKES * 4), 4);
+      this.smokeColorAttr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('aWorldPos', this.smokePosAttr);
+      geo.setAttribute('aScaleRot', this.smokeScaleRotAttr);
+      geo.setAttribute('aColorAlpha', this.smokeColorAttr);
+
+      const mat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: {
+            uMap: { value: this.smokePuffTex },
+            uMaxHdr: { value: 1.0 },
+          },
+          vertexShader: INSTANCED_BILLBOARD_VERT,
+          fragmentShader: INSTANCED_BILLBOARD_FRAG,
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.NormalBlending,
+          toneMapped: false,
+        }),
+      );
+      this.smokeMesh = this.createInstanced(geo, mat, MAX_SMOKES, 5);
+    }
+
+    // 3c. Flying Angular HDR Shards (bomb shards + hit-spark shards, 1 draw call)
+    {
+      const geo = this.trackGeo(octaBase.clone());
+      this.shardColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SHARDS * 4), 4);
+      this.shardColorAttr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('aColorAlpha', this.shardColorAttr);
+      const mat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: { uMaxHdr: { value: 3.5 } },
+          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
+          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          transparent: true,
+          depthWrite: false,
+          toneMapped: false,
+        }),
+      );
+      this.shardMesh = this.createInstanced(geo, mat, MAX_SHARDS, 4);
+    }
+
+    // 3d. Lightning / Chain Arc / Guardian Arc / Storm Pillar Cylinders (2 draw calls: core + additive glow)
+    {
+      const coreGeo = this.trackGeo(cylinderBase.clone());
+      this.boltCoreColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_BOLT_SEGS * 4), 4);
+      this.boltCoreColorAttr.setUsage(THREE.DynamicDrawUsage);
+      coreGeo.setAttribute('aColorAlpha', this.boltCoreColorAttr);
+      const coreMat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: { uMaxHdr: { value: 3.5 } },
+          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
+          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          toneMapped: false,
+        }),
+      );
+      this.boltCoreMesh = this.createInstanced(coreGeo, coreMat, MAX_BOLT_SEGS, 5);
+
+      const glowGeo = this.trackGeo(cylinderBase.clone());
+      this.boltGlowColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_BOLT_SEGS * 4), 4);
+      this.boltGlowColorAttr.setUsage(THREE.DynamicDrawUsage);
+      glowGeo.setAttribute('aColorAlpha', this.boltGlowColorAttr);
+      const glowMat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: { uMaxHdr: { value: 3.5 } },
+          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
+          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          toneMapped: false,
+        }),
+      );
+      this.boltGlowMesh = this.createInstanced(glowGeo, glowMat, MAX_BOLT_SEGS, 5);
+    }
+
+    // 3e. Sheikah Rune Decals (bomb reticles, scorch seals, lightning reticles, orbiter halos: 1 draw call)
+    {
+      const geo = this.trackGeo(groundQuadBase.clone());
+      this.runeDecalColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_RUNE_DECALS * 4), 4);
+      this.runeDecalColorAttr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('aColorAlpha', this.runeDecalColorAttr);
+      const mat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: {
+            uMap: { value: this.sheikahRuneTex },
+            uMaxHdr: { value: 3.5 },
+          },
+          vertexShader: INSTANCED_DECAL_VERT,
+          fragmentShader: INSTANCED_DECAL_FRAG,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          toneMapped: false,
+        }),
+      );
+      this.runeDecalMesh = this.createInstanced(geo, mat, MAX_RUNE_DECALS, 2);
+    }
+
+    // 3f. Bomb Aftermath Dark Char Ground Decals (1 draw call)
+    {
+      const geo = this.trackGeo(groundQuadBase.clone());
+      this.charDecalColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CHAR_DECALS * 4), 4);
+      this.charDecalColorAttr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('aColorAlpha', this.charDecalColorAttr);
+      const mat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: {
+            uMap: { value: this.smokePuffTex },
+            uMaxHdr: { value: 1.0 },
+          },
+          vertexShader: INSTANCED_DECAL_VERT,
+          fragmentShader: INSTANCED_DECAL_FRAG,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          toneMapped: false,
+        }),
+      );
+      this.charDecalMesh = this.createInstanced(geo, mat, MAX_CHAR_DECALS, 1);
+    }
+
+    // 3g. Thin Additive Rings (sword anticipation, catch rings, bomb charge rings, projectile halos, whirlwind base ring: 1 draw call)
+    {
+      const geo = this.trackGeo(thinRingBase.clone());
+      this.thinRingColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_THIN_RINGS * 4), 4);
+      this.thinRingColorAttr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('aColorAlpha', this.thinRingColorAttr);
+      const mat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: { uMaxHdr: { value: 3.5 } },
+          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
+          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          toneMapped: false,
+        }),
+      );
+      this.thinRingMesh = this.createInstanced(geo, mat, MAX_THIN_RINGS, 3);
+    }
+
+    // 3h. Bomb Detonation Core Sphere + Additive Plasma Dome (2 draw calls)
+    {
+      const coreGeo = this.trackGeo(sphereBase.clone());
+      this.coreSphereColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CORES * 4), 4);
+      this.coreSphereColorAttr.setUsage(THREE.DynamicDrawUsage);
+      coreGeo.setAttribute('aColorAlpha', this.coreSphereColorAttr);
+      const coreMat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: { uMaxHdr: { value: 3.5 } },
+          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
+          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          transparent: true,
+          depthWrite: false,
+          toneMapped: false,
+        }),
+      );
+      this.coreSphereMesh = this.createInstanced(coreGeo, coreMat, MAX_CORES, 4);
+
+      const plasmaGeo = this.trackGeo(sphereBase.clone());
+      this.plasmaDomeColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CORES * 4), 4);
+      this.plasmaDomeColorAttr.setUsage(THREE.DynamicDrawUsage);
+      plasmaGeo.setAttribute('aColorAlpha', this.plasmaDomeColorAttr);
+      const plasmaMat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: { uMaxHdr: { value: 3.5 } },
+          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
+          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          toneMapped: false,
+        }),
+      );
+      this.plasmaDomeMesh = this.createInstanced(plasmaGeo, plasmaMat, MAX_CORES, 4);
+    }
+
+    // 3i. Instanced Slash Arcs, Spin Rings, and Orbiter Trails (3 draw calls max)
+    {
+      const makeSlashMesh = (baseGeo: THREE.BufferGeometry, cap: number) => {
+        const geo = this.trackGeo(baseGeo);
+        const fillAttr = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
+        const edgeAttr = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
+        const coreAttr = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
+        const paramsAttr = new THREE.InstancedBufferAttribute(new Float32Array(cap * 2), 2);
+        fillAttr.setUsage(THREE.DynamicDrawUsage);
+        edgeAttr.setUsage(THREE.DynamicDrawUsage);
+        coreAttr.setUsage(THREE.DynamicDrawUsage);
+        paramsAttr.setUsage(THREE.DynamicDrawUsage);
+        geo.setAttribute('aFillColor', fillAttr);
+        geo.setAttribute('aEdgeColor', edgeAttr);
+        geo.setAttribute('aCoreColor', coreAttr);
+        geo.setAttribute('aParams', paramsAttr);
+        const mat = this.trackMat(
+          new THREE.ShaderMaterial({
+            uniforms: { uNoiseTex: { value: this.energyNoiseTex } },
+            vertexShader: INSTANCED_SLASH_ARC_VERT,
+            fragmentShader: INSTANCED_SLASH_ARC_FRAG,
+            transparent: true,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+            toneMapped: false,
+          }),
+        );
+        const mesh = this.createInstanced(geo, mat, cap, 4);
+        return { mesh, fillAttr, edgeAttr, coreAttr, paramsAttr };
+      };
+
+      const s1 = makeSlashMesh(slashArcGeo, MAX_SLASH_ARCS);
+      this.slashArcMesh = s1.mesh;
+      this.slashFillAttr = s1.fillAttr;
+      this.slashEdgeAttr = s1.edgeAttr;
+      this.slashCoreAttr = s1.coreAttr;
+      this.slashParamsAttr = s1.paramsAttr;
+
+      const s2 = makeSlashMesh(spinRingGeo, MAX_SPIN_RINGS);
+      this.spinRingMesh = s2.mesh;
+      this.spinFillAttr = s2.fillAttr;
+      this.spinEdgeAttr = s2.edgeAttr;
+      this.spinCoreAttr = s2.coreAttr;
+      this.spinParamsAttr = s2.paramsAttr;
+
+      const s3 = makeSlashMesh(orbiterTrailGeo, MAX_ORBITER_TRAILS);
+      this.orbiterTrailMesh = s3.mesh;
+      this.orbTrailFillAttr = s3.fillAttr;
+      this.orbTrailEdgeAttr = s3.edgeAttr;
+      this.orbTrailCoreAttr = s3.coreAttr;
+      this.orbTrailParamsAttr = s3.paramsAttr;
+    }
+
+    // 3j. Instanced Eroded Ground Shockwaves (1 draw call for all bombs/lightning/whirlwind/dash)
+    {
+      const geo = this.trackGeo(groundQuadBase.clone());
+      this.shockOuterAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SHOCKWAVES * 3), 3);
+      this.shockCoreAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SHOCKWAVES * 3), 3);
+      this.shockParamsAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SHOCKWAVES * 3), 3);
+      this.shockOuterAttr.setUsage(THREE.DynamicDrawUsage);
+      this.shockCoreAttr.setUsage(THREE.DynamicDrawUsage);
+      this.shockParamsAttr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('aOuterColor', this.shockOuterAttr);
+      geo.setAttribute('aCoreColor', this.shockCoreAttr);
+      geo.setAttribute('aParams', this.shockParamsAttr);
+      const mat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: { uNoiseTex: { value: this.energyNoiseTex } },
+          vertexShader: INSTANCED_SHOCKWAVE_VERT,
+          fragmentShader: INSTANCED_SHOCKWAVE_FRAG,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          toneMapped: false,
+        }),
+      );
+      this.shockwaveMesh = this.createInstanced(geo, mat, MAX_SHOCKWAVES, 3);
+    }
+
+    // 4. Baked Multi-Part Vertex-Color Projectile InstancedMeshes (all 6 weapons!)
+    const solidVertColorMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        vertexShader: INSTANCED_VERT_COLOR_VERT,
+        fragmentShader: INSTANCED_VERT_COLOR_FRAG,
+        transparent: false,
+        depthWrite: true,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    );
+    const translucentVertColorMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        vertexShader: INSTANCED_VERT_COLOR_VERT,
+        fragmentShader: INSTANCED_VERT_COLOR_FRAG,
         transparent: true,
-        opacity: 0.82,
-        side: THREE.DoubleSide,
         depthWrite: false,
+        side: THREE.DoubleSide,
         toneMapped: false,
       }),
-      goldGlow: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0xffdc4d, 1.75),
+    );
+    const orbiterPrismMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        vertexShader: INSTANCED_VERT_COLOR_VERT,
+        fragmentShader: INSTANCED_VERT_COLOR_FRAG,
         transparent: true,
-        opacity: 0.84,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-      emeraldGlow: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0x4ef2a6, 1.58),
-        transparent: true,
-        opacity: 0.76,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-      orangeGlow: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0xff7d28, 1.90),
-        transparent: true,
-        opacity: 0.88,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-      violetGlow: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0xb46cff, 1.75),
-        transparent: true,
-        opacity: 0.80,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-      whiteGlow: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0xeefbff, 2.05),
-        transparent: true,
-        opacity: 0.90,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-      waveFillGold: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0xffd24a, 0.86),
-        transparent: true,
-        opacity: 0.30,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-      waveFillCyan: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0x38d8ff, 0.90),
-        transparent: true,
-        opacity: 0.32,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-      bombShell: new THREE.MeshBasicMaterial({ color: 0x104d78 }),
-      bombShellEvolved: new THREE.MeshBasicMaterial({ color: 0x3a261e }),
-      bombCageCyan: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0x4cf0ff, 1.95),
-        toneMapped: false,
-      }),
-      bombCageOrange: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0xff842a, 2.05),
-        toneMapped: false,
-      }),
-      boomerangBody: new THREE.MeshBasicMaterial({ color: 0x1e4a52 }),
-      boomerangEdge: new THREE.MeshBasicMaterial({ color: 0x42e092 }),
-      boomerangRune: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0x46eaff, 1.85),
-        toneMapped: false,
-      }),
-      chakramEdge: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0x5effc8, 1.75),
-        toneMapped: false,
-      }),
-      chakramGoldHalo: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0xffe060, 1.85),
-        transparent: true,
-        opacity: 0.72,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-      guardianStone: new THREE.MeshBasicMaterial({ color: 0x263842 }),
-      guardianAccent: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0xff822e, 1.95),
-        toneMapped: false,
-      }),
-      orbiterTrim: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0xffd447, 1.68),
-        toneMapped: false,
-      }),
-      leafGreen: new THREE.MeshBasicMaterial({
-        color: 0x4ed46a,
-        side: THREE.DoubleSide,
-      }),
-      leafMint: new THREE.MeshBasicMaterial({
-        color: 0x82f0c8,
-        side: THREE.DoubleSide,
-      }),
-      featherTurquoise: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0x44f5dd, 1.55),
+        depthWrite: true,
         side: THREE.DoubleSide,
         toneMapped: false,
       }),
-      featherWhite: new THREE.MeshBasicMaterial({
-        color: createHdrColor(0xdffff8, 1.75),
-        side: THREE.DoubleSide,
-        toneMapped: false,
-      }),
-    };
+    );
+
+    // 4a. Skyward Master Blade Wave (4 merged crescent layers -> 1 draw call!)
+    {
+      const geo = this.trackGeo(
+        mergeVertexColorParts([
+          { geo: waveBladeGeo, color: createHdrColor(0xffd24a, 0.86), alpha: 0.30 },
+          { geo: waveBladeGeo, color: createHdrColor(0x38d8ff, 0.90), alpha: 0.32, pos: [0, 0.06, 0], scale: [0.90, 1, 0.90] },
+          { geo: waveRimGeo, color: createHdrColor(0xeefbff, 2.05), alpha: 0.90, pos: [0, 0.02, 0] },
+          { geo: waveRimGeo, color: createHdrColor(0x3ee4ff, 1.70), alpha: 0.82, pos: [0, 0.14, -0.18], scale: [0.78, 1, 0.78] },
+        ]),
+      );
+      this.skywardWaveMesh = this.createInstanced(geo, translucentVertColorMat, MAX_SKYWARD_WAVES, 4);
+    }
+
+    // 4b. Boomerang T1, Boomerang T2, Chakram T3 (1 draw call for active tier!)
+    {
+      const cBody = new THREE.Color(0x1e4a52);
+      const cEdge = new THREE.Color(0x42e092);
+      const cRune = createHdrColor(0x46eaff, 1.85);
+      const cChakram = createHdrColor(0x5effc8, 1.75);
+      const cWhite = createHdrColor(0xeefbff, 2.05);
+      const cGold = createHdrColor(0xffdc4d, 1.75);
+
+      const t1Geo = this.trackGeo(
+        mergeVertexColorParts([
+          { geo: boomerangWingGeo, color: cBody },
+          { geo: boomerangTrimGeo, color: cEdge, pos: [0, 0.015, 0] },
+          { geo: octaBase, color: cRune, pos: [0, 0.05, 0.22], scale: [0.22, 0.10, 0.22] },
+        ]),
+      );
+      this.boomerangT1Mesh = this.createInstanced(t1Geo, solidVertColorMat, MAX_BOOMERANGS, 0);
+
+      const t2Geo = this.trackGeo(
+        mergeVertexColorParts([
+          { geo: boomerangWingGeo, color: cBody },
+          { geo: boomerangTrimGeo, color: cEdge, pos: [0, 0.015, 0] },
+          { geo: octaBase, color: cRune, pos: [0, 0.05, 0.22], scale: [0.22, 0.10, 0.22] },
+          { geo: boomerangTrimGeo, color: cRune, pos: [0, 0.04, 0], scale: [1.04, 1.18, 1.04] },
+        ]),
+      );
+      this.boomerangT2Mesh = this.createInstanced(t2Geo, solidVertColorMat, MAX_BOOMERANGS, 0);
+
+      const chakramParts: MergePartSpec[] = [
+        { geo: chakramGeo, color: cChakram },
+        { geo: octaBase, color: cGold, scale: [0.30, 0.18, 0.30] },
+      ];
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        chakramParts.push({
+          geo: ritoFeatherGeo,
+          color: cWhite,
+          pos: [Math.cos(a) * 1.48, 0.06, Math.sin(a) * 1.48],
+          rot: [0, -a + Math.PI * 0.5, 0],
+          scale: [0.42, 0.42, 0.56],
+        });
+      }
+      const t3Geo = this.trackGeo(mergeVertexColorParts(chakramParts));
+      this.chakramT3Mesh = this.createInstanced(t3Geo, solidVertColorMat, MAX_BOOMERANGS, 0);
+    }
+
+    // 4c. Batched Dynamic Boomerang Ribbon Trail BufferGeometry (1 draw call for all 20 trails!)
+    {
+      const vertsPerTrail = MAX_BOOMERANG_TRAIL_SEGS * 2;
+      const totalVerts = MAX_BOOMERANGS * vertsPerTrail;
+      const positions = new Float32Array(totalVerts * 3);
+      const uvs = new Float32Array(totalVerts * 2);
+      const edgeColors = new Float32Array(totalVerts * 3);
+      const coreColors = new Float32Array(totalVerts * 3);
+      const params = new Float32Array(totalVerts * 2);
+      const indices: number[] = [];
+
+      for (let t = 0; t < MAX_BOOMERANGS; t++) {
+        const vBase = t * vertsPerTrail;
+        for (let i = 0; i < MAX_BOOMERANG_TRAIL_SEGS; i++) {
+          const u = i / (MAX_BOOMERANG_TRAIL_SEGS - 1);
+          const uvIdx = (vBase + i * 2) * 2;
+          uvs[uvIdx + 0] = u;
+          uvs[uvIdx + 1] = 0;
+          uvs[uvIdx + 2] = u;
+          uvs[uvIdx + 3] = 1;
+          if (i < MAX_BOOMERANG_TRAIL_SEGS - 1) {
+            const b = vBase + i * 2;
+            indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+          }
+        }
+      }
+
+      const trailGeo = this.trackGeo(new THREE.BufferGeometry());
+      this.trailPosAttr = new THREE.BufferAttribute(positions, 3);
+      this.trailPosAttr.setUsage(THREE.DynamicDrawUsage);
+      this.trailEdgeAttr = new THREE.BufferAttribute(edgeColors, 3);
+      this.trailEdgeAttr.setUsage(THREE.DynamicDrawUsage);
+      this.trailCoreAttr = new THREE.BufferAttribute(coreColors, 3);
+      this.trailCoreAttr.setUsage(THREE.DynamicDrawUsage);
+      this.trailParamsAttr = new THREE.BufferAttribute(params, 2);
+      this.trailParamsAttr.setUsage(THREE.DynamicDrawUsage);
+
+      trailGeo.setAttribute('position', this.trailPosAttr);
+      trailGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      trailGeo.setAttribute('aEdgeColor', this.trailEdgeAttr);
+      trailGeo.setAttribute('aCoreColor', this.trailCoreAttr);
+      trailGeo.setAttribute('aParams', this.trailParamsAttr);
+      trailGeo.setIndex(indices);
+      trailGeo.setDrawRange(0, 0);
+
+      const trailMat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: { uNoiseTex: { value: this.energyNoiseTex } },
+          vertexShader: BATCHED_RIBBON_TRAIL_VERT,
+          fragmentShader: BATCHED_RIBBON_TRAIL_FRAG,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          toneMapped: false,
+        }),
+      );
+      this.boomerangTrailMesh = new THREE.Mesh(trailGeo, trailMat);
+      this.boomerangTrailMesh.frustumCulled = false;
+      this.boomerangTrailMesh.visible = false;
+      this.boomerangTrailMesh.renderOrder = 3;
+      this.scene.add(this.boomerangTrailMesh);
+    }
+
+    // 4d. Sheikah Bombs T1, T2, T3 (1 draw call for active tier!)
+    {
+      const cShell = new THREE.Color(0x104d78);
+      const cShellEvo = new THREE.Color(0x3a261e);
+      const cCageCyan = createHdrColor(0x4cf0ff, 1.95);
+      const cCageOrange = createHdrColor(0xff842a, 2.05);
+      const cWhite = createHdrColor(0xeefbff, 2.05);
+      const cGold = createHdrColor(0xffdc4d, 1.75);
+
+      const buildBombGeo = (tier: WeaponTier): THREE.BufferGeometry => {
+        const cs = tier === 3 ? 1.22 : tier === 2 ? 1.08 : 1.0;
+        const parts: MergePartSpec[] = [
+          { geo: bombCoreGeo, color: tier === 3 ? cShellEvo : cShell, scale: [cs, cs, cs] },
+          { geo: bombCageGeo, color: tier === 3 ? cCageOrange : cCageCyan, scale: [cs, cs, cs] },
+          {
+            geo: octaBase,
+            color: tier === 3 ? cGold : cWhite,
+            pos: [0, 0.56 * cs, 0],
+            scale: [0.14 * cs, 0.22 * cs, 0.14 * cs],
+          },
+        ];
+        if (tier >= 2) {
+          parts.push({
+            geo: bombCageGeo,
+            color: tier === 3 ? cCageCyan : cWhite,
+            rot: [Math.PI * 0.25, Math.PI * 0.25, 0],
+            scale: [cs * 1.08, cs * 1.08, cs * 1.08],
+          });
+        }
+        return this.trackGeo(mergeVertexColorParts(parts));
+      };
+
+      this.bombT1Mesh = this.createInstanced(buildBombGeo(1), solidVertColorMat, MAX_BOMBS, 0);
+      this.bombT2Mesh = this.createInstanced(buildBombGeo(2), solidVertColorMat, MAX_BOMBS, 0);
+      this.bombT3Mesh = this.createInstanced(buildBombGeo(3), solidVertColorMat, MAX_BOMBS, 0);
+    }
+
+    // 4e. Spirit Orbiters T1, T2 & Guardian Sentinels T3 (1 draw call for active tier!)
+    {
+      const cStone = new THREE.Color(0x263842);
+      const cTrim = createHdrColor(0xffd447, 1.68);
+      const cAccent = createHdrColor(0xff822e, 1.95);
+      const cWhite = createHdrColor(0xeefbff, 2.05);
+
+      const buildPrismGeo = (boost: number): THREE.BufferGeometry =>
+        this.trackGeo(
+          mergeVertexColorParts([
+            { geo: sheikahPrismGeo, color: createHdrColor(0x2ec8f0, boost), alpha: 0.86, scale: [0.46, 0.62, 0.28] },
+            { geo: sheikahPrismGeo, color: cStone, alpha: 1.0, scale: [0.32, 0.44, 0.34] },
+            { geo: octaBase, color: cTrim, alpha: 1.0, pos: [0, 0.44, 0], scale: [0.14, 0.20, 0.14] },
+          ]),
+        );
+
+      this.orbiterT1Mesh = this.createInstanced(buildPrismGeo(1.20), orbiterPrismMat, MAX_ORBITERS, 0);
+      this.orbiterT2Mesh = this.createInstanced(buildPrismGeo(1.45), orbiterPrismMat, MAX_ORBITERS, 0);
+
+      const guardGeo = this.trackGeo(
+        mergeVertexColorParts([
+          { geo: guardianTurretGeo, color: cStone, scale: [0.56, 0.60, 0.56] },
+          { geo: thinRingBase, color: cAccent, pos: [0, -0.14, 0], scale: [0.54, 1, 0.54] },
+          { geo: octaBase, color: cWhite, pos: [0, 0.08, 0.34], scale: [0.18, 0.18, 0.22] },
+        ]),
+      );
+      this.guardianT3Mesh = this.createInstanced(guardGeo, solidVertColorMat, MAX_ORBITERS, 0);
+    }
+
+    // 4f. Whirlwind Helical Vortex Ribbons (outer + inner = 2 draw calls for ALL active cyclones!)
+    {
+      const makeVortexMesh = (geo: THREE.BufferGeometry) => {
+        const tracked = this.trackGeo(geo);
+        const baseAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_WHIRLWINDS * 3), 3);
+        const crestAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_WHIRLWINDS * 3), 3);
+        const paramsAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_WHIRLWINDS * 3), 3);
+        baseAttr.setUsage(THREE.DynamicDrawUsage);
+        crestAttr.setUsage(THREE.DynamicDrawUsage);
+        paramsAttr.setUsage(THREE.DynamicDrawUsage);
+        tracked.setAttribute('aBaseColor', baseAttr);
+        tracked.setAttribute('aCrestColor', crestAttr);
+        tracked.setAttribute('aParams', paramsAttr);
+        const mat = this.trackMat(
+          new THREE.ShaderMaterial({
+            uniforms: { uNoiseTex: { value: this.energyNoiseTex } },
+            vertexShader: INSTANCED_VORTEX_VERT,
+            fragmentShader: INSTANCED_VORTEX_FRAG,
+            transparent: true,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+            toneMapped: false,
+          }),
+        );
+        const mesh = this.createInstanced(tracked, mat, MAX_WHIRLWINDS, 4);
+        return { mesh, baseAttr, crestAttr, paramsAttr };
+      };
+
+      const wo = makeVortexMesh(helicalOuterGeo);
+      this.whirlwindOuterMesh = wo.mesh;
+      this.wwOuterBaseAttr = wo.baseAttr;
+      this.wwOuterCrestAttr = wo.crestAttr;
+      this.wwOuterParamsAttr = wo.paramsAttr;
+
+      const wi = makeVortexMesh(helicalInnerGeo);
+      this.whirlwindInnerMesh = wi.mesh;
+      this.wwInnerBaseAttr = wi.baseAttr;
+      this.wwInnerCrestAttr = wi.crestAttr;
+      this.wwInnerParamsAttr = wi.paramsAttr;
+    }
+
+    // 4g. Instanced Korok Leaves & Glowing Rito Feathers (orbiting + aftermath: 2 draw calls!)
+    {
+      const lGeo = this.trackGeo(korokLeafGeo);
+      this.leafColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_LEAVES * 4), 4);
+      this.leafColorAttr.setUsage(THREE.DynamicDrawUsage);
+      lGeo.setAttribute('aColorAlpha', this.leafColorAttr);
+      const lMat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: { uMaxHdr: { value: 1.0 } },
+          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
+          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          transparent: false,
+          depthWrite: true,
+          side: THREE.DoubleSide,
+          toneMapped: false,
+        }),
+      );
+      this.leafMesh = this.createInstanced(lGeo, lMat, MAX_LEAVES, 0);
+
+      const fGeo = this.trackGeo(ritoFeatherGeo);
+      this.featherColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_FEATHERS * 4), 4);
+      this.featherColorAttr.setUsage(THREE.DynamicDrawUsage);
+      fGeo.setAttribute('aColorAlpha', this.featherColorAttr);
+      const fMat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: { uMaxHdr: { value: 3.5 } },
+          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
+          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          transparent: false,
+          depthWrite: true,
+          side: THREE.DoubleSide,
+          toneMapped: false,
+        }),
+      );
+      this.featherMesh = this.createInstanced(fGeo, fMat, MAX_FEATHERS, 0);
+    }
+
+    // Dispose temporary source geometries already baked/cloned into instanced pools
+    waveBladeGeo.dispose();
+    waveRimGeo.dispose();
+    boomerangWingGeo.dispose();
+    boomerangTrimGeo.dispose();
+    chakramGeo.dispose();
+    bombCoreGeo.dispose();
+    bombCageGeo.dispose();
+    sheikahPrismGeo.dispose();
+    guardianTurretGeo.dispose();
+    groundQuadBase.dispose();
+    sphereBase.dispose();
+    thinRingBase.dispose();
+    octaBase.dispose();
+    cylinderBase.dispose();
+    billboardQuadBase.dispose();
+
+    // 5. Pre-allocate ALL fixed transient pools (0 runtime allocations during combat!)
+    for (let i = 0; i < MAX_STARS; i++) {
+      this.stars.push({
+        active: false, age: 0, maxAge: 0.2,
+        x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, dragY: 0,
+        r: 1, g: 1, b: 1, baseOpacity: 1,
+        scaleX0: 1, scaleY0: 1, scaleX1: 1, scaleY1: 1,
+        rot: 0, rotSpeed: 0, mode: 0, hopBaseX: 0, hopPhase: 0,
+      });
+    }
+    for (let i = 0; i < MAX_SMOKES; i++) {
+      this.smokes.push({
+        active: false, age: 0, maxAge: 0.6, delay: 0,
+        x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+        dragXZ: 0, dragY: 0, liftY: 0,
+        r: 1, g: 1, b: 1, peakOpacity: 0.5,
+        startScale: 0.5, endScale: 1.0, rot: 0, rotSpeed: 0, fadeMode: 0,
+      });
+    }
+    for (let i = 0; i < MAX_SHARDS; i++) {
+      this.shards.push({
+        active: false, age: 0, maxAge: 0.3,
+        x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, gravity: 9.5,
+        sx: 0.1, sy: 0.2, sz: 0.1, rx: 0, ry: 0, rz: 0, spinX: 0, spinZ: 0,
+        r: 1, g: 1, b: 1, baseOpacity: 1, shrinkRate: 0, minY: 0,
+      });
+    }
+    for (let i = 0; i < MAX_BOLT_SEGS; i++) {
+      this.bolts.push({
+        active: false, age: 0, maxAge: 0.3, isGlow: false,
+        x: 0, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1,
+        radius0: 0.1, radius1: 0.1, length: 1,
+        r: 1, g: 1, b: 1, baseOpacity: 1, fadeMult: 1,
+        flickerFreq: 0, flickerThresh: -2, flickerLow: 1,
+      });
+    }
+    for (let i = 0; i < MAX_SLASH_ARCS; i++) {
+      this.slashes.push({
+        active: false, isSpin: false, age: 0, maxAge: 0.24,
+        x: 0, y: 0, z: 0, radius: 3, startYaw: 0, sweepDelta: 1, rollZ: 0,
+        extraYawDelta: 0, scaleMult: 1, scaleStart: 0.86, scaleGrow: 0.24, progressMult: 1,
+        fillR: 0, fillG: 0, fillB: 0, edgeR: 0, edgeG: 0, edgeB: 0, coreR: 0, coreG: 0, coreB: 0,
+        baseOpacity: 0.9,
+      });
+    }
+    for (let i = 0; i < MAX_SHOCKWAVES; i++) {
+      this.shockwaves.push({
+        active: false, age: 0, maxAge: 0.4, delay: 0,
+        x: 0, y: 0, z: 0, scale: 3,
+        outerR: 0, outerG: 0, outerB: 0, coreR: 0, coreG: 0, coreB: 0,
+        baseOpacity: 0.9, thickness: 0.15, easePow: 2.2,
+      });
+    }
+    for (let i = 0; i < MAX_RUNE_DECALS; i++) {
+      this.runeDecals.push({
+        active: false, age: 0, maxAge: 1,
+        x: 0, y: 0, z: 0, yaw: 0, rotSpeed: 0, scale0: 1, scale1: 1,
+        r: 1, g: 1, b: 1, baseOpacity: 0.7, mode: 0,
+      });
+    }
+    for (let i = 0; i < MAX_CHAR_DECALS; i++) {
+      this.charDecals.push({
+        active: false, age: 0, maxAge: 1.35,
+        x: 0, y: 0, z: 0, scale: 2, baseOpacity: 0.48,
+      });
+    }
+    for (let i = 0; i < MAX_THIN_RINGS; i++) {
+      this.thinRings.push({
+        active: false, age: 0, maxAge: 0.2,
+        x: 0, y: 0, z: 0, scale0: 0.3, scale1: 1.2,
+        r: 1, g: 1, b: 1, baseOpacity: 0.8, easeOut: true,
+      });
+    }
+    for (let i = 0; i < MAX_CORES; i++) {
+      this.coreSpheres.push({
+        active: false, isPlasma: false, age: 0, maxAge: 0.3,
+        x: 0, y: 0, z: 0, r0: 0.35, r1: 2.0, ySquash: 0.88,
+        r: 1, g: 1, b: 1, baseOpacity: 1, fadeMult: 1.2,
+      });
+    }
+    for (let i = 0; i < 64; i++) {
+      this.leaves.push({
+        active: false, isFeather: false, age: 0, maxAge: 0.48,
+        x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+        rx: 0, ry: 0, rz: 0, spin: 0, baseScale: 0.35,
+        r: 1, g: 1, b: 1,
+      });
+    }
+  }
+
+  private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
+    this.ownedGeos.push(g);
+    return g;
+  }
+
+  private trackMat<T extends THREE.Material>(m: T): T {
+    this.ownedMats.push(m);
+    return m;
+  }
+
+  private createInstanced(
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    capacity: number,
+    renderOrder: number,
+  ): THREE.InstancedMesh {
+    const mesh = new THREE.InstancedMesh(geo, mat, capacity);
+    mesh.count = 0;
+    mesh.visible = false;
+    mesh.frustumCulled = false;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    if (renderOrder > 0) mesh.renderOrder = renderOrder;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(mesh);
+    return mesh;
   }
 
   // ===========================================================================
-  // SHARED MATERIAL FACTORIES
+  // PER-FRAME PROJECTILE SUBMISSION API (Called by WeaponManager)
   // ===========================================================================
 
-  private createSlashArcMaterial(
-    fillHex: number,
-    edgeHex: number,
-    coreHex: number,
-    edgeBoost: number,
-    opacity: number,
-  ): THREE.ShaderMaterial {
-    return new THREE.ShaderMaterial({
-      uniforms: {
-        uNoiseTex: { value: this.energyNoiseTex },
-        uFillColor: { value: createHdrColor(fillHex, 0.78) },
-        uEdgeColor: { value: createHdrColor(edgeHex, edgeBoost) },
-        uCoreColor: { value: createHdrColor(coreHex, Math.min(3.1, edgeBoost * 1.25)) },
-        uOpacity: { value: opacity },
-        uProgress: { value: 0 },
-      },
-      vertexShader: COMMON_VERT,
-      fragmentShader: SLASH_ARC_FRAG,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
+  public beginFrame(): void {
+    this.starFrameCount = 0;
+    this.runeDecalFrameCount = 0;
+    this.thinRingFrameCount = 0;
+    this.orbiterTrailFrameCount = 0;
+    this.skywardWaveFrameCount = 0;
+    this.boomerangT1Count = 0;
+    this.boomerangT2Count = 0;
+    this.chakramT3Count = 0;
+    this.trailFrameCount = 0;
+    this.bombT1Count = 0;
+    this.bombT2Count = 0;
+    this.bombT3Count = 0;
+    this.orbiterT1Count = 0;
+    this.orbiterT2Count = 0;
+    this.guardianT3Count = 0;
+    this.wwOuterCount = 0;
+    this.wwInnerCount = 0;
+    this.leafFrameCount = 0;
+    this.featherFrameCount = 0;
   }
 
-  private createShockwaveMaterial(
-    outerHex: number,
-    coreHex: number,
-    outerBoost: number,
-    coreBoost: number,
-    thickness: number,
-  ): THREE.ShaderMaterial {
-    return new THREE.ShaderMaterial({
-      uniforms: {
-        uNoiseTex: { value: this.energyNoiseTex },
-        uOuterColor: { value: createHdrColor(outerHex, outerBoost) },
-        uCoreColor: { value: createHdrColor(coreHex, coreBoost) },
-        uProgress: { value: 0 },
-        uOpacity: { value: 0.95 },
-        uThickness: { value: thickness },
-      },
-      vertexShader: COMMON_VERT,
-      fragmentShader: SHOCKWAVE_RING_FRAG,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
+  public submitSkywardWave(pos: THREE.Vector3, yaw: number, scale: number): void {
+    if (this.skywardWaveFrameCount >= MAX_SKYWARD_WAVES) return;
+    TMP_EULER.set(0, yaw, 0);
+    TMP_QUAT.setFromEuler(TMP_EULER);
+    TMP_SCALE.set(scale, 1, scale);
+    TMP_MAT4.compose(pos, TMP_QUAT, TMP_SCALE);
+    this.skywardWaveMesh.setMatrixAt(this.skywardWaveFrameCount++, TMP_MAT4);
   }
 
-  private createVortexRibbonMaterial(
-    baseHex: number,
-    crestHex: number,
-    crestBoost: number,
-    speed: number,
-  ): THREE.ShaderMaterial {
-    return new THREE.ShaderMaterial({
-      uniforms: {
-        uNoiseTex: { value: this.energyNoiseTex },
-        uBaseColor: { value: createHdrColor(baseHex, 0.88) },
-        uCrestColor: { value: createHdrColor(crestHex, crestBoost) },
-        uTime: { value: 0 },
-        uSpeed: { value: speed },
-        uOpacity: { value: 0.85 },
-      },
-      vertexShader: COMMON_VERT,
-      fragmentShader: VORTEX_RIBBON_FRAG,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
+  public submitBoomerang(tier: WeaponTier, pos: THREE.Vector3, yaw: number, scale: number): void {
+    TMP_EULER.set(0, yaw, 0);
+    TMP_QUAT.setFromEuler(TMP_EULER);
+    TMP_SCALE.set(scale, scale, scale);
+    TMP_MAT4.compose(pos, TMP_QUAT, TMP_SCALE);
+
+    if (tier === 1) {
+      if (this.boomerangT1Count < MAX_BOOMERANGS) {
+        this.boomerangT1Mesh.setMatrixAt(this.boomerangT1Count++, TMP_MAT4);
+      }
+    } else if (tier === 2) {
+      if (this.boomerangT2Count < MAX_BOOMERANGS) {
+        this.boomerangT2Mesh.setMatrixAt(this.boomerangT2Count++, TMP_MAT4);
+      }
+      // Tier 2 glowing cyan spin halo via shared thinRingMesh
+      this.pushThinRing(
+        pos.x, pos.y, pos.z, 0, 1.06 * scale,
+        this.colCyanGlow.r, this.colCyanGlow.g, this.colCyanGlow.b, 0.82,
+      );
+    } else {
+      if (this.chakramT3Count < MAX_BOOMERANGS) {
+        this.chakramT3Mesh.setMatrixAt(this.chakramT3Count++, TMP_MAT4);
+      }
+      // Tier 3 blazing gold halo & inner cyan rune ring via shared thinRingMesh
+      this.pushThinRing(
+        pos.x, pos.y + 0.02 * scale, pos.z, 0, 1.36 * scale,
+        this.colChakramGold.r, this.colChakramGold.g, this.colChakramGold.b, 0.72,
+      );
+      this.pushThinRing(
+        pos.x, pos.y + 0.04 * scale, pos.z, 0, 0.72 * scale,
+        this.colCyanGlow.r, this.colCyanGlow.g, this.colCyanGlow.b, 0.82,
+      );
+    }
   }
 
-  private createStarSprite(colorHex: number, boost: number, scale: number, opacity = 0.95): {
-    sprite: THREE.Sprite;
-    mat: THREE.SpriteMaterial;
-  } {
-    const mat = new THREE.SpriteMaterial({
-      map: this.starGlintTex,
-      color: createHdrColor(colorHex, boost),
-      transparent: true,
-      opacity,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-    const sprite = new THREE.Sprite(mat);
-    sprite.scale.set(scale, scale, 1);
-    return { sprite, mat };
+  public submitBoomerangTrail(
+    histX: Float32Array,
+    histY: Float32Array,
+    histZ: Float32Array,
+    histPx: Float32Array,
+    histPz: Float32Array,
+    halfWidth: number,
+    tier: WeaponTier,
+    time: number,
+  ): void {
+    if (this.trailFrameCount >= MAX_BOOMERANGS) return;
+    const tIdx = this.trailFrameCount++;
+    const segCount = MAX_BOOMERANG_TRAIL_SEGS;
+    const vBase = tIdx * segCount * 2;
+
+    const posArr = this.trailPosAttr.array as Float32Array;
+    const edgeArr = this.trailEdgeAttr.array as Float32Array;
+    const coreArr = this.trailCoreAttr.array as Float32Array;
+    const paramArr = this.trailParamsAttr.array as Float32Array;
+
+    const eCol = tier === 3 ? this.colTrailEdgeT3 : tier === 2 ? this.colTrailEdgeT2 : this.colTrailEdgeT1;
+    const cCol = tier === 3 ? this.colTrailCoreT3 : tier === 2 ? this.colTrailCoreT2 : this.colTrailCoreT1;
+    const opacity = tier === 3 ? 0.85 : tier === 2 ? 0.74 : 0.62;
+
+    for (let i = 0; i < segCount; i++) {
+      const u = i / (segCount - 1);
+      const w = halfWidth * (0.15 + 0.85 * u);
+      const px = histPx[i] * w;
+      const pz = histPz[i] * w;
+      const v0 = vBase + i * 2;
+      const p3 = v0 * 3;
+      const p2 = v0 * 2;
+
+      posArr[p3 + 0] = histX[i] - px;
+      posArr[p3 + 1] = histY[i];
+      posArr[p3 + 2] = histZ[i] - pz;
+      posArr[p3 + 3] = histX[i] + px;
+      posArr[p3 + 4] = histY[i];
+      posArr[p3 + 5] = histZ[i] + pz;
+
+      edgeArr[p3 + 0] = eCol.r;
+      edgeArr[p3 + 1] = eCol.g;
+      edgeArr[p3 + 2] = eCol.b;
+      edgeArr[p3 + 3] = eCol.r;
+      edgeArr[p3 + 4] = eCol.g;
+      edgeArr[p3 + 5] = eCol.b;
+
+      coreArr[p3 + 0] = cCol.r;
+      coreArr[p3 + 1] = cCol.g;
+      coreArr[p3 + 2] = cCol.b;
+      coreArr[p3 + 3] = cCol.r;
+      coreArr[p3 + 4] = cCol.g;
+      coreArr[p3 + 5] = cCol.b;
+
+      paramArr[p2 + 0] = time;
+      paramArr[p2 + 1] = opacity;
+      paramArr[p2 + 2] = time;
+      paramArr[p2 + 3] = opacity;
+    }
   }
 
-  public createSheikahRuneDecal(colorHex: number, boost: number, opacity: number): {
-    mesh: THREE.Mesh;
-    mat: THREE.MeshBasicMaterial;
-  } {
-    const mat = new THREE.MeshBasicMaterial({
-      map: this.sheikahRuneTex,
-      color: createHdrColor(colorHex, boost),
-      transparent: true,
-      opacity,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-    const mesh = new THREE.Mesh(this.groundQuadGeo, mat);
-    return { mesh, mat };
+  public submitBomb(
+    tier: WeaponTier,
+    x: number,
+    y: number,
+    z: number,
+    rotX: number,
+    rotY: number,
+    scaleX: number,
+    scaleY: number,
+    scaleZ: number,
+    pulseScale: number,
+    pulseOpacity: number,
+    pulseRot: number,
+    targetX: number,
+    targetY: number,
+    targetZ: number,
+    runeYaw: number,
+    runeScale: number,
+    runeOpacity: number,
+    chargeScale: number,
+    chargeOpacity: number,
+  ): void {
+    TMP_POS.set(x, y, z);
+    TMP_EULER.set(rotX, rotY, 0);
+    TMP_QUAT.setFromEuler(TMP_EULER);
+    TMP_SCALE.set(scaleX, scaleY, scaleZ);
+    TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+
+    if (tier === 1) {
+      if (this.bombT1Count < MAX_BOMBS) this.bombT1Mesh.setMatrixAt(this.bombT1Count++, TMP_MAT4);
+    } else if (tier === 2) {
+      if (this.bombT2Count < MAX_BOMBS) this.bombT2Mesh.setMatrixAt(this.bombT2Count++, TMP_MAT4);
+    } else {
+      if (this.bombT3Count < MAX_BOMBS) this.bombT3Mesh.setMatrixAt(this.bombT3Count++, TMP_MAT4);
+    }
+
+    // Glowing equator energy band around bomb
+    const coreScale = tier === 3 ? 1.22 : tier === 2 ? 1.08 : 1.0;
+    const bandCol = tier === 3 ? this.colOrangeGlow : this.colCyanGlow;
+    if (this.thinRingFrameCount < MAX_THIN_RINGS) {
+      const idx = this.thinRingFrameCount++;
+      TMP_SCALE.set(0.68 * coreScale * scaleX, scaleY, 0.68 * coreScale * scaleZ);
+      TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+      this.thinRingMesh.setMatrixAt(idx, TMP_MAT4);
+      this.thinRingColorAttr.setXYZW(idx, bandCol.r, bandCol.g, bandCol.b, tier === 3 ? 0.88 : 0.82);
+    }
+
+    // Priming flash star pulse on bomb rune core
+    if (pulseOpacity > 0.01 && pulseScale > 0.02) {
+      const c = setHdrRgb(tier === 3 ? 0xff9838 : 0x62f4ff, 2.6);
+      this.pushStar(x, y, z, pulseScale, pulseScale, pulseRot, c.r, c.g, c.b, pulseOpacity);
+    }
+
+    // Ground landing Sheikah rune reticle
+    if (runeOpacity > 0.01) {
+      const rc = setHdrRgb(tier === 3 ? 0xff9436 : 0x38e8ff, 1.55);
+      this.pushRuneDecal(targetX, targetY + 0.14, targetZ, 0, runeYaw, runeScale, rc.r, rc.g, rc.b, runeOpacity);
+    }
+
+    // Inward-collapsing anticipation charge ring
+    if (chargeOpacity > 0.01) {
+      const cc = setHdrRgb(tier === 3 ? 0xffe46b : 0x9cf8ff, 2.15);
+      this.pushThinRing(targetX, targetY + 0.18, targetZ, 0, chargeScale, cc.r, cc.g, cc.b, chargeOpacity);
+    }
+  }
+
+  public submitOrbiter(
+    tier: WeaponTier,
+    index: number,
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    scale: number,
+    runeHaloYaw: number,
+    trailProgress: number,
+  ): void {
+    TMP_POS.set(x, y, z);
+    TMP_EULER.set(0, yaw, 0);
+    TMP_QUAT.setFromEuler(TMP_EULER);
+    TMP_SCALE.set(scale, scale, scale);
+    TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+
+    if (tier === 1) {
+      if (this.orbiterT1Count < MAX_ORBITERS) this.orbiterT1Mesh.setMatrixAt(this.orbiterT1Count++, TMP_MAT4);
+    } else if (tier === 2) {
+      if (this.orbiterT2Count < MAX_ORBITERS) this.orbiterT2Mesh.setMatrixAt(this.orbiterT2Count++, TMP_MAT4);
+      // Tier 2 rotating vertical cyan Sheikah rune halo
+      const rc = setHdrRgb(0x4cf0ff, 1.85);
+      this.pushRuneDecal(x, y, z, Math.PI * 0.5, yaw + runeHaloYaw, 0.56 * scale, rc.r, rc.g, rc.b, 0.82);
+    } else {
+      if (this.guardianT3Count < MAX_ORBITERS) this.guardianT3Mesh.setMatrixAt(this.guardianT3Count++, TMP_MAT4);
+      // Tier 3 rotating horizontal champion-tinted Sheikah halo beneath turret
+      const orbColor = CHAMPION_COLORS[index % 4];
+      const rc = setHdrRgb(orbColor, 1.95);
+      this.pushRuneDecal(x, y - 0.26 * scale, z, 0, yaw + runeHaloYaw, 0.68 * scale, rc.r, rc.g, rc.b, 0.85);
+    }
+
+    // Curved trailing light arc behind the orbiter
+    if (this.orbiterTrailFrameCount < MAX_ORBITER_TRAILS) {
+      const idx = this.orbiterTrailFrameCount++;
+      const trailScale = (tier === 3 ? 1.18 : tier === 2 ? 1.04 : 0.92) * scale;
+      TMP_POS.set(x, y, z);
+      TMP_EULER.set(0, yaw + Math.PI * 0.5, 0);
+      TMP_QUAT.setFromEuler(TMP_EULER);
+      TMP_SCALE.set(trailScale, scale, trailScale);
+      TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+      this.orbiterTrailMesh.setMatrixAt(idx, TMP_MAT4);
+
+      const edgeBoost = tier === 3 ? 1.95 : 1.55;
+      const fill = setHdrRgb(tier === 3 ? 0xff9838 : 0x2ec8ff, 0.78);
+      this.orbTrailFillAttr.setXYZ(idx, fill.r, fill.g, fill.b);
+      const edge = setHdrRgb(tier === 3 ? 0x52f2ff : 0x80f8ff, edgeBoost);
+      this.orbTrailEdgeAttr.setXYZ(idx, edge.r, edge.g, edge.b);
+      const core = setHdrRgb(0xffffff, Math.min(3.1, edgeBoost * 1.25));
+      this.orbTrailCoreAttr.setXYZ(idx, core.r, core.g, core.b);
+      this.orbTrailParamsAttr.setXY(idx, trailProgress, tier === 3 ? 0.72 : tier === 2 ? 0.60 : 0.48);
+    }
+  }
+
+  public submitWhirlwind(
+    tier: WeaponTier,
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    lifeScale: number,
+    outerYaw: number,
+    innerYaw: number,
+    leafOrbitYaw: number,
+    elapsed: number,
+  ): void {
+    const height = tier === 3 ? 4.5 : tier === 2 ? 3.5 : 2.9;
+
+    // 1. Outer helical vortex ribbon
+    if (this.wwOuterCount < MAX_WHIRLWINDS) {
+      const idx = this.wwOuterCount++;
+      TMP_POS.set(x, y, z);
+      TMP_EULER.set(0, outerYaw, 0);
+      TMP_QUAT.setFromEuler(TMP_EULER);
+      TMP_SCALE.set(radius * 0.92 * lifeScale, height * lifeScale, radius * 0.92 * lifeScale);
+      TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+      this.whirlwindOuterMesh.setMatrixAt(idx, TMP_MAT4);
+
+      const base = setHdrRgb(tier === 3 ? 0x20d8c8 : tier === 2 ? 0x32d692 : 0x38c978, 0.88);
+      this.wwOuterBaseAttr.setXYZ(idx, base.r, base.g, base.b);
+      const crest = setHdrRgb(
+        tier === 3 ? 0x9cffef : tier === 2 ? 0x8effca : 0x9ef5b8,
+        tier === 3 ? 1.95 : 1.55,
+      );
+      this.wwOuterCrestAttr.setXYZ(idx, crest.r, crest.g, crest.b);
+      this.wwOuterParamsAttr.setXYZ(idx, elapsed, tier === 3 ? 2.6 : 1.9, 0.84 * lifeScale);
+    }
+
+    // 2. Tier 2/3 inner counter-rotating ribbon helix
+    if (tier >= 2 && this.wwInnerCount < MAX_WHIRLWINDS) {
+      const idx = this.wwInnerCount++;
+      TMP_POS.set(x, y, z);
+      TMP_EULER.set(0, innerYaw, 0);
+      TMP_QUAT.setFromEuler(TMP_EULER);
+      TMP_SCALE.set(radius * 0.86 * lifeScale, height * 0.96 * lifeScale, radius * 0.86 * lifeScale);
+      TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+      this.whirlwindInnerMesh.setMatrixAt(idx, TMP_MAT4);
+
+      const base = setHdrRgb(tier === 3 ? 0x36f2e2 : 0x52e8b4, 0.88);
+      this.wwInnerBaseAttr.setXYZ(idx, base.r, base.g, base.b);
+      const crest = setHdrRgb(tier === 3 ? 0xe0fffc : 0xc2ffe6, tier === 3 ? 2.10 : 1.65);
+      this.wwInnerCrestAttr.setXYZ(idx, crest.r, crest.g, crest.b);
+      this.wwInnerParamsAttr.setXYZ(idx, elapsed, tier === 3 ? -3.1 : -2.3, 0.78 * lifeScale);
+    }
+
+    // 3. Crisp ground updraft wind ring
+    const ringCol = tier === 3 ? this.colCyanGlow : this.colEmeraldGlow;
+    this.pushThinRing(
+      x, y + 0.14 * lifeScale, z, 0, radius * 0.94 * lifeScale,
+      ringCol.r, ringCol.g, ringCol.b, tier === 3 ? 0.82 : 0.76,
+    );
+
+    // 4. Orbiting fluttering Korok leaves & glowing Rito feathers via shared InstancedMeshes!
+    const leafCount = tier === 3 ? 14 : tier === 2 ? 12 : 9;
+    const leafBaseScale = (tier === 3 ? 0.48 : tier === 2 ? 0.38 : 0.32) * lifeScale;
+    const cosO = Math.cos(leafOrbitYaw);
+    const sinO = Math.sin(leafOrbitYaw);
+
+    for (let i = 0; i < leafCount; i++) {
+      const f = i / leafCount;
+      const a = f * Math.PI * 4.2;
+      const ly = (0.35 + f * (height - 0.35)) * lifeScale;
+      const r = radius * (0.38 + f * 0.64) * lifeScale;
+      const lx = Math.cos(a) * r;
+      const lz = Math.sin(a) * r;
+      // Rotate local (lx, lz) by leafOrbitYaw around Y
+      const wx = x + lx * cosO + lz * sinO;
+      const wz = z - lx * sinO + lz * cosO;
+
+      TMP_POS.set(wx, y + ly, wz);
+      TMP_EULER.set(0.5 + f * 1.1, leafOrbitYaw - a, 0.35);
+      TMP_QUAT.setFromEuler(TMP_EULER);
+      TMP_SCALE.set(leafBaseScale, leafBaseScale, leafBaseScale);
+      TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+
+      const useFeather = tier === 3 && i % 2 === 0;
+      if (useFeather) {
+        if (this.featherFrameCount < MAX_FEATHERS) {
+          const idx = this.featherFrameCount++;
+          const col = i % 4 === 0 ? this.colFeatherWhite : this.colFeatherTurq;
+          this.featherMesh.setMatrixAt(idx, TMP_MAT4);
+          this.featherColorAttr.setXYZW(idx, col.r, col.g, col.b, 1.0);
+        }
+      } else if (this.leafFrameCount < MAX_LEAVES) {
+        const idx = this.leafFrameCount++;
+        const col = i % 2 === 0 ? this.colLeafGreen : this.colLeafMint;
+        this.leafMesh.setMatrixAt(idx, TMP_MAT4);
+        this.leafColorAttr.setXYZW(idx, col.r, col.g, col.b, 1.0);
+      }
+    }
   }
 
   // ===========================================================================
-  // 1. BROADSWORD / SKYWARD MASTER BLADE
-  //    Anticipation: blade-socket glint flash (~0.06s)
-  //    Impact: razor-sharp crescent slash ribbon + directional impact spark streak
-  //    Aftermath: drifting sword-edge embers/motes along the arc
-  //    Tiers: Lv 1-3 single cyan arc | Lv 4-7 twin layered crescent shimmer | Evo golden-cyan Master Blade + beam wave
+  // 1. BROADSWORD / SKYWARD MASTER BLADE TRANSIENT VFX
   // ===========================================================================
 
-  /** Anticipation (~0.06s): bright blade-socket star glint right before the crescent sweeps. */
   public spawnSwordAnticipation(
     origin: THREE.Vector3,
     angle: number,
     tier: WeaponTier,
     isSpin: boolean,
   ): void {
-    const group = new THREE.Group();
     const fwdX = Math.sin(angle);
     const fwdZ = Math.cos(angle);
     const offset = isSpin ? 0.25 : 0.72;
-    group.position.set(origin.x + fwdX * offset, origin.y + 1.12, origin.z + fwdZ * offset);
+    const gx = origin.x + fwdX * offset;
+    const gy = origin.y + 1.12;
+    const gz = origin.z + fwdZ * offset;
 
     const glintHex = tier === 3 ? 0xfff088 : tier === 2 ? 0x80f8ff : 0x62eaff;
     const baseScale = (isSpin ? 1.55 : 1.15) * (tier === 3 ? 1.35 : tier === 2 ? 1.15 : 1.0);
-    const { sprite, mat } = this.createStarSprite(glintHex, tier === 3 ? 2.6 : 2.2, baseScale * 0.4, 0.95);
-    group.add(sprite);
+    const c = setHdrRgb(glintHex, tier === 3 ? 2.6 : 2.2);
 
-    let ringMat: THREE.MeshBasicMaterial | null = null;
-    let ring: THREE.Mesh | null = null;
+    const st = this.allocStar();
+    st.age = 0;
+    st.maxAge = 0.085;
+    st.x = gx; st.y = gy; st.z = gz;
+    st.vx = 0; st.vy = 0; st.vz = 0; st.dragY = 0;
+    st.r = c.r; st.g = c.g; st.b = c.b;
+    st.baseOpacity = 0.95;
+    st.scaleX0 = baseScale; st.scaleY0 = baseScale * 0.72;
+    st.scaleX1 = baseScale; st.scaleY1 = baseScale * 0.72;
+    st.rot = 0; st.rotSpeed = 1.4 / 0.085;
+    st.mode = 1;
+
     if (isSpin || tier >= 2) {
-      ringMat = new THREE.MeshBasicMaterial({
-        color: createHdrColor(tier === 3 ? 0xffe46b : 0x56f0ff, 1.9),
-        transparent: true,
-        opacity: 0.72,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        toneMapped: false,
-      });
-      ring = new THREE.Mesh(this.thinRingGeo, ringMat);
-      ring.scale.set(1.2, 1, 1.2);
-      group.add(ring);
+      const rc = setHdrRgb(tier === 3 ? 0xffe46b : 0x56f0ff, 1.9);
+      const tr = this.allocThinRing();
+      tr.age = 0; tr.maxAge = 0.085;
+      tr.x = gx; tr.y = gy; tr.z = gz;
+      tr.scale0 = isSpin ? 1.65 : 0.95;
+      tr.scale1 = 0.18;
+      tr.r = rc.r; tr.g = rc.g; tr.b = rc.b;
+      tr.baseOpacity = 0.78;
+      tr.easeOut = false;
     }
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: 0.085,
-      update: (t) => {
-        // Quick snap swell then crisp flash peak right as swing connects
-        const pulse = Math.sin(t * Math.PI);
-        const s = baseScale * (0.45 + pulse * 0.95);
-        sprite.scale.set(s, s * 0.72, 1);
-        mat.rotation = t * 1.4;
-        mat.opacity = Math.min(1, (1 - t * 0.45) * (0.55 + pulse * 0.6));
-        if (ring && ringMat) {
-          const rr = Math.max(0.18, (1 - t) * (isSpin ? 1.65 : 0.95));
-          ring.scale.set(rr, 1, rr);
-          ringMat.opacity = (1 - t) * 0.78;
-        }
-      },
-      dispose: () => {
-        mat.dispose();
-        ringMat?.dispose();
-      },
-    });
   }
 
-  /** Impact + Aftermath: sweeping crescent ribbon (tiered) + directional spark streak + drifting embers. */
   public spawnSwordSlash(
     origin: THREE.Vector3,
     angle: number,
@@ -930,1835 +2258,1500 @@ export class WeaponVFX {
     reverseSweep: boolean,
     tier: WeaponTier = evolved ? 3 : 1,
   ): void {
-    const group = new THREE.Group();
-    group.position.set(origin.x, origin.y + 1.05, origin.z);
-    group.rotation.y = angle;
-
     const fillHex = tier === 3 ? 0xffe45c : tier === 2 ? 0x32d6ff : 0x2ec0ff;
     const edgeHex = tier === 3 ? 0xfff08a : tier === 2 ? 0x7df8ff : 0x6ceeff;
     const coreHex = tier === 3 ? 0xffffff : 0xdfffff;
-    const slashMat = this.createSlashArcMaterial(
-      fillHex,
-      edgeHex,
-      coreHex,
-      tier === 3 ? 2.15 : tier === 2 ? 1.92 : 1.72,
-      0.94,
-    );
-
-    const geo = isSpin ? this.spinRingGeo : this.slashArcGeo;
-    const arcMesh = new THREE.Mesh(geo, slashMat);
-    arcMesh.scale.set(radius, 1, radius);
-    group.add(arcMesh);
-
-    // Tier 2 (Lv 4+): twin layered crescent shimmer; Tier 3 (Evolved): double golden-cyan Master Blade crest arcs!
-    let secondMat: THREE.ShaderMaterial | null = null;
-    let secondArc: THREE.Mesh | null = null;
-    if (tier >= 2) {
-      const fill2 = tier === 3 ? 0x38e4ff : 0x52f2ff;
-      const edge2 = tier === 3 ? 0x8efaff : 0xc0fbff;
-      secondMat = this.createSlashArcMaterial(fill2, edge2, 0xffffff, tier === 3 ? 2.25 : 1.85, 0.85);
-      secondArc = new THREE.Mesh(geo, secondMat);
-      secondArc.position.y = tier === 3 ? 0.14 : 0.08;
-      secondArc.scale.set(radius * (tier === 3 ? 1.12 : 1.07), 1, radius * (tier === 3 ? 1.12 : 1.07));
-      group.add(secondArc);
-    }
-
-    // Crisp directional impact spark streak riding the cutting tip
-    const { sprite: tipGlint, mat: tipGlintMat } = this.createStarSprite(
-      tier === 3 ? 0xfff088 : 0x9cf8ff,
-      tier === 3 ? 2.5 : 2.1,
-      tier === 3 ? 1.45 : 1.05,
-      0.95,
-    );
-    tipGlint.position.set(0, 0.06, radius * 0.96);
-    group.add(tipGlint);
-
-    if (!isSpin) {
-      group.rotation.z = reverseSweep ? -0.18 : 0.18;
-    }
-
+    const edgeBoost = tier === 3 ? 2.15 : tier === 2 ? 1.92 : 1.72;
+    const maxAge = isSpin ? 0.32 : 0.24;
     const startYaw = isSpin ? angle : angle + (reverseSweep ? 0.56 : -0.56);
     const sweepDelta = isSpin ? Math.PI * 1.55 : (reverseSweep ? -1.14 : 1.14);
+    const rollZ = isSpin ? 0 : (reverseSweep ? -0.18 : 0.18);
 
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: isSpin ? 0.32 : 0.24,
-      update: (t) => {
-        const ease = 1 - (1 - t) * (1 - t);
-        group.rotation.y = startYaw + sweepDelta * ease;
-        const s = 0.86 + ease * 0.24;
-        arcMesh.scale.set(radius * s, 1, radius * s);
-        slashMat.uniforms.uProgress.value = t;
-        slashMat.uniforms.uOpacity.value = (1 - t) * 0.94;
+    // Primary crescent ribbon
+    const s1 = this.allocSlash();
+    s1.isSpin = isSpin;
+    s1.age = 0; s1.maxAge = maxAge;
+    s1.x = origin.x; s1.y = origin.y + 1.05; s1.z = origin.z;
+    s1.radius = radius;
+    s1.startYaw = startYaw; s1.sweepDelta = sweepDelta; s1.rollZ = rollZ;
+    s1.extraYawDelta = 0; s1.scaleMult = 1.0; s1.scaleStart = 0.86; s1.scaleGrow = 0.24;
+    s1.progressMult = 1.0; s1.baseOpacity = 0.94;
+    const f1 = setHdrRgb(fillHex, 0.78); s1.fillR = f1.r; s1.fillG = f1.g; s1.fillB = f1.b;
+    const e1 = setHdrRgb(edgeHex, edgeBoost); s1.edgeR = e1.r; s1.edgeG = e1.g; s1.edgeB = e1.b;
+    const c1 = setHdrRgb(coreHex, Math.min(3.1, edgeBoost * 1.25)); s1.coreR = c1.r; s1.coreG = c1.g; s1.coreB = c1.b;
 
-        if (secondArc && secondMat) {
-          const s2 = (tier === 3 ? 1.12 : 1.07) * (0.82 + ease * 0.30);
-          secondArc.scale.set(radius * s2, 1, radius * s2);
-          secondArc.rotation.y = (reverseSweep ? 0.14 : -0.14) * t;
-          secondMat.uniforms.uProgress.value = Math.min(1, t * 1.08);
-          secondMat.uniforms.uOpacity.value = (1 - t) * (tier === 3 ? 0.90 : 0.72);
-        }
+    // Tier 2+: Twin layered crescent shimmer
+    if (tier >= 2) {
+      const s2 = this.allocSlash();
+      const boost2 = tier === 3 ? 2.25 : 1.85;
+      s2.isSpin = isSpin;
+      s2.age = 0; s2.maxAge = maxAge;
+      s2.x = origin.x; s2.y = origin.y + 1.05 + (tier === 3 ? 0.14 : 0.08); s2.z = origin.z;
+      s2.radius = radius;
+      s2.startYaw = startYaw; s2.sweepDelta = sweepDelta; s2.rollZ = rollZ;
+      s2.extraYawDelta = reverseSweep ? 0.14 : -0.14;
+      s2.scaleMult = tier === 3 ? 1.12 : 1.07;
+      s2.scaleStart = 0.82; s2.scaleGrow = 0.30;
+      s2.progressMult = 1.08;
+      s2.baseOpacity = tier === 3 ? 0.90 : 0.72;
+      const f2 = setHdrRgb(tier === 3 ? 0x38e4ff : 0x52f2ff, 0.78); s2.fillR = f2.r; s2.fillG = f2.g; s2.fillB = f2.b;
+      const e2 = setHdrRgb(tier === 3 ? 0x8efaff : 0xc0fbff, boost2); s2.edgeR = e2.r; s2.edgeG = e2.g; s2.edgeB = e2.b;
+      const c2 = setHdrRgb(0xffffff, Math.min(3.1, boost2 * 1.25)); s2.coreR = c2.r; s2.coreG = c2.g; s2.coreB = c2.b;
+    }
 
-        const glintAlpha = Math.max(0, 1 - t * 1.85);
-        tipGlintMat.opacity = glintAlpha;
-        tipGlint.scale.set(
-          (tier === 3 ? 1.55 : 1.15) * (0.6 + ease * 0.7),
-          (tier === 3 ? 0.55 : 0.42) * (1 - t * 0.5),
-          1,
-        );
-      },
-      dispose: () => {
-        slashMat.dispose();
-        secondMat?.dispose();
-        tipGlintMat.dispose();
-      },
-    });
+    // Crisp directional impact spark streak at leading tip
+    const midYaw = startYaw + sweepDelta * 0.45;
+    const tipCol = setHdrRgb(tier === 3 ? 0xfff088 : 0x9cf8ff, tier === 3 ? 2.5 : 2.1);
+    const tip = this.allocStar();
+    tip.age = 0; tip.maxAge = maxAge * 0.65;
+    tip.x = origin.x + Math.sin(midYaw) * radius * 0.96;
+    tip.y = origin.y + 1.11;
+    tip.z = origin.z + Math.cos(midYaw) * radius * 0.96;
+    tip.vx = Math.cos(midYaw) * (reverseSweep ? -3.0 : 3.0);
+    tip.vy = 0.2;
+    tip.vz = -Math.sin(midYaw) * (reverseSweep ? -3.0 : 3.0);
+    tip.dragY = 0;
+    tip.r = tipCol.r; tip.g = tipCol.g; tip.b = tipCol.b;
+    tip.baseOpacity = 0.95;
+    tip.scaleX0 = (tier === 3 ? 1.55 : 1.15) * 0.6;
+    tip.scaleY0 = tier === 3 ? 0.55 : 0.42;
+    tip.scaleX1 = (tier === 3 ? 1.55 : 1.15) * 1.3;
+    tip.scaleY1 = (tier === 3 ? 0.55 : 0.42) * 0.5;
+    tip.rot = 0; tip.rotSpeed = 0;
+    tip.mode = 2;
 
-    // Aftermath: drifting sword-edge embers/motes along the swept arc
-    this.spawnSwordAftermathMotes(origin, angle, radius, tier, isSpin);
-  }
-
-  private spawnSwordAftermathMotes(
-    origin: THREE.Vector3,
-    angle: number,
-    radius: number,
-    tier: WeaponTier,
-    isSpin: boolean,
-  ): void {
-    if (this.effects.length > 68) return;
-    const group = new THREE.Group();
+    // Aftermath: drifting sword-edge embers/motes along the swept arc (1 shared InstancedMesh!)
     const moteCount = isSpin ? 8 : tier === 3 ? 8 : tier === 2 ? 6 : 4;
-    const moteHex = tier === 3 ? 0xffe46b : 0x70f4ff;
-    const moteMat = new THREE.SpriteMaterial({
-      map: this.starGlintTex,
-      color: createHdrColor(moteHex, tier === 3 ? 2.1 : 1.7),
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-
-    const motes: Array<{ sprite: THREE.Sprite; vx: number; vy: number; vz: number; baseScale: number }> = [];
+    const mc = setHdrRgb(tier === 3 ? 0xffe46b : 0x70f4ff, tier === 3 ? 2.1 : 1.7);
     const span = isSpin ? Math.PI * 2 : Math.PI * 0.82;
     for (let i = 0; i < moteCount; i++) {
       const frac = moteCount > 1 ? i / (moteCount - 1) - 0.5 : 0;
       const a = angle + frac * span + rngRange(-0.12, 0.12);
       const r = radius * rngRange(0.72, 1.02);
-      const sp = new THREE.Sprite(moteMat);
-      sp.position.set(
-        origin.x + Math.sin(a) * r,
-        origin.y + 0.9 + rngRange(-0.18, 0.32),
-        origin.z + Math.cos(a) * r,
-      );
       const sc = rngRange(0.24, 0.44) * (tier === 3 ? 1.25 : 1.0);
-      sp.scale.set(sc, sc, 1);
-      group.add(sp);
-      motes.push({
-        sprite: sp,
-        vx: Math.sin(a) * rngRange(0.5, 1.4),
-        vy: rngRange(0.7, 1.7),
-        vz: Math.cos(a) * rngRange(0.5, 1.4),
-        baseScale: sc,
-      });
+      const m = this.allocStar();
+      m.age = 0; m.maxAge = 0.38;
+      m.x = origin.x + Math.sin(a) * r;
+      m.y = origin.y + 0.9 + rngRange(-0.18, 0.32);
+      m.z = origin.z + Math.cos(a) * r;
+      m.vx = Math.sin(a) * rngRange(0.5, 1.4);
+      m.vy = rngRange(0.7, 1.7);
+      m.vz = Math.cos(a) * rngRange(0.5, 1.4);
+      m.dragY = 2.2;
+      m.r = mc.r; m.g = mc.g; m.b = mc.b;
+      m.baseOpacity = 0.85;
+      m.scaleX0 = sc; m.scaleY0 = sc;
+      m.scaleX1 = sc * 0.35; m.scaleY1 = sc * 0.35;
+      m.rot = 0; m.rotSpeed = 0;
+      m.mode = 0;
     }
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: 0.38,
-      update: (t, dt) => {
-        moteMat.opacity = (1 - t) * 0.85;
-        for (let i = 0; i < motes.length; i++) {
-          const m = motes[i];
-          m.sprite.position.x += m.vx * dt;
-          m.sprite.position.y += m.vy * dt;
-          m.sprite.position.z += m.vz * dt;
-          m.vy *= 1 - Math.min(0.9, dt * 2.2);
-          const s = m.baseScale * (1 - t * 0.65);
-          m.sprite.scale.set(s, s, 1);
-        }
-      },
-      dispose: () => {
-        moteMat.dispose();
-      },
-    });
-  }
-
-  /** Evolved Skyward Master Blade piercing golden-cyan crescent beam wave mesh. */
-  public createSkywardWaveMesh(scale: number): THREE.Group {
-    const group = new THREE.Group();
-    const gold = new THREE.Mesh(this.waveBladeGeo, this.mats.waveFillGold);
-    gold.scale.set(scale, 1, scale);
-    group.add(gold);
-
-    const cyan = new THREE.Mesh(this.waveBladeGeo, this.mats.waveFillCyan);
-    cyan.scale.set(scale * 0.90, 1, scale * 0.90);
-    cyan.position.y = 0.06;
-    group.add(cyan);
-
-    const rim = new THREE.Mesh(this.waveRimGeo, this.mats.whiteGlow);
-    rim.scale.set(scale, 1, scale);
-    rim.position.y = 0.02;
-    group.add(rim);
-
-    // Secondary trailing Master Sword crest arc
-    const upperRim = new THREE.Mesh(this.waveRimGeo, this.mats.cyanGlow);
-    upperRim.scale.set(scale * 0.78, 1, scale * 0.78);
-    upperRim.position.set(0, 0.14, -0.18 * scale);
-    group.add(upperRim);
-
-    return group;
   }
 
   // ===========================================================================
-  // 2. BOOMERANG / GALE CHAKRAM
-  //    Silhouette: sculpted curved V-wing boomerang (Lv 1-7) / notched spinning rune chakram (Evo)
-  //    Choreography: throw glint -> curved flight with continuous ribbon trail + hit sparks -> catch flash
-  //    Tiers: Lv 4+ glowing cyan rune edges & wider trail | Evo blazing emerald-gold chakram halo & wind shards
+  // 2. BOOMERANG / GALE CHAKRAM TRANSIENT VFX
   // ===========================================================================
 
-  public createBoomerangMesh(evolved: boolean, scale: number, tier: WeaponTier = evolved ? 3 : 1): THREE.Group {
-    const group = new THREE.Group();
-    if (tier < 3) {
-      // Sculpted curved V-wing airfoil boomerang silhouette (distinct from circles/boxes)
-      const body = new THREE.Mesh(this.boomerangWingGeo, this.mats.boomerangBody);
-      group.add(body);
-
-      const cuttingEdge = new THREE.Mesh(this.boomerangTrimGeo, this.mats.boomerangEdge);
-      cuttingEdge.position.y = 0.015;
-      group.add(cuttingEdge);
-
-      const core = new THREE.Mesh(this.octaGeo, this.mats.boomerangRune);
-      core.scale.set(0.22, 0.10, 0.22);
-      core.position.set(0, 0.05, 0.22);
-      group.add(core);
-
-      // Tier 2 (Lv 4+): glowing HDR cyan Sheikah rune edges along the V-wings
-      if (tier === 2) {
-        const runeTrim = new THREE.Mesh(this.boomerangTrimGeo, this.mats.boomerangRune);
-        runeTrim.scale.set(1.04, 1.18, 1.04);
-        runeTrim.position.y = 0.04;
-        group.add(runeTrim);
-
-        const spinHalo = new THREE.Mesh(this.thinRingGeo, this.mats.cyanGlow);
-        spinHalo.scale.set(1.06, 1, 1.06);
-        group.add(spinHalo);
-      }
-    } else {
-      // Tier 3 (Evolved): Notched 6-tooth Gale Tempest Rune Chakram + blazing emerald-gold halo + wind shards!
-      const chakram = new THREE.Mesh(this.chakramGeo, this.mats.chakramEdge);
-      group.add(chakram);
-
-      const goldHalo = new THREE.Mesh(this.thinRingGeo, this.mats.chakramGoldHalo);
-      goldHalo.scale.set(1.36, 1, 1.36);
-      goldHalo.position.y = 0.02;
-      group.add(goldHalo);
-
-      const innerRune = new THREE.Mesh(this.thinRingGeo, this.mats.cyanGlow);
-      innerRune.scale.set(0.72, 1, 0.72);
-      innerRune.position.y = 0.04;
-      group.add(innerRune);
-
-      // 3 orbiting wind-slice shards around the chakram perimeter
-      for (let i = 0; i < 3; i++) {
-        const a = (i / 3) * Math.PI * 2;
-        const shard = new THREE.Mesh(this.ritoFeatherGeo, this.mats.whiteGlow);
-        shard.scale.set(0.42, 0.42, 0.56);
-        shard.position.set(Math.cos(a) * 1.48, 0.06, Math.sin(a) * 1.48);
-        shard.rotation.y = -a + Math.PI * 0.5;
-        group.add(shard);
-      }
-
-      const gem = new THREE.Mesh(this.octaGeo, this.mats.goldGlow);
-      gem.scale.set(0.30, 0.18, 0.30);
-      group.add(gem);
-    }
-
-    group.scale.setScalar(scale);
-    return group;
-  }
-
-  /** Pre-allocated zero-alloc continuous curved ribbon trail for an active boomerang/chakram. */
-  public createBoomerangRibbonTrail(startPos: THREE.Vector3, tier: WeaponTier, scale: number): BoomerangRibbonTrail {
-    const segCount = 14;
-    const vertCount = segCount * 2;
-    const positions = new Float32Array(vertCount * 3);
-    const uvs = new Float32Array(vertCount * 2);
-    const indices: number[] = [];
-
-    for (let i = 0; i < segCount; i++) {
-      const u = i / (segCount - 1);
-      uvs[i * 4 + 0] = u;
-      uvs[i * 4 + 1] = 0;
-      uvs[i * 4 + 2] = u;
-      uvs[i * 4 + 3] = 1;
-      if (i < segCount - 1) {
-        const b = i * 2;
-        indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
-      }
-    }
-
-    // Ring buffer of trail center points + perpendiculars (pre-allocated)
-    const histX = new Float32Array(segCount).fill(startPos.x);
-    const histY = new Float32Array(segCount).fill(startPos.y);
-    const histZ = new Float32Array(segCount).fill(startPos.z);
-    const histPx = new Float32Array(segCount).fill(1);
-    const histPz = new Float32Array(segCount).fill(0);
-
-    const halfWidth = (tier === 3 ? 0.58 : tier === 2 ? 0.42 : 0.28) * Math.max(0.85, scale * 0.72);
-
-    const geo = new THREE.BufferGeometry();
-    const posAttr = new THREE.BufferAttribute(positions, 3);
-    posAttr.setUsage(THREE.DynamicDrawUsage);
-    geo.setAttribute('position', posAttr);
-    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    geo.setIndex(indices);
-
-    const edgeHex = tier === 3 ? 0xffe060 : tier === 2 ? 0x38e4ff : 0x42e092;
-    const coreHex = tier === 3 ? 0x7effd8 : tier === 2 ? 0x98fbff : 0xc2ffe0;
-    const mat = new THREE.ShaderMaterial({
-      uniforms: {
-        uNoiseTex: { value: this.energyNoiseTex },
-        uEdgeColor: { value: createHdrColor(edgeHex, tier === 3 ? 1.85 : 1.50) },
-        uCoreColor: { value: createHdrColor(coreHex, tier === 3 ? 2.25 : 1.85) },
-        uTime: { value: 0 },
-        uOpacity: { value: tier === 3 ? 0.85 : tier === 2 ? 0.74 : 0.62 },
-      },
-      vertexShader: COMMON_VERT,
-      fragmentShader: RIBBON_TRAIL_FRAG,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.frustumCulled = false;
-
-    let sampleTimer = 0;
-
-    const rebuildVerts = (): void => {
-      for (let i = 0; i < segCount; i++) {
-        const u = i / (segCount - 1);
-        const w = halfWidth * (0.15 + 0.85 * u);
-        const px = histPx[i] * w;
-        const pz = histPz[i] * w;
-        const vi = i * 6;
-        positions[vi + 0] = histX[i] - px;
-        positions[vi + 1] = histY[i];
-        positions[vi + 2] = histZ[i] - pz;
-        positions[vi + 3] = histX[i] + px;
-        positions[vi + 4] = histY[i];
-        positions[vi + 5] = histZ[i] + pz;
-      }
-      posAttr.needsUpdate = true;
-    };
-    rebuildVerts();
-
-    return {
-      mesh,
-      update: (pos: THREE.Vector3, tangentX: number, tangentZ: number, dt: number) => {
-        mat.uniforms.uTime.value += dt;
-        const len = Math.hypot(tangentX, tangentZ);
-        const perpX = len > 0.001 ? -tangentZ / len : histPx[segCount - 1];
-        const perpZ = len > 0.001 ? tangentX / len : histPz[segCount - 1];
-
-        sampleTimer += dt;
-        if (sampleTimer >= 0.018) {
-          sampleTimer = 0;
-          for (let i = 0; i < segCount - 1; i++) {
-            histX[i] = histX[i + 1];
-            histY[i] = histY[i + 1];
-            histZ[i] = histZ[i + 1];
-            histPx[i] = histPx[i + 1];
-            histPz[i] = histPz[i + 1];
-          }
-        }
-        histX[segCount - 1] = pos.x;
-        histY[segCount - 1] = pos.y;
-        histZ[segCount - 1] = pos.z;
-        histPx[segCount - 1] = perpX;
-        histPz[segCount - 1] = perpZ;
-        rebuildVerts();
-      },
-      dispose: () => {
-        geo.dispose();
-        mat.dispose();
-      },
-    };
-  }
-
-  /** Boomerang anticipation: crisp throw glint & launch wind arc. */
   public spawnBoomerangThrowGlint(origin: THREE.Vector3, angle: number, tier: WeaponTier): void {
-    const group = new THREE.Group();
-    group.position.set(origin.x + Math.sin(angle) * 0.65, origin.y + 1.12, origin.z + Math.cos(angle) * 0.65);
-
-    const glintHex = tier === 3 ? 0xffe46b : tier === 2 ? 0x62f2ff : 0x68ffb6;
-    const { sprite, mat } = this.createStarSprite(glintHex, 2.2, tier === 3 ? 1.45 : 1.05, 0.92);
-    group.add(sprite);
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: 0.14,
-      update: (t) => {
-        const s = (tier === 3 ? 1.55 : 1.15) * (0.65 + t * 0.65) * (1 - t * 0.4);
-        sprite.scale.set(s, s, 1);
-        mat.rotation = t * 2.2;
-        mat.opacity = (1 - t) * 0.92;
-      },
-      dispose: () => mat.dispose(),
-    });
+    const c = setHdrRgb(tier === 3 ? 0xffe46b : tier === 2 ? 0x62f2ff : 0x68ffb6, 2.2);
+    const baseS = tier === 3 ? 1.55 : 1.15;
+    const st = this.allocStar();
+    st.age = 0; st.maxAge = 0.14;
+    st.x = origin.x + Math.sin(angle) * 0.65;
+    st.y = origin.y + 1.12;
+    st.z = origin.z + Math.cos(angle) * 0.65;
+    st.vx = 0; st.vy = 0; st.vz = 0; st.dragY = 0;
+    st.r = c.r; st.g = c.g; st.b = c.b;
+    st.baseOpacity = 0.92;
+    st.scaleX0 = baseS * 0.65; st.scaleY0 = baseS * 0.65;
+    st.scaleX1 = baseS * 0.80; st.scaleY1 = baseS * 0.80;
+    st.rot = 0; st.rotSpeed = 2.2 / 0.14;
+    st.mode = 0;
   }
 
-  /** Boomerang aftermath: crisp catch-flash ring + glint when returning to hero. */
   public spawnBoomerangCatchFlash(origin: THREE.Vector3, tier: WeaponTier): void {
-    const group = new THREE.Group();
-    group.position.set(origin.x, origin.y + 1.05, origin.z);
-
     const ringHex = tier === 3 ? 0xffe060 : tier === 2 ? 0x52f2ff : 0x58ffb4;
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(ringHex, 1.95),
-      transparent: true,
-      opacity: 0.85,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-    const ring = new THREE.Mesh(this.thinRingGeo, ringMat);
-    ring.scale.set(0.35, 1, 0.35);
-    group.add(ring);
+    const rc = setHdrRgb(ringHex, 1.95);
+    const tr = this.allocThinRing();
+    tr.age = 0; tr.maxAge = 0.20;
+    tr.x = origin.x; tr.y = origin.y + 1.05; tr.z = origin.z;
+    tr.scale0 = 0.35;
+    tr.scale1 = 0.35 + (tier === 3 ? 1.65 : 1.15);
+    tr.r = rc.r; tr.g = rc.g; tr.b = rc.b;
+    tr.baseOpacity = 0.85;
+    tr.easeOut = true;
 
-    const { sprite, mat: glintMat } = this.createStarSprite(ringHex, 2.1, tier === 3 ? 1.25 : 0.92, 0.90);
-    group.add(sprite);
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: 0.20,
-      update: (t) => {
-        const ease = 1 - (1 - t) * (1 - t);
-        const r = 0.35 + ease * (tier === 3 ? 1.65 : 1.15);
-        ring.scale.set(r, 1, r);
-        ringMat.opacity = (1 - t) * 0.85;
-        const gs = (tier === 3 ? 1.3 : 0.95) * (1 - t * 0.7);
-        sprite.scale.set(gs, gs, 1);
-        glintMat.opacity = Math.max(0, 1 - t * 1.4);
-      },
-      dispose: () => {
-        ringMat.dispose();
-        glintMat.dispose();
-      },
-    });
+    const gc = setHdrRgb(ringHex, 2.1);
+    const gs = tier === 3 ? 1.3 : 0.95;
+    const st = this.allocStar();
+    st.age = 0; st.maxAge = 0.20;
+    st.x = origin.x; st.y = origin.y + 1.05; st.z = origin.z;
+    st.vx = 0; st.vy = 0; st.vz = 0; st.dragY = 0;
+    st.r = gc.r; st.g = gc.g; st.b = gc.b;
+    st.baseOpacity = 0.90;
+    st.scaleX0 = gs; st.scaleY0 = gs;
+    st.scaleX1 = gs * 0.3; st.scaleY1 = gs * 0.3;
+    st.rot = 0; st.rotSpeed = 0;
+    st.mode = 2;
   }
 
   // ===========================================================================
-  // 3. SHEIKAH BOMB / ANCIENT CORE (CRITICAL!)
-  //    Silhouette: faceted Sheikah rune-cage orb
-  //    Anticipation: landing/priming pulse with accelerating cyan rune flashes + inward charge ring
-  //    Impact: blazing hot white-cyan core (>2.2 HDR, ref-011) + crisp ground shockwave ring + rising soft billowing smoke puffs
-  //    Aftermath: fading glowing Sheikah rune scorch mark + drifting embers
-  //    Tiers: Lv 4+ intensified rune cage & secondary outer shockwave | Evo fiery ancient-orange/cyan plasma core + double shockwave
+  // 3. SHEIKAH BOMB / ANCIENT CORE DETONATION & AFTERMATH
   // ===========================================================================
 
-  public createBombMesh(evolved: boolean, tier: WeaponTier = evolved ? 3 : 1): THREE.Group {
-    const group = new THREE.Group();
-    const coreScale = tier === 3 ? 1.22 : tier === 2 ? 1.08 : 1.0;
-
-    // Faceted dark Sheikah core orb
-    const core = new THREE.Mesh(
-      this.bombCoreGeo,
-      tier === 3 ? this.mats.bombShellEvolved : this.mats.bombShell,
-    );
-    core.scale.setScalar(coreScale);
-    group.add(core);
-
-    // Distinct 3D faceted Sheikah rune-cage bars around the core
-    const cage = new THREE.Mesh(
-      this.bombCageGeo,
-      tier === 3 ? this.mats.bombCageOrange : this.mats.bombCageCyan,
-    );
-    cage.scale.setScalar(coreScale);
-    group.add(cage);
-
-    // Tier 2+: intensified counter-rotated secondary rune cage axis
-    if (tier >= 2) {
-      const cage2 = new THREE.Mesh(
-        this.bombCageGeo,
-        tier === 3 ? this.mats.bombCageCyan : this.mats.whiteGlow,
-      );
-      cage2.scale.setScalar(coreScale * 1.08);
-      cage2.rotation.set(Math.PI * 0.25, Math.PI * 0.25, 0);
-      group.add(cage2);
-    }
-
-    // Glowing equator energy band + top detonator crystal node
-    const band = new THREE.Mesh(
-      this.thinRingGeo,
-      tier === 3 ? this.mats.orangeGlow : this.mats.cyanGlow,
-    );
-    band.scale.set(0.68 * coreScale, 1, 0.68 * coreScale);
-    group.add(band);
-
-    const node = new THREE.Mesh(
-      this.octaGeo,
-      tier === 3 ? this.mats.goldGlow : this.mats.whiteGlow,
-    );
-    node.position.y = 0.56 * coreScale;
-    node.scale.set(0.14 * coreScale, 0.22 * coreScale, 0.14 * coreScale);
-    group.add(node);
-
-    // Inner priming flash sprite (kept dim in flight, pulsed rapidly by WeaponManager during priming!)
-    const { sprite: pulseSprite, mat: pulseMat } = this.createStarSprite(
-      tier === 3 ? 0xff9838 : 0x62f4ff,
-      2.6,
-      0.01,
-      0,
-    );
-    group.add(pulseSprite);
-    group.userData.pulseSprite = pulseSprite;
-    group.userData.pulseMat = pulseMat;
-    group.userData.ownedMats = [pulseMat];
-
-    return group;
-  }
-
-  /**
-   * Creates the Bomb landing reticle + inward-contracting anticipation charge ring.
-   */
-  public createBombTargetVisual(
-    targetPos: THREE.Vector3,
-    blastRadius: number,
-    tier: WeaponTier,
-  ): {
-    group: THREE.Group;
-    runeRing: THREE.Mesh;
-    runeMat: THREE.MeshBasicMaterial;
-    chargeRing: THREE.Mesh;
-    chargeMat: THREE.MeshBasicMaterial;
-    dispose: () => void;
-  } {
-    const group = new THREE.Group();
-    group.position.set(targetPos.x, targetPos.y + 0.14, targetPos.z);
-
-    const runeHex = tier === 3 ? 0xff9436 : 0x38e8ff;
-    const { mesh: runeRing, mat: runeMat } = this.createSheikahRuneDecal(runeHex, 1.55, 0.45);
-    runeRing.scale.set(blastRadius * 0.55, 1, blastRadius * 0.55);
-    group.add(runeRing);
-
-    const chargeMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(tier === 3 ? 0xffe46b : 0x9cf8ff, 2.15),
-      transparent: true,
-      opacity: 0.0,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-    const chargeRing = new THREE.Mesh(this.thinRingGeo, chargeMat);
-    chargeRing.position.y = 0.04;
-    chargeRing.scale.set(blastRadius, 1, blastRadius);
-    group.add(chargeRing);
-
-    return {
-      group,
-      runeRing,
-      runeMat,
-      chargeRing,
-      chargeMat,
-      dispose: () => {
-        runeMat.dispose();
-        chargeMat.dispose();
-      },
-    };
-  }
-
-  /**
-   * CRITICAL: Sheikah Bomb / Ancient Core Detonation!
-   * Impact: Blazing hot white-cyan (or ancient-orange/cyan) HDR core (>2.2) + star cross-flare
-   *       + crisp eroded expanding ground shockwave ring (double shockwave at Tier 2+)
-   *       + rising soft billowing smoke puffs (feathered radial CanvasTexture, never flat discs!)
-   * Aftermath: fading glowing Sheikah rune scorch mark + drifting embers.
-   */
   public spawnBombExplosion(
     center: THREE.Vector3,
     radius: number,
     evolved: boolean,
     tier: WeaponTier = evolved ? 3 : 1,
   ): void {
-    const group = new THREE.Group();
-    group.position.copy(center);
-
-    // 1. Blazing incandescent core sphere (HDR > 2.4 -> crisp selective bloom flash)
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(tier === 3 ? 0xfff6d2 : 0xe4ffff, tier === 3 ? 2.95 : 2.65),
-      transparent: true,
-      opacity: 1.0,
-      depthWrite: false,
-      toneMapped: false,
-    });
-    const coreSphere = new THREE.Mesh(this.sphereGeo, coreMat);
-    coreSphere.position.y = 0.55;
-    coreSphere.scale.setScalar(0.35);
-    group.add(coreSphere);
-
-    // Inner plasma mantle (cyan for Sheikah Bomb, fiery ancient-orange for Evolved Ancient Core!)
-    const plasmaMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(tier === 3 ? 0xff6e1a : 0x2ed8ff, tier === 3 ? 2.35 : 1.95),
-      transparent: true,
-      opacity: 0.62,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-    const plasmaDome = new THREE.Mesh(this.sphereGeo, plasmaMat);
-    plasmaDome.position.y = 0.25;
-    plasmaDome.scale.setScalar(0.45);
-    group.add(plasmaDome);
-
-    // Impact star-glint cross flare (ref-009 / ref-011 sharp luminous burst on impact frames)
-    const { sprite: coreFlare, mat: coreFlareMat } = this.createStarSprite(
-      tier === 3 ? 0xffd27a : 0xb8fbff,
-      2.85,
-      radius * 1.45,
-      1.0,
-    );
-    coreFlare.position.y = 0.65;
-    group.add(coreFlare);
-
-    // 2. Primary crisp expanding eroded ground shockwave ring
-    const shockMat1 = this.createShockwaveMaterial(
-      tier === 3 ? 0xff7020 : 0x26d8ff,
-      tier === 3 ? 0xfff4c2 : 0xe8ffff,
-      tier === 3 ? 2.15 : 1.95,
-      2.85,
-      0.16,
-    );
-    const shock1 = new THREE.Mesh(this.groundQuadGeo, shockMat1);
-    shock1.position.y = 0.18;
-    shock1.scale.set(radius * 1.18, 1, radius * 1.18);
-    group.add(shock1);
-
-    // Tier 2 (Lv 4+) & Tier 3 (Evolved): Secondary outer staggered shockwave ring!
-    let shockMat2: THREE.ShaderMaterial | null = null;
-    let shock2: THREE.Mesh | null = null;
-    if (tier >= 2) {
-      shockMat2 = this.createShockwaveMaterial(
-        tier === 3 ? 0x38eeff : 0x70f8ff,
-        0xffffff,
-        2.05,
-        2.60,
-        0.11,
-      );
-      shock2 = new THREE.Mesh(this.groundQuadGeo, shockMat2);
-      shock2.position.y = 0.22;
-      shock2.scale.set(radius * 1.38, 1, radius * 1.38);
-      group.add(shock2);
+    // 1a. Blazing incandescent core sphere
+    {
+      const c = setHdrRgb(tier === 3 ? 0xfff6d2 : 0xe4ffff, tier === 3 ? 2.95 : 2.65);
+      const cs = this.allocCoreSphere();
+      cs.isPlasma = false;
+      cs.age = 0; cs.maxAge = 0.25;
+      cs.x = center.x; cs.y = center.y + 0.55; cs.z = center.z;
+      cs.r0 = 0.35; cs.r1 = 0.35 + radius * 0.56;
+      cs.ySquash = 0.88;
+      cs.r = c.r; cs.g = c.g; cs.b = c.b;
+      cs.baseOpacity = 1.0; cs.fadeMult = 1.22;
     }
 
-    // 3. Rising soft billowing smoke puffs (feathered radial smokePuffTex, warm-dark edges, NEVER opaque discs!)
-    const puffCount = tier === 3 ? 12 : tier === 2 ? 10 : 8;
-    const puffs: Array<{
-      sprite: THREE.Sprite;
-      mat: THREE.SpriteMaterial;
-      vx: number;
-      vy: number;
-      vz: number;
-      startScale: number;
-      endScale: number;
-      rotSpeed: number;
-      delay: number;
-      warmTint: boolean;
-    }> = [];
+    // 1b. Inner plasma mantle dome
+    {
+      const c = setHdrRgb(tier === 3 ? 0xff6e1a : 0x2ed8ff, tier === 3 ? 2.35 : 1.95);
+      const pd = this.allocCoreSphere();
+      pd.isPlasma = true;
+      pd.age = 0; pd.maxAge = 0.37;
+      pd.x = center.x; pd.y = center.y + 0.25; pd.z = center.z;
+      pd.r0 = 0.45; pd.r1 = 0.45 + radius * 0.92;
+      pd.ySquash = 0.76;
+      pd.r = c.r; pd.g = c.g; pd.b = c.b;
+      pd.baseOpacity = 0.52; pd.fadeMult = 1.0;
+    }
 
+    // 1c. Impact star-glint cross flare
+    {
+      const c = setHdrRgb(tier === 3 ? 0xffd27a : 0xb8fbff, 2.85);
+      const st = this.allocStar();
+      st.age = 0; st.maxAge = 0.23;
+      st.x = center.x; st.y = center.y + 0.65; st.z = center.z;
+      st.vx = 0; st.vy = 0; st.vz = 0; st.dragY = 0;
+      st.r = c.r; st.g = c.g; st.b = c.b;
+      st.baseOpacity = 1.0;
+      st.scaleX0 = radius * 1.2; st.scaleY0 = radius * 1.2;
+      st.scaleX1 = radius * 1.35; st.scaleY1 = radius * 1.35;
+      st.rot = 0; st.rotSpeed = 1.6;
+      st.mode = 4;
+    }
+
+    // 2a. Primary eroded expanding ground shockwave ring
+    this.emitShockwave(
+      center.x, center.y + 0.18, center.z, radius * 1.18, 0.40, 0,
+      tier === 3 ? 0xff7020 : 0x26d8ff, tier === 3 ? 2.15 : 1.95,
+      tier === 3 ? 0xfff4c2 : 0xe8ffff, 2.85,
+      0.96, 0.16, 2.4,
+    );
+
+    // 2b. Tier 2+: Secondary staggered outer shockwave ring
+    if (tier >= 2) {
+      this.emitShockwave(
+        center.x, center.y + 0.22, center.z, radius * 1.38, 0.44, 0.08,
+        tier === 3 ? 0x38eeff : 0x70f8ff, 2.05,
+        0xffffff, 2.60,
+        0.88, 0.11, 2.2,
+      );
+    }
+
+    // 3. Rising soft billowing painterly smoke puffs (via InstancedMesh!)
+    const puffCount = tier === 3 ? 12 : tier === 2 ? 10 : 8;
     for (let i = 0; i < puffCount; i++) {
       const a = (i / puffCount) * Math.PI * 2 + rngRange(-0.24, 0.24);
       const radialDist = radius * rngRange(0.16, 0.56);
       const isWarmCorePuff = i % 3 === 0;
       const puffHex =
         tier === 3
-          ? isWarmCorePuff
-            ? 0xffb36c
-            : 0x5c5358
-          : isWarmCorePuff
-            ? 0xa8e8f8
-            : 0x4b5c6e;
-      const puffMat = new THREE.SpriteMaterial({
-        map: this.smokePuffTex,
-        color: new THREE.Color(puffHex),
-        transparent: true,
-        opacity: 0.0,
-        depthWrite: false,
-      });
-      const sp = new THREE.Sprite(puffMat);
-      sp.position.set(
-        Math.cos(a) * radialDist,
-        0.35 + rngRange(0.0, 0.45),
-        Math.sin(a) * radialDist,
-      );
-      const startScale = radius * rngRange(0.28, 0.44);
-      const endScale = radius * rngRange(0.68, 0.98);
-      sp.scale.set(startScale, startScale, 1);
-      puffMat.rotation = rngRange(0, Math.PI * 2);
-      group.add(sp);
+          ? isWarmCorePuff ? 0xffb36c : 0x5c5358
+          : isWarmCorePuff ? 0xa8e8f8 : 0x4b5c6e;
+      TMP_COLOR.setHex(puffHex);
 
-      puffs.push({
-        sprite: sp,
-        mat: puffMat,
-        vx: Math.cos(a) * radius * rngRange(0.45, 0.95),
-        vy: rngRange(1.8, 3.6),
-        vz: Math.sin(a) * radius * rngRange(0.45, 0.95),
-        startScale,
-        endScale,
-        rotSpeed: rngRange(-1.1, 1.1),
-        delay: rngRange(0.0, 0.07),
-        warmTint: isWarmCorePuff,
-      });
+      const sm = this.allocSmoke();
+      sm.age = 0; sm.maxAge = 0.88; sm.delay = rngRange(0.0, 0.06);
+      sm.x = center.x + Math.cos(a) * radialDist;
+      sm.y = center.y + 0.35 + rngRange(0.0, 0.45);
+      sm.z = center.z + Math.sin(a) * radialDist;
+      sm.vx = Math.cos(a) * radius * rngRange(0.45, 0.95);
+      sm.vy = rngRange(1.8, 3.6);
+      sm.vz = Math.sin(a) * radius * rngRange(0.45, 0.95);
+      sm.dragXZ = 2.6; sm.dragY = 1.5; sm.liftY = 0.45;
+      sm.r = TMP_COLOR.r; sm.g = TMP_COLOR.g; sm.b = TMP_COLOR.b;
+      sm.peakOpacity = isWarmCorePuff ? 0.62 : 0.54;
+      sm.startScale = radius * rngRange(0.28, 0.44);
+      sm.endScale = radius * rngRange(0.68, 0.98);
+      sm.rot = rngRange(0, Math.PI * 2);
+      sm.rotSpeed = rngRange(-1.1, 1.1);
+      sm.fadeMode = 0;
     }
 
-    // 4. Flying HDR rune shards
-    const shardMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(tier === 3 ? 0xffa040 : 0x62f6ff, 2.2),
-      transparent: true,
-      opacity: 0.95,
-      depthWrite: false,
-      toneMapped: false,
-    });
+    // 4. Flying HDR rune shards (via InstancedMesh!)
+    const sc = setHdrRgb(tier === 3 ? 0xffa040 : 0x62f6ff, 2.2);
     const shardCount = tier === 3 ? 10 : 7;
-    const shards: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number }> = [];
     for (let i = 0; i < shardCount; i++) {
       const a = (i / shardCount) * Math.PI * 2 + rngRange(-0.25, 0.25);
-      const m = new THREE.Mesh(this.octaGeo, shardMat);
       const s = rngRange(0.12, 0.22);
-      m.scale.set(s * 0.7, s * 1.9, s * 0.7);
-      m.position.set(Math.cos(a) * 0.3, 0.4, Math.sin(a) * 0.3);
-      group.add(m);
-      shards.push({
-        mesh: m,
-        vx: Math.cos(a) * radius * rngRange(1.2, 2.1),
-        vy: rngRange(4.2, 7.2),
-        vz: Math.sin(a) * radius * rngRange(1.2, 2.1),
-      });
+      const sh = this.allocShard();
+      sh.age = 0; sh.maxAge = 0.56;
+      sh.x = center.x + Math.cos(a) * 0.3;
+      sh.y = center.y + 0.4;
+      sh.z = center.z + Math.sin(a) * 0.3;
+      sh.vx = Math.cos(a) * radius * rngRange(1.2, 2.1);
+      sh.vy = rngRange(4.2, 7.2);
+      sh.vz = Math.sin(a) * radius * rngRange(1.2, 2.1);
+      sh.gravity = 14.0;
+      sh.sx = s * 0.7; sh.sy = s * 1.9; sh.sz = s * 0.7;
+      sh.rx = 0; sh.ry = 0; sh.rz = 0;
+      sh.spinX = 9.0; sh.spinZ = 7.5;
+      sh.r = sc.r; sh.g = sc.g; sh.b = sc.b;
+      sh.baseOpacity = 0.95;
+      sh.shrinkRate = 0;
+      sh.minY = center.y + 0.05;
     }
 
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: 0.88,
-      update: (t, dt) => {
-        // Core blaze flashes hard in first 0.24s then collapses cleanly
-        const coreT = Math.min(1, t / 0.28);
-        const coreEase = 1 - Math.pow(1 - coreT, 3);
-        const coreR = 0.35 + coreEase * radius * 0.56;
-        coreSphere.scale.set(coreR, coreR * 0.88, coreR);
-        coreMat.opacity = Math.max(0, 1 - coreT * 1.22);
+    // 5. Aftermath: dark char backing + cooling Sheikah rune scorch seal + rising embers
+    const ch = this.allocCharDecal();
+    ch.age = 0; ch.maxAge = 1.35;
+    ch.x = center.x; ch.y = center.y + 0.11; ch.z = center.z;
+    ch.scale = radius * 0.72;
+    ch.baseOpacity = 0.48;
 
-        const domeT = Math.min(1, t / 0.42);
-        const domeEase = 1 - Math.pow(1 - domeT, 3);
-        const domeR = 0.45 + domeEase * radius * 0.92;
-        plasmaDome.scale.set(domeR, domeR * 0.76, domeR);
-        plasmaMat.opacity = Math.max(0, (1 - domeT) * 0.52);
+    const rc = setHdrRgb(tier === 3 ? 0xff7c28 : 0x38e4ff, 1.75);
+    const rd = this.allocRuneDecal();
+    rd.age = 0; rd.maxAge = 1.35;
+    rd.x = center.x; rd.y = center.y + 0.14; rd.z = center.z;
+    rd.yaw = rngRange(0, Math.PI * 2);
+    rd.rotSpeed = 0;
+    rd.scale0 = radius * 0.76; rd.scale1 = radius * 0.76;
+    rd.r = rc.r; rd.g = rc.g; rd.b = rc.b;
+    rd.baseOpacity = 0.72;
+    rd.mode = 0;
 
-        // Star flare snaps bright then dissolves quickly
-        const flareT = Math.min(1, t / 0.26);
-        const flareS = radius * (1.2 + flareT * 0.85) * (1 - flareT * 0.35);
-        coreFlare.scale.set(flareS, flareS, 1);
-        coreFlareMat.rotation += dt * 1.6;
-        coreFlareMat.opacity = Math.max(0, 1 - flareT * 1.15);
-
-        // Shockwave 1 expands briskly across full blast radius
-        const s1T = Math.min(1, t / 0.46);
-        const s1Ease = 1 - Math.pow(1 - s1T, 2.4);
-        shockMat1.uniforms.uProgress.value = s1Ease;
-        shockMat1.uniforms.uOpacity.value = Math.max(0, (1 - s1T) * 0.96);
-
-        // Secondary outer shockwave staggered by 0.08s
-        if (shock2 && shockMat2) {
-          const s2Raw = Math.max(0, (t - 0.09) / 0.50);
-          const s2T = Math.min(1, s2Raw);
-          const s2Ease = 1 - Math.pow(1 - s2T, 2.2);
-          shockMat2.uniforms.uProgress.value = s2Ease;
-          shockMat2.uniforms.uOpacity.value = s2Raw > 0 ? Math.max(0, (1 - s2T) * 0.88) : 0;
-        }
-
-        // Soft billowing smoke puffs rise, decelerate, expand, and cool cleanly
-        for (let i = 0; i < puffs.length; i++) {
-          const p = puffs[i];
-          const pt = Math.max(0, Math.min(1, (t - p.delay) / (1 - p.delay)));
-          if (pt <= 0) continue;
-          const drag = Math.exp(-dt * 2.6);
-          p.vx *= drag;
-          p.vz *= drag;
-          p.vy = p.vy * Math.exp(-dt * 1.5) + 0.45 * dt;
-          p.sprite.position.x += p.vx * dt;
-          p.sprite.position.y += p.vy * dt;
-          p.sprite.position.z += p.vz * dt;
-          p.mat.rotation += p.rotSpeed * dt;
-
-          const puffEase = 1 - Math.pow(1 - pt, 2);
-          const sc = p.startScale + (p.endScale - p.startScale) * puffEase;
-          p.sprite.scale.set(sc, sc, 1);
-
-          const fadeIn = Math.min(1, pt * 5.0);
-          const fadeOut = 1 - Math.pow(pt, 1.5);
-          p.mat.opacity = fadeIn * fadeOut * (p.warmTint ? 0.62 : 0.54);
-        }
-
-        // Flying shards arc with gravity
-        const shardFade = Math.max(0, 1 - t * 1.55);
-        shardMat.opacity = shardFade;
-        for (let i = 0; i < shards.length; i++) {
-          const sh = shards[i];
-          sh.mesh.position.x += sh.vx * dt;
-          sh.mesh.position.y += sh.vy * dt;
-          sh.mesh.position.z += sh.vz * dt;
-          sh.vy -= 14.0 * dt;
-          sh.mesh.rotation.x += dt * 9.0;
-          sh.mesh.rotation.z += dt * 7.5;
-          sh.mesh.visible = sh.mesh.position.y >= 0.05 && shardFade > 0.02;
-        }
-      },
-      dispose: () => {
-        coreMat.dispose();
-        plasmaMat.dispose();
-        coreFlareMat.dispose();
-        shockMat1.dispose();
-        shockMat2?.dispose();
-        shardMat.dispose();
-        for (let i = 0; i < puffs.length; i++) puffs[i].mat.dispose();
-      },
-    });
-
-    // 5. Aftermath: Fading glowing Sheikah rune scorch mark + drifting embers
-    this.spawnBombAftermath(center, radius, tier);
-  }
-
-  private spawnBombAftermath(center: THREE.Vector3, radius: number, tier: WeaponTier): void {
-    const group = new THREE.Group();
-    group.position.set(center.x, center.y + 0.11, center.z);
-
-    // Dark soft char backing using smokePuffTex (never a hard circle)
-    const charMat = new THREE.MeshBasicMaterial({
-      map: this.smokePuffTex,
-      color: 0x161b22,
-      transparent: true,
-      opacity: 0.48,
-      depthWrite: false,
-    });
-    const charMark = new THREE.Mesh(this.groundQuadGeo, charMat);
-    charMark.scale.set(radius * 0.72, 1, radius * 0.72);
-    group.add(charMark);
-
-    // Glowing Sheikah rune scorch seal cooling down
-    const { mesh: runeScorch, mat: runeMat } = this.createSheikahRuneDecal(
-      tier === 3 ? 0xff7c28 : 0x38e4ff,
-      1.75,
-      0.72,
-    );
-    runeScorch.position.y = 0.03;
-    runeScorch.scale.set(radius * 0.76, 1, radius * 0.76);
-    runeScorch.rotation.y = rngRange(0, Math.PI * 2);
-    group.add(runeScorch);
-
-    // Drifting aftermath embers rising slowly from scorch crater
-    const emberMat = new THREE.SpriteMaterial({
-      map: this.starGlintTex,
-      color: createHdrColor(tier === 3 ? 0xffa642 : 0x6ef4ff, 2.0),
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
+    const ec = setHdrRgb(tier === 3 ? 0xffa642 : 0x6ef4ff, 2.0);
     const emberCount = tier === 3 ? 8 : 6;
-    const embers: Array<{ sprite: THREE.Sprite; vx: number; vy: number; vz: number; baseS: number }> = [];
     for (let i = 0; i < emberCount; i++) {
       const a = rngRange(0, Math.PI * 2);
       const r = radius * rngRange(0.1, 0.58);
-      const sp = new THREE.Sprite(emberMat);
-      sp.position.set(Math.cos(a) * r, rngRange(0.12, 0.5), Math.sin(a) * r);
-      const sc = rngRange(0.20, 0.36);
-      sp.scale.set(sc, sc, 1);
-      group.add(sp);
-      embers.push({
-        sprite: sp,
-        vx: rngRange(-0.55, 0.55),
-        vy: rngRange(0.85, 1.85),
-        vz: rngRange(-0.55, 0.55),
-        baseS: sc,
-      });
+      const esc = rngRange(0.20, 0.36);
+      const em = this.allocStar();
+      em.age = 0; em.maxAge = 1.35;
+      em.x = center.x + Math.cos(a) * r;
+      em.y = center.y + rngRange(0.23, 0.61);
+      em.z = center.z + Math.sin(a) * r;
+      em.vx = rngRange(-0.55, 0.55);
+      em.vy = rngRange(0.85, 1.85);
+      em.vz = rngRange(-0.55, 0.55);
+      em.dragY = 0;
+      em.r = ec.r; em.g = ec.g; em.b = ec.b;
+      em.baseOpacity = 0.88;
+      em.scaleX0 = esc; em.scaleY0 = esc;
+      em.scaleX1 = esc * 0.45; em.scaleY1 = esc * 0.45;
+      em.rot = 0; em.rotSpeed = 0;
+      em.mode = 0;
     }
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: 1.35,
-      update: (t, dt) => {
-        const cool = Math.pow(Math.max(0.0001, 1 - t), 1.4);
-        charMat.opacity = 0.48 * cool;
-        runeMat.opacity = 0.72 * cool * (0.85 + 0.15 * Math.sin(t * 18));
-        emberMat.opacity = 0.88 * (1 - t);
-        for (let i = 0; i < embers.length; i++) {
-          const e = embers[i];
-          e.sprite.position.x += e.vx * dt;
-          e.sprite.position.y += e.vy * dt;
-          e.sprite.position.z += e.vz * dt;
-          const sc = e.baseS * (1 - t * 0.55);
-          e.sprite.scale.set(sc, sc, 1);
-        }
-      },
-      dispose: () => {
-        charMat.dispose();
-        runeMat.dispose();
-        emberMat.dispose();
-      },
-    });
   }
 
   // ===========================================================================
-  // 4. ORBITER / GUARDIAN SENTINELS
-  //    Silhouette: floating angular Sheikah prism/shield (NOT plain spheres!)
-  //    Tiers: Lv 4+ rotating inner cyan rune halo | Evo Ancient Guardian mini-turret prisms + cyan-orange energy arcs
-  //    Impact: crisp spark-burst impact on every enemy contact
+  // 4. ORBITER / GUARDIAN SENTINEL ARCS & IMPACT SPARKS
   // ===========================================================================
 
-  public createOrbiterMesh(evolved: boolean, index: number, tier: WeaponTier = evolved ? 3 : 1): THREE.Group {
-    const group = new THREE.Group();
-    const ownedMats: THREE.Material[] = [];
-
-    const championColors = [0x38e4ff, 0xff7838, 0x52f2a6, 0xffd740];
-    const orbColor = tier === 3 ? championColors[index % 4] : 0x2ec8f0;
-
-    if (tier < 3) {
-      // Distinct angular beveled Sheikah shield-prism silhouette (NOT a sphere)
-      const shieldMat = new THREE.MeshBasicMaterial({
-        color: createHdrColor(orbColor, tier === 2 ? 1.45 : 1.20),
-        transparent: true,
-        opacity: 0.86,
-        side: THREE.DoubleSide,
-        toneMapped: false,
-      });
-      ownedMats.push(shieldMat);
-
-      const prism = new THREE.Mesh(this.sheikahPrismGeo, shieldMat);
-      prism.scale.set(0.46, 0.62, 0.28);
-      group.add(prism);
-
-      // Dark teal ancient backing frame + gold apex trim
-      const frame = new THREE.Mesh(this.sheikahPrismGeo, this.mats.guardianStone);
-      frame.scale.set(0.32, 0.44, 0.34);
-      group.add(frame);
-
-      const crest = new THREE.Mesh(this.octaGeo, this.mats.orbiterTrim);
-      crest.scale.set(0.14, 0.20, 0.14);
-      crest.position.y = 0.44;
-      group.add(crest);
-
-      // Tier 2 (Lv 4+): Rotating inner cyan Sheikah rune halo!
-      if (tier === 2) {
-        const { mesh: runeHalo, mat: runeHaloMat } = this.createSheikahRuneDecal(0x4cf0ff, 1.85, 0.82);
-        ownedMats.push(runeHaloMat);
-        runeHalo.rotation.x = Math.PI * 0.5;
-        runeHalo.scale.set(0.56, 1, 0.56);
-        group.add(runeHalo);
-        group.userData.runeHalo = runeHalo;
-      }
-    } else {
-      // Tier 3 (Evolved): Ancient Guardian Mini-Turret Prism Silhouette!
-      const turret = new THREE.Mesh(this.guardianTurretGeo, this.mats.guardianStone);
-      turret.scale.set(0.56, 0.60, 0.56);
-      group.add(turret);
-
-      // Glowing ancient-orange turret crown/collar accents (ref-011 Guardian colors)
-      const collar = new THREE.Mesh(this.thinRingGeo, this.mats.guardianAccent);
-      collar.scale.set(0.54, 1, 0.54);
-      collar.position.y = -0.14;
-      group.add(collar);
-
-      // Luminous cyan-white Guardian eye lens facing forward along tangent
-      const eyeLens = new THREE.Mesh(this.octaGeo, this.mats.whiteGlow);
-      eyeLens.scale.set(0.18, 0.18, 0.22);
-      eyeLens.position.set(0, 0.08, 0.34);
-      group.add(eyeLens);
-
-      // Rotating cyan-gold Sheikah halo beneath turret
-      const { mesh: runeHalo, mat: runeHaloMat } = this.createSheikahRuneDecal(orbColor, 1.95, 0.85);
-      ownedMats.push(runeHaloMat);
-      runeHalo.scale.set(0.68, 1, 0.68);
-      runeHalo.position.y = -0.26;
-      group.add(runeHalo);
-      group.userData.runeHalo = runeHalo;
-    }
-
-    // Curved trailing light arc behind the orbiter (eroded streak shader)
-    const trailMat = this.createSlashArcMaterial(
-      tier === 3 ? 0xff9838 : 0x2ec8ff,
-      tier === 3 ? 0x52f2ff : 0x80f8ff,
-      0xffffff,
-      tier === 3 ? 1.95 : 1.55,
-      tier === 3 ? 0.72 : tier === 2 ? 0.60 : 0.48,
-    );
-    ownedMats.push(trailMat);
-    const trail = new THREE.Mesh(this.orbiterTrailGeo, trailMat);
-    const trailScale = tier === 3 ? 1.18 : tier === 2 ? 1.04 : 0.92;
-    trail.scale.set(trailScale, 1, trailScale);
-    trail.rotation.y = Math.PI * 0.5;
-    group.add(trail);
-    group.userData.trailMat = trailMat;
-    group.userData.ownedMats = ownedMats;
-    return group;
-  }
-
-  /** Guardian Sentinel periodic cyan-orange energy arc zapping from turret prism to target! */
   public spawnGuardianArc(fromPos: THREE.Vector3, toPos: THREE.Vector3): void {
-    if (this.effects.length > 70) return;
-    const group = new THREE.Group();
+    SCRATCH_ARC_P1.addVectors(fromPos, toPos).multiplyScalar(0.5);
+    SCRATCH_ARC_P1.x += rngRange(-0.35, 0.35);
+    SCRATCH_ARC_P1.y += rngRange(0.18, 0.45);
+    SCRATCH_ARC_P1.z += rngRange(-0.35, 0.35);
 
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(0x64f8ff, 2.35),
-      transparent: true,
-      opacity: 0.96,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-    const outerMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(0xff7e28, 1.90),
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
+    const coreCol = setHdrRgb(0x64f8ff, 2.35);
+    const cr = coreCol.r; const cg = coreCol.g; const cb = coreCol.b;
+    const outCol = setHdrRgb(0xff7e28, 1.90);
+    const or = outCol.r; const og = outCol.g; const ob = outCol.b;
 
-    TMP_MID.addVectors(fromPos, toPos).multiplyScalar(0.5);
-    TMP_MID.x += rngRange(-0.35, 0.35);
-    TMP_MID.y += rngRange(0.18, 0.45);
-    TMP_MID.z += rngRange(-0.35, 0.35);
-    const midCopy = TMP_MID.clone();
+    this.emitBoltPair(fromPos, SCRATCH_ARC_P1, 0.06, 0.14, 0.18, cr, cg, cb, 0.96, or, og, ob, 0.78, 0);
+    this.emitBoltPair(SCRATCH_ARC_P1, toPos, 0.06, 0.14, 0.18, cr, cg, cb, 0.96, or, og, ob, 0.78, 0);
 
-    this.addBoltSegment(group, fromPos, midCopy, 0.06, 0.14, coreMat, outerMat);
-    this.addBoltSegment(group, midCopy, toPos, 0.06, 0.14, coreMat, outerMat);
-
-    const { sprite: flare, mat: flareMat } = this.createStarSprite(0xffaa44, 2.3, 0.85, 0.95);
-    flare.position.copy(toPos);
-    group.add(flare);
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: 0.18,
-      update: (t) => {
-        const f = 1 - t;
-        coreMat.opacity = f * 0.96;
-        outerMat.opacity = f * 0.78;
-        flareMat.opacity = f * 0.95;
-        const s = 0.85 * (0.7 + t * 0.6);
-        flare.scale.set(s, s, 1);
-      },
-      dispose: () => {
-        coreMat.dispose();
-        outerMat.dispose();
-        flareMat.dispose();
-      },
-    });
+    const fc = setHdrRgb(0xffaa44, 2.3);
+    const st = this.allocStar();
+    st.age = 0; st.maxAge = 0.18;
+    st.x = toPos.x; st.y = toPos.y; st.z = toPos.z;
+    st.vx = 0; st.vy = 0; st.vz = 0; st.dragY = 0;
+    st.r = fc.r; st.g = fc.g; st.b = fc.b;
+    st.baseOpacity = 0.95;
+    st.scaleX0 = 0.85 * 0.7; st.scaleY0 = 0.85 * 0.7;
+    st.scaleX1 = 0.85 * 1.3; st.scaleY1 = 0.85 * 1.3;
+    st.rot = 0; st.rotSpeed = 0;
+    st.mode = 0;
   }
 
-  /** Crisp spark-burst impact on Orbiter contact. */
   public spawnOrbiterImpactSpark(pos: THREE.Vector3, tier: WeaponTier): void {
     const colorHex = tier === 3 ? 0xffaa38 : tier === 2 ? 0x62f4ff : 0x48dcff;
     this.spawnHitSpark(pos, colorHex, tier === 3);
   }
 
   // ===========================================================================
-  // 5. LIGHTNING / URBOSA'S FURY
-  //    Anticipation: crisp glowing Sheikah ground strike reticle + 0.10s vertical pre-charge flicker
-  //    Impact: jagged multi-segment 3D fractal bolt (white-gold HDR core + violet/cyan forks) + ground flare & crackle ring
-  //    Aftermath: lingering ground spark crackles & wisps
-  //    Tiers: Lv 4+ forked secondary side bolts | Evo majestic royal gold-violet pillar + branching chain arcs
+  // 5. LIGHTNING / URBOSA'S FURY TRANSIENT VFX
   // ===========================================================================
 
-  /** Anticipation (0.10s): Sheikah strike reticle + vertical pre-charge flicker before bolt hits. */
   public spawnLightningAnticipation(
     targetPos: THREE.Vector3,
     radius: number,
     tier: WeaponTier,
     duration = 0.10,
   ): void {
-    const group = new THREE.Group();
-    group.position.set(targetPos.x, targetPos.y + 0.14, targetPos.z);
+    const dur = Math.max(0.08, duration);
+    const rc = setHdrRgb(tier === 3 ? 0xffe052 : 0x56f0ff, 1.95);
+    const rd = this.allocRuneDecal();
+    rd.age = 0; rd.maxAge = dur;
+    rd.x = targetPos.x; rd.y = targetPos.y + 0.14; rd.z = targetPos.z;
+    rd.yaw = 0; rd.rotSpeed = 7.5;
+    rd.scale0 = radius * 1.05; rd.scale1 = radius * 0.77;
+    rd.r = rc.r; rd.g = rc.g; rd.b = rc.b;
+    rd.baseOpacity = 1.0;
+    rd.mode = 1;
 
-    const reticleHex = tier === 3 ? 0xffe052 : 0x56f0ff;
-    const { mesh: reticle, mat: reticleMat } = this.createSheikahRuneDecal(reticleHex, 1.95, 0.85);
-    reticle.scale.set(radius * 0.95, 1, radius * 0.95);
-    group.add(reticle);
+    // Vertical pre-charge pilot leader cylinder
+    const lc = setHdrRgb(tier === 3 ? 0xd8a4ff : 0x9cf8ff, 2.15);
+    const b = this.allocBolt();
+    b.isGlow = true;
+    b.age = 0; b.maxAge = dur;
+    b.x = targetPos.x; b.y = targetPos.y + 7.14; b.z = targetPos.z;
+    b.qx = 0; b.qy = 0; b.qz = 0; b.qw = 1;
+    b.radius0 = (tier === 3 ? 0.12 : 0.07) * 0.7;
+    b.radius1 = (tier === 3 ? 0.12 : 0.07) * 1.5;
+    b.length = 14.0;
+    b.r = lc.r; b.g = lc.g; b.b = lc.b;
+    b.baseOpacity = 0.9; b.fadeMult = -0.5; // ramps up
+    b.flickerFreq = 75; b.flickerThresh = -0.2; b.flickerLow = 0.25;
 
-    // Vertical pre-charge pilot leader flickering from sky to target
-    const leaderMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(tier === 3 ? 0xd8a4ff : 0x9cf8ff, 2.15),
-      transparent: true,
-      opacity: 0.72,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-    const leader = new THREE.Mesh(this.cylinderGeo, leaderMat);
-    leader.position.y = 7.0;
-    leader.scale.set(tier === 3 ? 0.10 : 0.06, 14.0, tier === 3 ? 0.10 : 0.06);
-    group.add(leader);
-
-    const { sprite: groundSpark, mat: sparkMat } = this.createStarSprite(
-      tier === 3 ? 0xffe46b : 0x8ef8ff,
-      2.2,
-      0.85,
-      0.9,
-    );
-    groundSpark.position.y = 0.32;
-    group.add(groundSpark);
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: Math.max(0.08, duration),
-      update: (t, dt) => {
-        reticle.rotation.y += dt * 7.5;
-        const tighten = 1.05 - t * 0.28;
-        reticle.scale.set(radius * tighten, 1, radius * tighten);
-        reticleMat.opacity = 0.55 + 0.45 * Math.sin(t * Math.PI * 5);
-
-        const flicker = Math.sin(t * 75) > -0.2 ? 1.0 : 0.25;
-        leaderMat.opacity = (0.35 + t * 0.65) * flicker;
-        leader.scale.x = (tier === 3 ? 0.12 : 0.07) * (0.7 + t * 0.8);
-        leader.scale.z = leader.scale.x;
-
-        const gs = 0.5 + t * 1.1;
-        groundSpark.scale.set(gs, gs, 1);
-        sparkMat.opacity = 0.5 + t * 0.5;
-      },
-      dispose: () => {
-        reticleMat.dispose();
-        leaderMat.dispose();
-        sparkMat.dispose();
-      },
-    });
+    // Ground anticipation spark
+    const sc = setHdrRgb(tier === 3 ? 0xffe46b : 0x8ef8ff, 2.2);
+    const st = this.allocStar();
+    st.age = 0; st.maxAge = dur;
+    st.x = targetPos.x; st.y = targetPos.y + 0.46; st.z = targetPos.z;
+    st.vx = 0; st.vy = 0; st.vz = 0; st.dragY = 0;
+    st.r = sc.r; st.g = sc.g; st.b = sc.b;
+    st.baseOpacity = 0.95;
+    st.scaleX0 = 0.5; st.scaleY0 = 0.5;
+    st.scaleX1 = 1.6; st.scaleY1 = 1.6;
+    st.rot = 0; st.rotSpeed = 0;
+    st.mode = 4;
   }
 
-  /** Impact + Aftermath: jagged 3D fractal lightning bolt + fork branches + ground flare + crackle ring + wisps. */
   public spawnLightningBolt(
     targetPos: THREE.Vector3,
     radius: number,
     evolved: boolean,
     tier: WeaponTier = evolved ? 3 : 1,
   ): void {
-    const group = new THREE.Group();
-
     const coreHex = tier === 3 ? 0xfff7cc : 0xfff8d8;
     const outerHex = tier === 3 ? 0xb868ff : tier === 2 ? 0x7c8eff : 0x4ae8ff;
     const ringOuterHex = tier === 3 ? 0xa65eff : 0x3ce2ff;
     const ringCoreHex = tier === 3 ? 0xffe860 : 0xfff4b0;
+    const maxAge = tier === 3 ? 0.44 : 0.34;
 
-    const boltMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(coreHex, tier === 3 ? 2.85 : 2.50),
-      transparent: true,
-      opacity: 1.0,
-      depthWrite: false,
-      toneMapped: false,
-    });
-    const glowMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(outerHex, tier === 3 ? 2.15 : 1.85),
-      transparent: true,
-      opacity: 0.48,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
+    const cc = setHdrRgb(coreHex, tier === 3 ? 2.85 : 2.50);
+    const cr = cc.r; const cg = cc.g; const cb = cc.b;
+    const oc = setHdrRgb(outerHex, tier === 3 ? 2.15 : 1.85);
+    const or = oc.r; const og = oc.g; const ob = oc.b;
 
-    // Main jagged 3D fractal bolt from 15m sky down to targetPos
     const segments = 9;
     const skyHeight = 15.0;
-    const pts: THREE.Vector3[] = [];
     for (let i = 0; i <= segments; i++) {
       const f = i / segments;
       const jitter = i === 0 || i === segments ? 0 : (1 - f * 0.45) * 1.05;
-      pts.push(
-        new THREE.Vector3(
-          targetPos.x + rngRange(-jitter, jitter),
-          targetPos.y + skyHeight * (1 - f),
-          targetPos.z + rngRange(-jitter, jitter),
-        ),
+      SCRATCH_BOLT_PTS[i].set(
+        targetPos.x + rngRange(-jitter, jitter),
+        targetPos.y + skyHeight * (1 - f),
+        targetPos.z + rngRange(-jitter, jitter),
       );
     }
 
     const coreW = tier === 3 ? 0.24 : tier === 2 ? 0.16 : 0.13;
     const outerW = tier === 3 ? 0.56 : tier === 2 ? 0.38 : 0.30;
     for (let i = 0; i < segments; i++) {
-      this.addBoltSegment(group, pts[i], pts[i + 1], coreW, outerW, boltMat, glowMat);
+      this.emitBoltPair(
+        SCRATCH_BOLT_PTS[i], SCRATCH_BOLT_PTS[i + 1],
+        coreW, outerW, maxAge, cr, cg, cb, 1.0, or, og, ob, 0.50, 90,
+      );
     }
 
-    // Tier 2 (Lv 4+): Forked secondary side bolts; Tier 3 (Evolved): Majestic royal gold-violet pillar + 4 forks!
+    // Forked secondary side bolts
     const forkCount = tier === 3 ? 4 : tier === 2 ? 2 : 1;
     for (let f = 0; f < forkCount; f++) {
       const startIdx = Math.min(segments - 2, Math.max(2, Math.floor(rngRange(2, segments - 2))));
-      const forkStart = pts[startIdx];
+      const forkStart = SCRATCH_BOLT_PTS[startIdx];
       const ang = (f / Math.max(1, forkCount)) * Math.PI * 2 + rngRange(-0.4, 0.4);
       const reach = radius * rngRange(0.42, 0.85);
-      const midPt = new THREE.Vector3(
+      SCRATCH_FORK_MID.set(
         forkStart.x + Math.cos(ang) * reach * 0.55 + rngRange(-0.4, 0.4),
         (forkStart.y + targetPos.y) * 0.52,
         forkStart.z + Math.sin(ang) * reach * 0.55 + rngRange(-0.4, 0.4),
       );
-      const endPt = new THREE.Vector3(
+      SCRATCH_FORK_END.set(
         targetPos.x + Math.cos(ang) * reach,
         targetPos.y + (f === 0 && tier === 1 ? 1.8 : 0.12),
         targetPos.z + Math.sin(ang) * reach,
       );
-      this.addBoltSegment(group, forkStart, midPt, coreW * 0.55, outerW * 0.58, boltMat, glowMat);
-      this.addBoltSegment(group, midPt, endPt, coreW * 0.42, outerW * 0.48, boltMat, glowMat);
+      this.emitBoltPair(
+        forkStart, SCRATCH_FORK_MID,
+        coreW * 0.55, outerW * 0.58, maxAge, cr, cg, cb, 1.0, or, og, ob, 0.50, 90,
+      );
+      this.emitBoltPair(
+        SCRATCH_FORK_MID, SCRATCH_FORK_END,
+        coreW * 0.42, outerW * 0.48, maxAge, cr, cg, cb, 1.0, or, og, ob, 0.50, 90,
+      );
     }
 
-    // Tier 3 (Urbosa's Fury): Royal gold-violet vertical storm pillar shell around the strike core
-    let pillarMat: THREE.MeshBasicMaterial | null = null;
-    let pillarMesh: THREE.Mesh | null = null;
+    // Tier 3 (Urbosa's Fury): Royal gold-violet vertical storm pillar shell
     if (tier === 3) {
-      pillarMat = new THREE.MeshBasicMaterial({
-        color: createHdrColor(0xffd84a, 1.95),
-        transparent: true,
-        opacity: 0.42,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        toneMapped: false,
-      });
-      pillarMesh = new THREE.Mesh(this.cylinderGeo, pillarMat);
-      pillarMesh.position.set(targetPos.x, targetPos.y + 7.5, targetPos.z);
-      pillarMesh.scale.set(radius * 0.32, 15.0, radius * 0.32);
-      group.add(pillarMesh);
+      const pc = setHdrRgb(0xffd84a, 1.95);
+      const pillar = this.allocBolt();
+      pillar.isGlow = true;
+      pillar.age = 0; pillar.maxAge = maxAge;
+      pillar.x = targetPos.x; pillar.y = targetPos.y + 7.5; pillar.z = targetPos.z;
+      pillar.qx = 0; pillar.qy = 0; pillar.qz = 0; pillar.qw = 1;
+      pillar.radius0 = radius * 0.28;
+      pillar.radius1 = radius * 0.50;
+      pillar.length = 15.0;
+      pillar.r = pc.r; pillar.g = pc.g; pillar.b = pc.b;
+      pillar.baseOpacity = 0.42; pillar.fadeMult = 1.25;
+      pillar.flickerFreq = 0; pillar.flickerThresh = -2; pillar.flickerLow = 1;
     }
 
-    // Sharp ground impact star-flare (HDR burst)
-    const { sprite: impactFlare, mat: flareMat } = this.createStarSprite(
-      tier === 3 ? 0xffe86b : 0xfff4b0,
-      2.9,
-      radius * (tier === 3 ? 1.55 : 1.15),
-      1.0,
-    );
-    impactFlare.position.set(targetPos.x, targetPos.y + 0.55, targetPos.z);
-    group.add(impactFlare);
+    // Ground impact star-flare
+    const fc = setHdrRgb(tier === 3 ? 0xffe86b : 0xfff4b0, 2.9);
+    const flare = this.allocStar();
+    flare.age = 0; flare.maxAge = maxAge * 0.5;
+    flare.x = targetPos.x; flare.y = targetPos.y + 0.55; flare.z = targetPos.z;
+    flare.vx = 0; flare.vy = 0; flare.vz = 0; flare.dragY = 0;
+    flare.r = fc.r; flare.g = fc.g; flare.b = fc.b;
+    flare.baseOpacity = 1.0;
+    const fBase = radius * (tier === 3 ? 1.6 : 1.18);
+    flare.scaleX0 = fBase * 0.7; flare.scaleY0 = fBase * 0.7;
+    flare.scaleX1 = fBase * 1.3; flare.scaleY1 = fBase * 1.3;
+    flare.rot = 0; flare.rotSpeed = 3.0;
+    flare.mode = 4;
 
     // Expanding electric crackle shockwave ring
-    const crackleMat = this.createShockwaveMaterial(ringOuterHex, ringCoreHex, 2.05, 2.75, 0.14);
-    const crackleRing = new THREE.Mesh(this.groundQuadGeo, crackleMat);
-    crackleRing.position.set(targetPos.x, targetPos.y + 0.16, targetPos.z);
-    crackleRing.scale.set(radius * 1.15, 1, radius * 1.15);
-    group.add(crackleRing);
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: tier === 3 ? 0.44 : 0.34,
-      update: (t, dt) => {
-        const flicker = Math.sin(t * 90) > -0.35 ? 1.0 : 0.55;
-        boltMat.opacity = Math.max(0, 1 - t * 1.45) * flicker;
-        glowMat.opacity = Math.max(0, (1 - t * 1.18) * 0.50);
-
-        if (pillarMesh && pillarMat) {
-          const ps = radius * (0.28 + t * 0.22);
-          pillarMesh.scale.set(ps, 15.0, ps);
-          pillarMat.opacity = Math.max(0, (1 - t * 1.25) * 0.42);
-        }
-
-        const flareFade = Math.max(0, 1 - t * 2.2);
-        flareMat.opacity = flareFade;
-        flareMat.rotation += dt * 3.0;
-        const fs = radius * (tier === 3 ? 1.6 : 1.18) * (0.7 + t * 0.6);
-        impactFlare.scale.set(fs, fs, 1);
-
-        const ease = 1 - Math.pow(1 - t, 2.2);
-        crackleMat.uniforms.uProgress.value = ease;
-        crackleMat.uniforms.uOpacity.value = Math.max(0, (1 - t) * 0.94);
-      },
-      dispose: () => {
-        boltMat.dispose();
-        glowMat.dispose();
-        pillarMat?.dispose();
-        flareMat.dispose();
-        crackleMat.dispose();
-      },
-    });
+    this.emitShockwave(
+      targetPos.x, targetPos.y + 0.16, targetPos.z, radius * 1.15, maxAge, 0,
+      ringOuterHex, 2.05, ringCoreHex, 2.75, 0.94, 0.14, 2.2,
+    );
 
     // Aftermath: lingering ground spark crackles & rising ion wisps
-    this.spawnLightningAftermath(targetPos, radius, tier);
-  }
-
-  private spawnLightningAftermath(targetPos: THREE.Vector3, radius: number, tier: WeaponTier): void {
-    if (this.effects.length > 70) return;
-    const group = new THREE.Group();
-    group.position.set(targetPos.x, targetPos.y + 0.12, targetPos.z);
-
-    const sparkMat = new THREE.SpriteMaterial({
-      map: this.starGlintTex,
-      color: createHdrColor(tier === 3 ? 0xffe060 : 0x70f4ff, 2.2),
-      transparent: true,
-      opacity: 0.9,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-    const wispMat = new THREE.SpriteMaterial({
-      map: this.smokePuffTex,
-      color: new THREE.Color(tier === 3 ? 0x9c78c8 : 0x628ea8),
-      transparent: true,
-      opacity: 0.35,
-      depthWrite: false,
-    });
-
-    const crackles: Array<{ sprite: THREE.Sprite; baseX: number; baseZ: number; phase: number }> = [];
+    const crackleCol = setHdrRgb(tier === 3 ? 0xffe060 : 0x70f4ff, 2.2);
     const count = tier === 3 ? 6 : 4;
     for (let i = 0; i < count; i++) {
       const a = (i / count) * Math.PI * 2 + rngRange(-0.3, 0.3);
       const r = radius * rngRange(0.22, 0.72);
-      const sp = new THREE.Sprite(sparkMat);
-      sp.position.set(Math.cos(a) * r, rngRange(0.16, 0.45), Math.sin(a) * r);
       const sc = rngRange(0.32, 0.56);
-      sp.scale.set(sc, sc, 1);
-      group.add(sp);
-      crackles.push({ sprite: sp, baseX: Math.cos(a) * r, baseZ: Math.sin(a) * r, phase: rngRange(0, 12) });
+      const sp = this.allocStar();
+      sp.age = 0; sp.maxAge = 0.48;
+      sp.hopBaseX = targetPos.x + Math.cos(a) * r;
+      sp.x = sp.hopBaseX;
+      sp.y = targetPos.y + 0.34;
+      sp.z = targetPos.z + Math.sin(a) * r;
+      sp.vx = 0; sp.vy = 0; sp.vz = 0; sp.dragY = 0;
+      sp.r = crackleCol.r; sp.g = crackleCol.g; sp.b = crackleCol.b;
+      sp.baseOpacity = 0.90;
+      sp.scaleX0 = sc; sp.scaleY0 = sc; sp.scaleX1 = sc; sp.scaleY1 = sc;
+      sp.rot = 0; sp.rotSpeed = 0;
+      sp.mode = 3;
+      sp.hopPhase = rngRange(0, 12);
     }
 
-    const wisps: Array<{ sprite: THREE.Sprite; vy: number }> = [];
+    TMP_COLOR.setHex(tier === 3 ? 0x9c78c8 : 0x628ea8);
     for (let i = 0; i < 3; i++) {
       const a = (i / 3) * Math.PI * 2 + rngRange(-0.4, 0.4);
       const r = radius * rngRange(0.08, 0.35);
-      const wp = new THREE.Sprite(wispMat);
-      wp.position.set(Math.cos(a) * r, 0.28, Math.sin(a) * r);
-      const sc = radius * rngRange(0.26, 0.40);
-      wp.scale.set(sc, sc, 1);
-      group.add(wp);
-      wisps.push({ sprite: wp, vy: rngRange(1.2, 2.0) });
+      const w = this.allocSmoke();
+      w.age = 0; w.maxAge = 0.48; w.delay = 0;
+      w.x = targetPos.x + Math.cos(a) * r;
+      w.y = targetPos.y + 0.40;
+      w.z = targetPos.z + Math.sin(a) * r;
+      w.vx = 0; w.vy = rngRange(1.2, 2.0); w.vz = 0;
+      w.dragXZ = 0; w.dragY = 0; w.liftY = 0;
+      w.r = TMP_COLOR.r; w.g = TMP_COLOR.g; w.b = TMP_COLOR.b;
+      w.peakOpacity = 0.34;
+      w.startScale = radius * 0.32;
+      w.endScale = radius * 0.66;
+      w.rot = rngRange(0, Math.PI * 2); w.rotSpeed = 0.4;
+      w.fadeMode = 1;
     }
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: 0.48,
-      update: (t, dt) => {
-        const fade = 1 - t;
-        sparkMat.opacity = fade * (0.55 + 0.45 * Math.abs(Math.sin(t * 42)));
-        wispMat.opacity = fade * 0.34;
-        for (let i = 0; i < crackles.length; i++) {
-          const c = crackles[i];
-          const hop = Math.sin(t * 28 + c.phase);
-          c.sprite.position.x = c.baseX + hop * 0.14;
-          c.sprite.position.y = 0.22 + Math.abs(hop) * 0.35;
-        }
-        for (let i = 0; i < wisps.length; i++) {
-          const w = wisps[i];
-          w.sprite.position.y += w.vy * dt;
-          const sc = radius * (0.32 + t * 0.34);
-          w.sprite.scale.set(sc, sc, 1);
-        }
-      },
-      dispose: () => {
-        sparkMat.dispose();
-        wispMat.dispose();
-      },
-    });
   }
 
-  /** Jagged HDR chain-lightning arc with branching sub-sparks between enemies. */
   public spawnChainArc(
     fromPos: THREE.Vector3,
     toPos: THREE.Vector3,
     evolved: boolean,
     tier: WeaponTier = evolved ? 3 : 1,
   ): void {
-    const group = new THREE.Group();
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(tier === 3 ? 0xfff08a : 0xdcffff, 2.35),
-      transparent: true,
-      opacity: 0.96,
-      depthWrite: false,
-      toneMapped: false,
-    });
-    const outerMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(tier === 3 ? 0xb462ff : 0x52e8ff, 1.95),
-      transparent: true,
-      opacity: 0.62,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
+    const cc = setHdrRgb(tier === 3 ? 0xfff08a : 0xdcffff, 2.35);
+    const cr = cc.r; const cg = cc.g; const cb = cc.b;
+    const oc = setHdrRgb(tier === 3 ? 0xb462ff : 0x52e8ff, 1.95);
+    const or = oc.r; const og = oc.g; const ob = oc.b;
 
-    // 3-segment jagged arc
-    const p1 = new THREE.Vector3().lerpVectors(fromPos, toPos, 0.33);
-    p1.x += rngRange(-0.45, 0.45);
-    p1.y += rngRange(0.25, 0.65);
-    p1.z += rngRange(-0.45, 0.45);
+    SCRATCH_ARC_P1.lerpVectors(fromPos, toPos, 0.33);
+    SCRATCH_ARC_P1.x += rngRange(-0.45, 0.45);
+    SCRATCH_ARC_P1.y += rngRange(0.25, 0.65);
+    SCRATCH_ARC_P1.z += rngRange(-0.45, 0.45);
 
-    const p2 = new THREE.Vector3().lerpVectors(fromPos, toPos, 0.67);
-    p2.x += rngRange(-0.45, 0.45);
-    p2.y += rngRange(0.20, 0.60);
-    p2.z += rngRange(-0.45, 0.45);
+    SCRATCH_ARC_P2.lerpVectors(fromPos, toPos, 0.67);
+    SCRATCH_ARC_P2.x += rngRange(-0.45, 0.45);
+    SCRATCH_ARC_P2.y += rngRange(0.20, 0.60);
+    SCRATCH_ARC_P2.z += rngRange(-0.45, 0.45);
 
     const cw = tier === 3 ? 0.11 : 0.075;
     const ow = tier === 3 ? 0.24 : 0.16;
-    this.addBoltSegment(group, fromPos, p1, cw, ow, coreMat, outerMat);
-    this.addBoltSegment(group, p1, p2, cw, ow, coreMat, outerMat);
-    this.addBoltSegment(group, p2, toPos, cw, ow, coreMat, outerMat);
+    this.emitBoltPair(fromPos, SCRATCH_ARC_P1, cw, ow, 0.24, cr, cg, cb, 0.96, or, og, ob, 0.62, 0);
+    this.emitBoltPair(SCRATCH_ARC_P1, SCRATCH_ARC_P2, cw, ow, 0.24, cr, cg, cb, 0.96, or, og, ob, 0.62, 0);
+    this.emitBoltPair(SCRATCH_ARC_P2, toPos, cw, ow, 0.24, cr, cg, cb, 0.96, or, og, ob, 0.62, 0);
 
-    // Evolved Urbosa's Fury: small branching electric fork off the midpoint
     if (tier === 3) {
-      const branchEnd = p1.clone().add(new THREE.Vector3(rngRange(-1.1, 1.1), rngRange(-0.3, 0.8), rngRange(-1.1, 1.1)));
-      this.addBoltSegment(group, p1, branchEnd, cw * 0.55, ow * 0.55, coreMat, outerMat);
-    }
-
-    const { sprite: hitGlint, mat: glintMat } = this.createStarSprite(
-      tier === 3 ? 0xffe46b : 0x8ef8ff,
-      2.3,
-      tier === 3 ? 1.05 : 0.72,
-      0.95,
-    );
-    hitGlint.position.copy(toPos);
-    group.add(hitGlint);
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: 0.24,
-      update: (t) => {
-        const f = 1 - t;
-        coreMat.opacity = f * 0.96;
-        outerMat.opacity = f * 0.62;
-        glintMat.opacity = f * 0.95;
-      },
-      dispose: () => {
-        coreMat.dispose();
-        outerMat.dispose();
-        glintMat.dispose();
-      },
-    });
-  }
-
-  private addBoltSegment(
-    parent: THREE.Group,
-    a: THREE.Vector3,
-    b: THREE.Vector3,
-    coreRadius: number,
-    outerRadius: number,
-    coreMat: THREE.Material,
-    outerMat: THREE.Material,
-  ): void {
-    TMP_DIR.subVectors(b, a);
-    const len = TMP_DIR.length();
-    if (len < 0.04) return;
-    TMP_NORM.copy(TMP_DIR).multiplyScalar(1 / len);
-
-    const coreSeg = new THREE.Mesh(this.cylinderGeo, coreMat);
-    coreSeg.position.copy(a).addScaledVector(TMP_DIR, 0.5);
-    coreSeg.scale.set(coreRadius, len, coreRadius);
-    coreSeg.quaternion.setFromUnitVectors(TMP_UP, TMP_NORM);
-    parent.add(coreSeg);
-
-    const outerSeg = new THREE.Mesh(this.cylinderGeo, outerMat);
-    outerSeg.position.copy(coreSeg.position);
-    outerSeg.scale.set(outerRadius, len, outerRadius);
-    outerSeg.quaternion.copy(coreSeg.quaternion);
-    parent.add(outerSeg);
-  }
-
-  // ===========================================================================
-  // 6. WHIRLWIND / REVALI'S TEMPEST
-  //    Silhouette: multi-tier tapered helical vortex ribbons + fluttering leaf/feather silhouettes (low center opacity!)
-  //    Anticipation: ground updraft ring -> Sustain: swirling helices + lifting wind streaks -> Aftermath: dissipating breeze wisps
-  //    Tiers: Lv 4+ second counter-rotating ribbon helix | Evo radiant turquoise-emerald gale arcs + glowing feather streaks
-  // ===========================================================================
-
-  /** Anticipation: crisp ground updraft ring & lifting wind streaks when a cyclone forms. */
-  public spawnWhirlwindUpdraft(origin: THREE.Vector3, radius: number, tier: WeaponTier): void {
-    const group = new THREE.Group();
-    group.position.set(origin.x, origin.y + 0.14, origin.z);
-
-    const ringMat = this.createShockwaveMaterial(
-      tier === 3 ? 0x26f0d2 : 0x48e08e,
-      tier === 3 ? 0xc2fff4 : 0xb4ffda,
-      1.75,
-      2.2,
-      0.16,
-    );
-    const ring = new THREE.Mesh(this.groundQuadGeo, ringMat);
-    ring.scale.set(radius * 1.12, 1, radius * 1.12);
-    group.add(ring);
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: 0.28,
-      update: (t) => {
-        ringMat.uniforms.uProgress.value = t;
-        ringMat.uniforms.uOpacity.value = (1 - t) * 0.85;
-      },
-      dispose: () => ringMat.dispose(),
-    });
-  }
-
-  /** Multi-tier tapered helical vortex ribbons + fluttering Korok leaves / glowing Rito feathers. */
-  public createWhirlwindMesh(
-    radius: number,
-    evolved: boolean,
-    tier: WeaponTier = evolved ? 3 : 1,
-  ): WhirlwindVisual {
-    const group = new THREE.Group();
-    const height = tier === 3 ? 4.5 : tier === 2 ? 3.5 : 2.9;
-
-    const baseHex = tier === 3 ? 0x20d8c8 : tier === 2 ? 0x32d692 : 0x38c978;
-    const crestHex = tier === 3 ? 0x9cffef : tier === 2 ? 0x8effca : 0x9ef5b8;
-    const outerMat = this.createVortexRibbonMaterial(baseHex, crestHex, tier === 3 ? 1.95 : 1.55, tier === 3 ? 2.6 : 1.9);
-
-    const helixOuter = new THREE.Mesh(this.helicalOuterGeo, outerMat);
-    helixOuter.scale.set(radius * 0.92, height, radius * 0.92);
-    group.add(helixOuter);
-
-    // Tier 2 (Lv 4+) & Tier 3 (Evolved): Second counter-rotating ribbon helix!
-    let innerMat: THREE.ShaderMaterial | null = null;
-    let helixInner: THREE.Mesh | null = null;
-    if (tier >= 2) {
-      innerMat = this.createVortexRibbonMaterial(
-        tier === 3 ? 0x36f2e2 : 0x52e8b4,
-        tier === 3 ? 0xe0fffc : 0xc2ffe6,
-        tier === 3 ? 2.10 : 1.65,
-        tier === 3 ? -3.1 : -2.3,
+      SCRATCH_ARC_BRANCH.set(
+        SCRATCH_ARC_P1.x + rngRange(-1.1, 1.1),
+        SCRATCH_ARC_P1.y + rngRange(-0.3, 0.8),
+        SCRATCH_ARC_P1.z + rngRange(-1.1, 1.1),
       );
-      helixInner = new THREE.Mesh(this.helicalInnerGeo, innerMat);
-      helixInner.scale.set(radius * 0.86, height * 0.96, radius * 0.86);
-      group.add(helixInner);
+      this.emitBoltPair(SCRATCH_ARC_P1, SCRATCH_ARC_BRANCH, cw * 0.55, ow * 0.55, 0.24, cr, cg, cb, 0.96, or, og, ob, 0.62, 0);
     }
 
-    // Crisp ground updraft wind ring (thin open ring so ground & enemies inside stay clear)
-    const baseRing = new THREE.Mesh(
-      this.thinRingGeo,
-      tier === 3 ? this.mats.cyanGlow : this.mats.emeraldGlow,
-    );
-    baseRing.position.y = 0.14;
-    baseRing.scale.set(radius * 0.94, 1, radius * 0.94);
-    group.add(baseRing);
-
-    // Orbiting fluttering Korok leaf silhouettes (and glowing Rito feathers on Tier 3 Evolved!)
-    const leafOrbit = new THREE.Group();
-    const leafCount = tier === 3 ? 14 : tier === 2 ? 12 : 9;
-    for (let i = 0; i < leafCount; i++) {
-      const f = i / leafCount;
-      const a = f * Math.PI * 4.2;
-      const y = 0.35 + f * (height - 0.35);
-      const r = radius * (0.38 + f * 0.64);
-      const useFeather = tier === 3 && i % 2 === 0;
-      const geo = useFeather ? this.ritoFeatherGeo : this.korokLeafGeo;
-      const mat = useFeather
-        ? i % 4 === 0
-          ? this.mats.featherWhite
-          : this.mats.featherTurquoise
-        : i % 2 === 0
-          ? this.mats.leafGreen
-          : this.mats.leafMint;
-      const leaf = new THREE.Mesh(geo, mat);
-      leaf.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
-      leaf.rotation.set(0.5 + f * 1.1, -a, 0.35);
-      leaf.scale.setScalar(tier === 3 ? 0.48 : tier === 2 ? 0.38 : 0.32);
-      leafOrbit.add(leaf);
-    }
-    group.add(leafOrbit);
-
-    return {
-      group,
-      helixOuter,
-      helixInner,
-      leafOrbit,
-      update: (dt: number, elapsed: number, lifeScale: number) => {
-        helixOuter.rotation.y += dt * (tier === 3 ? 9.5 : 7.0);
-        outerMat.uniforms.uTime.value = elapsed;
-        outerMat.uniforms.uOpacity.value = 0.84 * lifeScale;
-        if (helixInner && innerMat) {
-          helixInner.rotation.y -= dt * (tier === 3 ? 12.2 : 9.2);
-          innerMat.uniforms.uTime.value = elapsed;
-          innerMat.uniforms.uOpacity.value = 0.78 * lifeScale;
-        }
-        leafOrbit.rotation.y += dt * (tier === 3 ? 8.8 : 6.8);
-        baseRing.rotation.z += dt * 4.5;
-      },
-      dispose: () => {
-        outerMat.dispose();
-        innerMat?.dispose();
-      },
-    };
+    const gc = setHdrRgb(tier === 3 ? 0xffe46b : 0x8ef8ff, 2.3);
+    const gs = tier === 3 ? 1.05 : 0.72;
+    const st = this.allocStar();
+    st.age = 0; st.maxAge = 0.24;
+    st.x = toPos.x; st.y = toPos.y; st.z = toPos.z;
+    st.vx = 0; st.vy = 0; st.vz = 0; st.dragY = 0;
+    st.r = gc.r; st.g = gc.g; st.b = gc.b;
+    st.baseOpacity = 0.95;
+    st.scaleX0 = gs; st.scaleY0 = gs; st.scaleX1 = gs; st.scaleY1 = gs;
+    st.rot = 0; st.rotSpeed = 0;
+    st.mode = 0;
   }
 
-  /** Aftermath: dissipating breeze wisps & drifting fluttering leaves when cyclone fades. */
+  // ===========================================================================
+  // 6. WHIRLWIND / REVALI'S TEMPEST TRANSIENT VFX
+  // ===========================================================================
+
+  public spawnWhirlwindUpdraft(origin: THREE.Vector3, radius: number, tier: WeaponTier): void {
+    this.emitShockwave(
+      origin.x, origin.y + 0.14, origin.z, radius * 1.12, 0.28, 0,
+      tier === 3 ? 0x26f0d2 : 0x48e08e, 1.75,
+      tier === 3 ? 0xc2fff4 : 0xb4ffda, 2.2,
+      0.85, 0.16, 1.0,
+    );
+  }
+
   public spawnWhirlwindAftermath(center: THREE.Vector3, radius: number, tier: WeaponTier): void {
-    if (this.effects.length > 68) return;
-    const group = new THREE.Group();
-    group.position.copy(center);
-
-    const puffMat = new THREE.SpriteMaterial({
-      map: this.smokePuffTex,
-      color: new THREE.Color(tier === 3 ? 0x8efcf0 : 0x9cf0be),
-      transparent: true,
-      opacity: 0.36,
-      depthWrite: false,
-    });
-
-    const wisps: Array<{ sprite: THREE.Sprite; vx: number; vy: number; vz: number }> = [];
-    const leaves: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number; spin: number }> = [];
-
+    TMP_COLOR.setHex(tier === 3 ? 0x8efcf0 : 0x9cf0be);
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + rngRange(-0.3, 0.3);
-      const sp = new THREE.Sprite(puffMat);
-      sp.position.set(Math.cos(a) * radius * 0.4, rngRange(0.4, 1.4), Math.sin(a) * radius * 0.4);
-      const sc = radius * 0.45;
-      sp.scale.set(sc, sc, 1);
-      group.add(sp);
-      wisps.push({
-        sprite: sp,
-        vx: Math.cos(a) * radius * 0.85,
-        vy: rngRange(0.8, 1.6),
-        vz: Math.sin(a) * radius * 0.85,
-      });
+      const w = this.allocSmoke();
+      w.age = 0; w.maxAge = 0.48; w.delay = 0;
+      w.x = center.x + Math.cos(a) * radius * 0.4;
+      w.y = center.y + rngRange(0.4, 1.4);
+      w.z = center.z + Math.sin(a) * radius * 0.4;
+      w.vx = Math.cos(a) * radius * 0.85;
+      w.vy = rngRange(0.8, 1.6);
+      w.vz = Math.sin(a) * radius * 0.85;
+      w.dragXZ = 0; w.dragY = 0; w.liftY = 0;
+      w.r = TMP_COLOR.r; w.g = TMP_COLOR.g; w.b = TMP_COLOR.b;
+      w.peakOpacity = 0.36;
+      w.startScale = radius * 0.45;
+      w.endScale = radius * 1.00;
+      w.rot = rngRange(0, Math.PI * 2); w.rotSpeed = 0.5;
+      w.fadeMode = 1;
     }
 
     const leafCount = tier === 3 ? 6 : 4;
     for (let i = 0; i < leafCount; i++) {
       const a = (i / leafCount) * Math.PI * 2 + rngRange(-0.4, 0.4);
       const useFeather = tier === 3 && i % 2 === 0;
-      const m = new THREE.Mesh(
-        useFeather ? this.ritoFeatherGeo : this.korokLeafGeo,
-        useFeather ? this.mats.featherTurquoise : this.mats.leafMint,
-      );
-      m.position.set(Math.cos(a) * radius * 0.5, rngRange(0.5, 2.0), Math.sin(a) * radius * 0.5);
-      m.scale.setScalar(tier === 3 ? 0.42 : 0.32);
-      group.add(m);
-      leaves.push({
-        mesh: m,
-        vx: Math.cos(a) * radius * 1.15,
-        vy: rngRange(0.4, 1.3),
-        vz: Math.sin(a) * radius * 1.15,
-        spin: rngRange(-6, 6),
-      });
+      const col = useFeather ? this.colFeatherTurq : this.colLeafMint;
+      const lf = this.allocLeaf();
+      lf.isFeather = useFeather;
+      lf.age = 0; lf.maxAge = 0.48;
+      lf.x = center.x + Math.cos(a) * radius * 0.5;
+      lf.y = center.y + rngRange(0.5, 2.0);
+      lf.z = center.z + Math.sin(a) * radius * 0.5;
+      lf.vx = Math.cos(a) * radius * 1.15;
+      lf.vy = rngRange(0.4, 1.3);
+      lf.vz = Math.sin(a) * radius * 1.15;
+      lf.rx = 0; lf.ry = -a; lf.rz = 0;
+      lf.spin = rngRange(-6, 6);
+      lf.baseScale = tier === 3 ? 0.42 : 0.32;
+      lf.r = col.r; lf.g = col.g; lf.b = col.b;
     }
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: 0.48,
-      update: (t, dt) => {
-        puffMat.opacity = (1 - t) * 0.36;
-        for (let i = 0; i < wisps.length; i++) {
-          const w = wisps[i];
-          w.sprite.position.x += w.vx * dt;
-          w.sprite.position.y += w.vy * dt;
-          w.sprite.position.z += w.vz * dt;
-          const sc = radius * (0.45 + t * 0.55);
-          w.sprite.scale.set(sc, sc, 1);
-        }
-        for (let i = 0; i < leaves.length; i++) {
-          const l = leaves[i];
-          l.mesh.position.x += l.vx * dt;
-          l.mesh.position.y += l.vy * dt;
-          l.mesh.position.z += l.vz * dt;
-          l.vy -= 1.8 * dt;
-          l.mesh.rotation.y += l.spin * dt;
-          l.mesh.rotation.x += l.spin * 0.6 * dt;
-          l.mesh.scale.setScalar(Math.max(0.02, (tier === 3 ? 0.42 : 0.32) * (1 - t)));
-        }
-      },
-      dispose: () => puffMat.dispose(),
-    });
   }
 
   // ===========================================================================
   // UNIVERSAL IMPACT SPARKS & DASH BURST
   // ===========================================================================
 
-  /** Spawns a crisp BotW star-glint + angular shard hit-spark burst (ref-009 inspired). */
   public spawnHitSpark(pos: THREE.Vector3, colorHex: number, isCrit: boolean): void {
-    if (this.effects.length > 58) return;
-
-    const group = new THREE.Group();
-    group.position.copy(pos);
-
     const flashHex = isCrit ? 0xffe44d : colorHex;
-    const { sprite: star, mat: starMat } = this.createStarSprite(
-      flashHex,
-      isCrit ? 2.45 : 1.75,
-      isCrit ? 1.15 : 0.68,
-      0.96,
-    );
-    starMat.rotation = rngRange(0, Math.PI * 0.5);
-    group.add(star);
+    const fc = setHdrRgb(flashHex, isCrit ? 2.45 : 1.75);
+    const starBase = isCrit ? 1.25 : 0.76;
+    const maxAge = isCrit ? 0.22 : 0.17;
 
-    const shardMat = new THREE.MeshBasicMaterial({
-      color: createHdrColor(flashHex, isCrit ? 2.1 : 1.55),
-      transparent: true,
-      opacity: 0.92,
-      depthWrite: false,
-      toneMapped: false,
-    });
+    const st = this.allocStar();
+    st.age = 0; st.maxAge = maxAge;
+    st.x = pos.x; st.y = pos.y; st.z = pos.z;
+    st.vx = 0; st.vy = 0; st.vz = 0; st.dragY = 0;
+    st.r = fc.r; st.g = fc.g; st.b = fc.b;
+    st.baseOpacity = 0.96;
+    st.scaleX0 = starBase * 0.65; st.scaleY0 = starBase * 0.65;
+    st.scaleX1 = starBase * 1.45; st.scaleY1 = starBase * 1.45;
+    st.rot = rngRange(0, Math.PI * 0.5); st.rotSpeed = 0;
+    st.mode = 2;
 
-    const shards: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number }> = [];
+    const sc = setHdrRgb(flashHex, isCrit ? 2.1 : 1.55);
     const count = isCrit ? 5 : 3;
+    const s = isCrit ? 0.13 : 0.085;
     for (let i = 0; i < count; i++) {
       const a = (i / count) * Math.PI * 2 + rngRange(0, 0.75);
-      const m = new THREE.Mesh(this.octaGeo, shardMat);
-      const s = isCrit ? 0.13 : 0.085;
-      m.scale.set(s * 0.75, s * 1.9, s * 0.75);
-      group.add(m);
-      shards.push({
-        mesh: m,
-        vx: Math.cos(a) * (isCrit ? 5.2 : 3.9),
-        vy: rngRange(1.8, 3.9),
-        vz: Math.sin(a) * (isCrit ? 5.2 : 3.9),
-      });
+      const sh = this.allocShard();
+      sh.age = 0; sh.maxAge = maxAge;
+      sh.x = pos.x; sh.y = pos.y; sh.z = pos.z;
+      sh.vx = Math.cos(a) * (isCrit ? 5.2 : 3.9);
+      sh.vy = rngRange(1.8, 3.9);
+      sh.vz = Math.sin(a) * (isCrit ? 5.2 : 3.9);
+      sh.gravity = 9.5;
+      sh.sx = s * 0.75; sh.sy = s * 1.9; sh.sz = s * 0.75;
+      sh.rx = 0; sh.ry = 0; sh.rz = 0;
+      sh.spinX = 0; sh.spinZ = 0;
+      sh.r = sc.r; sh.g = sc.g; sh.b = sc.b;
+      sh.baseOpacity = 0.92;
+      sh.shrinkRate = 5.4;
+      sh.minY = -999;
     }
-
-    this.scene.add(group);
-    this.addEffect({
-      object: group,
-      age: 0,
-      maxAge: isCrit ? 0.22 : 0.17,
-      update: (t, dt) => {
-        const inv = 1 - t;
-        starMat.opacity = Math.max(0, 1 - t * 1.45);
-        const starS = (isCrit ? 1.25 : 0.76) * (0.65 + t * 0.8);
-        star.scale.set(starS, starS, 1);
-
-        shardMat.opacity = inv * 0.92;
-        for (let i = 0; i < shards.length; i++) {
-          const sh = shards[i];
-          sh.mesh.position.x += sh.vx * dt;
-          sh.mesh.position.y += sh.vy * dt;
-          sh.mesh.position.z += sh.vz * dt;
-          sh.vy -= 9.5 * dt;
-          sh.mesh.scale.multiplyScalar(0.91);
-        }
-      },
-      dispose: () => {
-        starMat.dispose();
-        shardMat.dispose();
-      },
-    });
   }
 
-  /** Spawns a crisp emerald-cyan HDR wind burst ring when hero dashes. */
   public spawnDashBurst(center: THREE.Vector3, radius: number): void {
-    const shockMat = this.createShockwaveMaterial(0x3ce8c0, 0xb8fff0, 1.75, 2.25, 0.14);
-    const ring = new THREE.Mesh(this.groundQuadGeo, shockMat);
-    ring.position.set(center.x, center.y + 0.16, center.z);
-    ring.scale.set(radius * 1.08, 1, radius * 1.08);
-    this.scene.add(ring);
-
-    this.addEffect({
-      object: ring,
-      age: 0,
-      maxAge: 0.28,
-      update: (t) => {
-        const ease = 1 - (1 - t) * (1 - t);
-        shockMat.uniforms.uProgress.value = ease;
-        shockMat.uniforms.uOpacity.value = (1 - t) * 0.85;
-      },
-      dispose: () => shockMat.dispose(),
-    });
+    this.emitShockwave(
+      center.x, center.y + 0.16, center.z, radius * 1.08, 0.28, 0,
+      0x3ce8c0, 1.75, 0xb8fff0, 2.25, 0.85, 0.14, 2.0,
+    );
   }
 
   // ===========================================================================
-  // LIFECYCLE
+  // POOL ALLOCATORS & INTERNAL HELPERS (Ring-buffer recycling, zero allocation)
   // ===========================================================================
 
-  private addEffect(fx: TransientEffect): void {
-    this.effects.push(fx);
+  private allocStar(): StarParticle {
+    const p = this.stars[this.starCursor];
+    this.starCursor = (this.starCursor + 1) % this.stars.length;
+    p.active = true;
+    return p;
   }
+
+  private allocSmoke(): SmokeParticle {
+    const p = this.smokes[this.smokeCursor];
+    this.smokeCursor = (this.smokeCursor + 1) % this.smokes.length;
+    p.active = true;
+    return p;
+  }
+
+  private allocShard(): ShardParticle {
+    const p = this.shards[this.shardCursor];
+    this.shardCursor = (this.shardCursor + 1) % this.shards.length;
+    p.active = true;
+    return p;
+  }
+
+  private allocBolt(): BoltSegment {
+    const p = this.bolts[this.boltCursor];
+    this.boltCursor = (this.boltCursor + 1) % this.bolts.length;
+    p.active = true;
+    return p;
+  }
+
+  private allocSlash(): TransientSlash {
+    const p = this.slashes[this.slashCursor];
+    this.slashCursor = (this.slashCursor + 1) % this.slashes.length;
+    p.active = true;
+    return p;
+  }
+
+  private allocShockwave(): TransientShockwave {
+    const p = this.shockwaves[this.shockwaveCursor];
+    this.shockwaveCursor = (this.shockwaveCursor + 1) % this.shockwaves.length;
+    p.active = true;
+    return p;
+  }
+
+  private allocRuneDecal(): TransientRuneDecal {
+    const p = this.runeDecals[this.runeDecalCursor];
+    this.runeDecalCursor = (this.runeDecalCursor + 1) % this.runeDecals.length;
+    p.active = true;
+    return p;
+  }
+
+  private allocCharDecal(): TransientCharDecal {
+    const p = this.charDecals[this.charDecalCursor];
+    this.charDecalCursor = (this.charDecalCursor + 1) % this.charDecals.length;
+    p.active = true;
+    return p;
+  }
+
+  private allocThinRing(): TransientThinRing {
+    const p = this.thinRings[this.thinRingCursor];
+    this.thinRingCursor = (this.thinRingCursor + 1) % this.thinRings.length;
+    p.active = true;
+    return p;
+  }
+
+  private allocCoreSphere(): TransientCoreSphere {
+    const p = this.coreSpheres[this.coreSphereCursor];
+    this.coreSphereCursor = (this.coreSphereCursor + 1) % this.coreSpheres.length;
+    p.active = true;
+    return p;
+  }
+
+  private allocLeaf(): TransientLeaf {
+    const p = this.leaves[this.leafCursor];
+    this.leafCursor = (this.leafCursor + 1) % this.leaves.length;
+    p.active = true;
+    return p;
+  }
+
+  private emitShockwave(
+    x: number, y: number, z: number, scale: number, maxAge: number, delay: number,
+    outerHex: number, outerBoost: number, coreHex: number, coreBoost: number,
+    baseOpacity: number, thickness: number, easePow: number,
+  ): void {
+    const sw = this.allocShockwave();
+    sw.age = 0; sw.maxAge = maxAge; sw.delay = delay;
+    sw.x = x; sw.y = y; sw.z = z; sw.scale = scale;
+    const oc = setHdrRgb(outerHex, outerBoost);
+    sw.outerR = oc.r; sw.outerG = oc.g; sw.outerB = oc.b;
+    const cc = setHdrRgb(coreHex, coreBoost);
+    sw.coreR = cc.r; sw.coreG = cc.g; sw.coreB = cc.b;
+    sw.baseOpacity = baseOpacity; sw.thickness = thickness; sw.easePow = easePow;
+  }
+
+  private emitBoltPair(
+    a: THREE.Vector3, b: THREE.Vector3,
+    coreRadius: number, outerRadius: number, maxAge: number,
+    cr: number, cg: number, cb: number, coreOp: number,
+    or: number, og: number, ob: number, outerOp: number,
+    flickerFreq: number,
+  ): void {
+    TMP_DIR.subVectors(b, a);
+    const len = TMP_DIR.length();
+    if (len < 0.04) return;
+    TMP_NORM.copy(TMP_DIR).multiplyScalar(1 / len);
+    TMP_QUAT.setFromUnitVectors(TMP_UP, TMP_NORM);
+    const mx = a.x + TMP_DIR.x * 0.5;
+    const my = a.y + TMP_DIR.y * 0.5;
+    const mz = a.z + TMP_DIR.z * 0.5;
+
+    const cSeg = this.allocBolt();
+    cSeg.isGlow = false;
+    cSeg.age = 0; cSeg.maxAge = maxAge;
+    cSeg.x = mx; cSeg.y = my; cSeg.z = mz;
+    cSeg.qx = TMP_QUAT.x; cSeg.qy = TMP_QUAT.y; cSeg.qz = TMP_QUAT.z; cSeg.qw = TMP_QUAT.w;
+    cSeg.radius0 = coreRadius; cSeg.radius1 = coreRadius; cSeg.length = len;
+    cSeg.r = cr; cSeg.g = cg; cSeg.b = cb;
+    cSeg.baseOpacity = coreOp;
+    cSeg.fadeMult = flickerFreq > 0 ? 1.45 : 1.0;
+    cSeg.flickerFreq = flickerFreq; cSeg.flickerThresh = -0.35; cSeg.flickerLow = 0.55;
+
+    const oSeg = this.allocBolt();
+    oSeg.isGlow = true;
+    oSeg.age = 0; oSeg.maxAge = maxAge;
+    oSeg.x = mx; oSeg.y = my; oSeg.z = mz;
+    oSeg.qx = TMP_QUAT.x; oSeg.qy = TMP_QUAT.y; oSeg.qz = TMP_QUAT.z; oSeg.qw = TMP_QUAT.w;
+    oSeg.radius0 = outerRadius; oSeg.radius1 = outerRadius; oSeg.length = len;
+    oSeg.r = or; oSeg.g = og; oSeg.b = ob;
+    oSeg.baseOpacity = outerOp;
+    oSeg.fadeMult = flickerFreq > 0 ? 1.18 : 1.0;
+    oSeg.flickerFreq = 0; oSeg.flickerThresh = -2; oSeg.flickerLow = 1;
+  }
+
+  private pushStar(
+    x: number, y: number, z: number,
+    sx: number, sy: number, rot: number,
+    r: number, g: number, b: number, alpha: number,
+  ): void {
+    if (this.starFrameCount >= MAX_STARS) return;
+    const idx = this.starFrameCount++;
+    this.starPosAttr.setXYZ(idx, x, y, z);
+    this.starScaleRotAttr.setXYZ(idx, sx, sy, rot);
+    this.starColorAttr.setXYZW(idx, r, g, b, alpha);
+  }
+
+  private pushRuneDecal(
+    x: number, y: number, z: number,
+    rotX: number, yaw: number, scale: number,
+    r: number, g: number, b: number, alpha: number,
+  ): void {
+    if (this.runeDecalFrameCount >= MAX_RUNE_DECALS) return;
+    const idx = this.runeDecalFrameCount++;
+    TMP_POS.set(x, y, z);
+    TMP_EULER.set(rotX, yaw, 0);
+    TMP_QUAT.setFromEuler(TMP_EULER);
+    TMP_SCALE.set(scale, 1, scale);
+    TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+    this.runeDecalMesh.setMatrixAt(idx, TMP_MAT4);
+    this.runeDecalColorAttr.setXYZW(idx, r, g, b, alpha);
+  }
+
+  private pushThinRing(
+    x: number, y: number, z: number,
+    yaw: number, scale: number,
+    r: number, g: number, b: number, alpha: number,
+  ): void {
+    if (this.thinRingFrameCount >= MAX_THIN_RINGS) return;
+    const idx = this.thinRingFrameCount++;
+    TMP_POS.set(x, y, z);
+    TMP_EULER.set(0, yaw, 0);
+    TMP_QUAT.setFromEuler(TMP_EULER);
+    TMP_SCALE.set(scale, 1, scale);
+    TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+    this.thinRingMesh.setMatrixAt(idx, TMP_MAT4);
+    this.thinRingColorAttr.setXYZW(idx, r, g, b, alpha);
+  }
+
+  // ===========================================================================
+  // FRAME UPDATE & INSTANCED BUFFER FLUSH (Zero Allocations)
+  // ===========================================================================
 
   public update(dt: number): void {
-    for (let i = this.effects.length - 1; i >= 0; i--) {
-      const fx = this.effects[i];
-      fx.age += dt;
-      const t = fx.age / fx.maxAge;
+    // 1. Update transient star glints/motes/embers -> append to starMesh
+    for (let i = 0; i < this.stars.length; i++) {
+      const s = this.stars[i];
+      if (!s.active) continue;
+      s.age += dt;
+      const t = s.age / s.maxAge;
       if (t >= 1) {
-        this.scene.remove(fx.object);
-        fx.dispose();
-        this.effects.splice(i, 1);
-      } else {
-        fx.update(t, dt);
+        s.active = false;
+        continue;
       }
+
+      if (s.mode === 3) {
+        const hop = Math.sin(t * 28 + s.hopPhase);
+        s.x = s.hopBaseX + hop * 0.14;
+        const yOff = Math.abs(hop) * 0.35;
+        const alpha = (1 - t) * (0.55 + 0.45 * Math.abs(Math.sin(t * 42))) * s.baseOpacity;
+        this.pushStar(s.x, s.y + yOff, s.z, s.scaleX0, s.scaleY0, s.rot, s.r, s.g, s.b, alpha);
+        continue;
+      }
+
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.z += s.vz * dt;
+      if (s.dragY > 0) s.vy *= 1 - Math.min(0.9, dt * s.dragY);
+      s.rot += s.rotSpeed * dt;
+
+      let sx: number;
+      let sy: number;
+      let alpha: number;
+      if (s.mode === 1) {
+        const pulse = Math.sin(t * Math.PI);
+        const mult = 0.45 + pulse * 0.95;
+        sx = s.scaleX0 * mult;
+        sy = s.scaleY0 * mult;
+        alpha = Math.min(1, (1 - t * 0.45) * (0.55 + pulse * 0.6)) * s.baseOpacity;
+      } else if (s.mode === 2) {
+        sx = s.scaleX0 + (s.scaleX1 - s.scaleX0) * t;
+        sy = s.scaleY0 + (s.scaleY1 - s.scaleY0) * t;
+        alpha = Math.max(0, 1 - t * 1.45) * s.baseOpacity;
+      } else if (s.mode === 4) {
+        sx = s.scaleX0 + (s.scaleX1 - s.scaleX0) * t;
+        sy = s.scaleY0 + (s.scaleY1 - s.scaleY0) * t;
+        alpha = Math.max(0, 1 - t * 1.15) * s.baseOpacity;
+      } else {
+        sx = s.scaleX0 + (s.scaleX1 - s.scaleX0) * t;
+        sy = s.scaleY0 + (s.scaleY1 - s.scaleY0) * t;
+        alpha = (1 - t) * s.baseOpacity;
+      }
+
+      if (alpha > 0.01) {
+        this.pushStar(s.x, s.y, s.z, sx, sy, s.rot, s.r, s.g, s.b, alpha);
+      }
+    }
+
+    // 2. Update billowing smoke puffs & wisps
+    let smokeCount = 0;
+    for (let i = 0; i < this.smokes.length; i++) {
+      const sm = this.smokes[i];
+      if (!sm.active) continue;
+      sm.age += dt;
+      if (sm.age >= sm.maxAge) {
+        sm.active = false;
+        continue;
+      }
+      if (sm.age < sm.delay) continue;
+      const pt = (sm.age - sm.delay) / Math.max(0.001, sm.maxAge - sm.delay);
+
+      if (sm.dragXZ > 0) {
+        const d = Math.exp(-dt * sm.dragXZ);
+        sm.vx *= d;
+        sm.vz *= d;
+      }
+      if (sm.dragY > 0) {
+        sm.vy = sm.vy * Math.exp(-dt * sm.dragY) + sm.liftY * dt;
+      }
+      sm.x += sm.vx * dt;
+      sm.y += sm.vy * dt;
+      sm.z += sm.vz * dt;
+      sm.rot += sm.rotSpeed * dt;
+
+      const puffEase = sm.fadeMode === 0 ? 1 - (1 - pt) * (1 - pt) : pt;
+      const sc = sm.startScale + (sm.endScale - sm.startScale) * puffEase;
+      let alpha: number;
+      if (sm.fadeMode === 0) {
+        const fadeIn = Math.min(1, pt * 5.0);
+        const fadeOut = 1 - Math.pow(pt, 1.5);
+        alpha = fadeIn * fadeOut * sm.peakOpacity;
+      } else {
+        alpha = (1 - pt) * sm.peakOpacity;
+      }
+
+      if (alpha > 0.01 && smokeCount < MAX_SMOKES) {
+        const idx = smokeCount++;
+        this.smokePosAttr.setXYZ(idx, sm.x, sm.y, sm.z);
+        this.smokeScaleRotAttr.setXYZ(idx, sc, sc, sm.rot);
+        this.smokeColorAttr.setXYZW(idx, sm.r, sm.g, sm.b, alpha);
+      }
+    }
+
+    // 3. Update flying angular HDR shards
+    let shardCount = 0;
+    for (let i = 0; i < this.shards.length; i++) {
+      const sh = this.shards[i];
+      if (!sh.active) continue;
+      sh.age += dt;
+      const t = sh.age / sh.maxAge;
+      if (t >= 1) {
+        sh.active = false;
+        continue;
+      }
+      sh.x += sh.vx * dt;
+      sh.y += sh.vy * dt;
+      sh.z += sh.vz * dt;
+      sh.vy -= sh.gravity * dt;
+      sh.rx += sh.spinX * dt;
+      sh.rz += sh.spinZ * dt;
+      if (sh.shrinkRate > 0) {
+        const k = Math.exp(-sh.shrinkRate * dt);
+        sh.sx *= k; sh.sy *= k; sh.sz *= k;
+      }
+      const alpha = Math.max(0, 1 - t) * sh.baseOpacity;
+      if (sh.y >= sh.minY && alpha > 0.02 && shardCount < MAX_SHARDS) {
+        const idx = shardCount++;
+        TMP_POS.set(sh.x, sh.y, sh.z);
+        TMP_EULER.set(sh.rx, sh.ry, sh.rz);
+        TMP_QUAT.setFromEuler(TMP_EULER);
+        TMP_SCALE.set(sh.sx, sh.sy, sh.sz);
+        TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+        this.shardMesh.setMatrixAt(idx, TMP_MAT4);
+        this.shardColorAttr.setXYZW(idx, sh.r, sh.g, sh.b, alpha);
+      }
+    }
+
+    // 4. Update lightning / chain / guardian bolt segments
+    let boltCoreCount = 0;
+    let boltGlowCount = 0;
+    for (let i = 0; i < this.bolts.length; i++) {
+      const b = this.bolts[i];
+      if (!b.active) continue;
+      b.age += dt;
+      const t = b.age / b.maxAge;
+      if (t >= 1) {
+        b.active = false;
+        continue;
+      }
+      const flicker =
+        b.flickerFreq > 0 ? (Math.sin(t * b.flickerFreq) > b.flickerThresh ? 1.0 : b.flickerLow) : 1.0;
+      const rawFade = b.fadeMult < 0 ? 0.35 + t * 0.65 : Math.max(0, 1 - t * b.fadeMult);
+      const alpha = rawFade * b.baseOpacity * flicker;
+      if (alpha <= 0.01) continue;
+
+      const rad = b.radius0 + (b.radius1 - b.radius0) * t;
+      TMP_POS.set(b.x, b.y, b.z);
+      TMP_QUAT.set(b.qx, b.qy, b.qz, b.qw);
+      TMP_SCALE.set(rad, b.length, rad);
+      TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+
+      if (b.isGlow) {
+        if (boltGlowCount < MAX_BOLT_SEGS) {
+          const idx = boltGlowCount++;
+          this.boltGlowMesh.setMatrixAt(idx, TMP_MAT4);
+          this.boltGlowColorAttr.setXYZW(idx, b.r, b.g, b.b, alpha);
+        }
+      } else if (boltCoreCount < MAX_BOLT_SEGS) {
+        const idx = boltCoreCount++;
+        this.boltCoreMesh.setMatrixAt(idx, TMP_MAT4);
+        this.boltCoreColorAttr.setXYZW(idx, b.r, b.g, b.b, alpha);
+      }
+    }
+
+    // 5. Update sword slash arcs & spin rings
+    let slashCount = 0;
+    let spinCount = 0;
+    for (let i = 0; i < this.slashes.length; i++) {
+      const sl = this.slashes[i];
+      if (!sl.active) continue;
+      sl.age += dt;
+      const t = sl.age / sl.maxAge;
+      if (t >= 1) {
+        sl.active = false;
+        continue;
+      }
+      const ease = 1 - (1 - t) * (1 - t);
+      const yaw = sl.startYaw + sl.sweepDelta * ease + sl.extraYawDelta * t;
+      const sc = sl.radius * sl.scaleMult * (sl.scaleStart + ease * sl.scaleGrow);
+      const prog = Math.min(1, t * sl.progressMult);
+      const alpha = (1 - t) * sl.baseOpacity;
+
+      TMP_POS.set(sl.x, sl.y, sl.z);
+      TMP_EULER.set(0, yaw, sl.rollZ);
+      TMP_QUAT.setFromEuler(TMP_EULER);
+      TMP_SCALE.set(sc, 1, sc);
+      TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+
+      if (sl.isSpin) {
+        if (spinCount < MAX_SPIN_RINGS) {
+          const idx = spinCount++;
+          this.spinRingMesh.setMatrixAt(idx, TMP_MAT4);
+          this.spinFillAttr.setXYZ(idx, sl.fillR, sl.fillG, sl.fillB);
+          this.spinEdgeAttr.setXYZ(idx, sl.edgeR, sl.edgeG, sl.edgeB);
+          this.spinCoreAttr.setXYZ(idx, sl.coreR, sl.coreG, sl.coreB);
+          this.spinParamsAttr.setXY(idx, prog, alpha);
+        }
+      } else if (slashCount < MAX_SLASH_ARCS) {
+        const idx = slashCount++;
+        this.slashArcMesh.setMatrixAt(idx, TMP_MAT4);
+        this.slashFillAttr.setXYZ(idx, sl.fillR, sl.fillG, sl.fillB);
+        this.slashEdgeAttr.setXYZ(idx, sl.edgeR, sl.edgeG, sl.edgeB);
+        this.slashCoreAttr.setXYZ(idx, sl.coreR, sl.coreG, sl.coreB);
+        this.slashParamsAttr.setXY(idx, prog, alpha);
+      }
+    }
+
+    // 6. Update eroded ground shockwaves
+    let shockCount = 0;
+    for (let i = 0; i < this.shockwaves.length; i++) {
+      const sw = this.shockwaves[i];
+      if (!sw.active) continue;
+      sw.age += dt;
+      if (sw.age >= sw.delay + sw.maxAge) {
+        sw.active = false;
+        continue;
+      }
+      if (sw.age < sw.delay) continue;
+      const t = (sw.age - sw.delay) / sw.maxAge;
+      const ease = sw.easePow === 1 ? t : 1 - Math.pow(1 - t, sw.easePow);
+      const alpha = Math.max(0, (1 - t) * sw.baseOpacity);
+
+      if (alpha > 0.01 && shockCount < MAX_SHOCKWAVES) {
+        const idx = shockCount++;
+        TMP_POS.set(sw.x, sw.y, sw.z);
+        TMP_QUAT.identity();
+        TMP_SCALE.set(sw.scale, 1, sw.scale);
+        TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+        this.shockwaveMesh.setMatrixAt(idx, TMP_MAT4);
+        this.shockOuterAttr.setXYZ(idx, sw.outerR, sw.outerG, sw.outerB);
+        this.shockCoreAttr.setXYZ(idx, sw.coreR, sw.coreG, sw.coreB);
+        this.shockParamsAttr.setXYZ(idx, ease, alpha, sw.thickness);
+      }
+    }
+
+    // 7. Update transient Sheikah rune decals & dark char decals
+    for (let i = 0; i < this.runeDecals.length; i++) {
+      const rd = this.runeDecals[i];
+      if (!rd.active) continue;
+      rd.age += dt;
+      const t = rd.age / rd.maxAge;
+      if (t >= 1) {
+        rd.active = false;
+        continue;
+      }
+      rd.yaw += rd.rotSpeed * dt;
+      const sc = rd.scale0 + (rd.scale1 - rd.scale0) * t;
+      let alpha: number;
+      if (rd.mode === 0) {
+        const cool = Math.pow(Math.max(0.0001, 1 - t), 1.4);
+        alpha = rd.baseOpacity * cool * (0.85 + 0.15 * Math.sin(t * 18));
+      } else {
+        alpha = (0.55 + 0.45 * Math.sin(t * Math.PI * 5)) * rd.baseOpacity;
+      }
+      if (alpha > 0.01) {
+        this.pushRuneDecal(rd.x, rd.y, rd.z, 0, rd.yaw, sc, rd.r, rd.g, rd.b, alpha);
+      }
+    }
+
+    let charCount = 0;
+    for (let i = 0; i < this.charDecals.length; i++) {
+      const ch = this.charDecals[i];
+      if (!ch.active) continue;
+      ch.age += dt;
+      const t = ch.age / ch.maxAge;
+      if (t >= 1) {
+        ch.active = false;
+        continue;
+      }
+      const alpha = ch.baseOpacity * Math.pow(Math.max(0.0001, 1 - t), 1.4);
+      if (alpha > 0.01 && charCount < MAX_CHAR_DECALS) {
+        const idx = charCount++;
+        TMP_POS.set(ch.x, ch.y, ch.z);
+        TMP_QUAT.identity();
+        TMP_SCALE.set(ch.scale, 1, ch.scale);
+        TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+        this.charDecalMesh.setMatrixAt(idx, TMP_MAT4);
+        this.charDecalColorAttr.setXYZW(idx, 0.008, 0.011, 0.016, alpha);
+      }
+    }
+
+    // 8. Update transient thin rings
+    for (let i = 0; i < this.thinRings.length; i++) {
+      const tr = this.thinRings[i];
+      if (!tr.active) continue;
+      tr.age += dt;
+      const t = tr.age / tr.maxAge;
+      if (t >= 1) {
+        tr.active = false;
+        continue;
+      }
+      const k = tr.easeOut ? 1 - (1 - t) * (1 - t) : t;
+      const sc = tr.scale0 + (tr.scale1 - tr.scale0) * k;
+      const alpha = (1 - t) * tr.baseOpacity;
+      if (alpha > 0.01) {
+        this.pushThinRing(tr.x, tr.y, tr.z, 0, sc, tr.r, tr.g, tr.b, alpha);
+      }
+    }
+
+    // 9. Update bomb detonation core spheres & plasma domes
+    let coreCount = 0;
+    let plasmaCount = 0;
+    for (let i = 0; i < this.coreSpheres.length; i++) {
+      const cs = this.coreSpheres[i];
+      if (!cs.active) continue;
+      cs.age += dt;
+      const t = cs.age / cs.maxAge;
+      if (t >= 1) {
+        cs.active = false;
+        continue;
+      }
+      const ease = 1 - Math.pow(1 - t, 3);
+      const rad = cs.r0 + (cs.r1 - cs.r0) * ease;
+      const alpha = Math.max(0, (1 - t * cs.fadeMult) * cs.baseOpacity);
+      if (alpha <= 0.01) continue;
+
+      TMP_POS.set(cs.x, cs.y, cs.z);
+      TMP_QUAT.identity();
+      TMP_SCALE.set(rad, rad * cs.ySquash, rad);
+      TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+
+      if (cs.isPlasma) {
+        if (plasmaCount < MAX_CORES) {
+          const idx = plasmaCount++;
+          this.plasmaDomeMesh.setMatrixAt(idx, TMP_MAT4);
+          this.plasmaDomeColorAttr.setXYZW(idx, cs.r, cs.g, cs.b, alpha);
+        }
+      } else if (coreCount < MAX_CORES) {
+        const idx = coreCount++;
+        this.coreSphereMesh.setMatrixAt(idx, TMP_MAT4);
+        this.coreSphereColorAttr.setXYZW(idx, cs.r, cs.g, cs.b, alpha);
+      }
+    }
+
+    // 10. Update whirlwind aftermath drifting leaves & feathers
+    for (let i = 0; i < this.leaves.length; i++) {
+      const lf = this.leaves[i];
+      if (!lf.active) continue;
+      lf.age += dt;
+      const t = lf.age / lf.maxAge;
+      if (t >= 1) {
+        lf.active = false;
+        continue;
+      }
+      lf.x += lf.vx * dt;
+      lf.y += lf.vy * dt;
+      lf.z += lf.vz * dt;
+      lf.vy -= 1.8 * dt;
+      lf.ry += lf.spin * dt;
+      lf.rx += lf.spin * 0.6 * dt;
+      const sc = Math.max(0.02, lf.baseScale * (1 - t));
+
+      TMP_POS.set(lf.x, lf.y, lf.z);
+      TMP_EULER.set(lf.rx, lf.ry, lf.rz);
+      TMP_QUAT.setFromEuler(TMP_EULER);
+      TMP_SCALE.set(sc, sc, sc);
+      TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+
+      if (lf.isFeather) {
+        if (this.featherFrameCount < MAX_FEATHERS) {
+          const idx = this.featherFrameCount++;
+          this.featherMesh.setMatrixAt(idx, TMP_MAT4);
+          this.featherColorAttr.setXYZW(idx, lf.r, lf.g, lf.b, 1.0);
+        }
+      } else if (this.leafFrameCount < MAX_LEAVES) {
+        const idx = this.leafFrameCount++;
+        this.leafMesh.setMatrixAt(idx, TMP_MAT4);
+        this.leafColorAttr.setXYZW(idx, lf.r, lf.g, lf.b, 1.0);
+      }
+    }
+
+    // 11. Flush all counts, visibility, and dirty GPU attributes
+    this.flushBillboard(this.starMesh, this.starFrameCount, this.starPosAttr, this.starScaleRotAttr, this.starColorAttr);
+    this.flushBillboard(this.smokeMesh, smokeCount, this.smokePosAttr, this.smokeScaleRotAttr, this.smokeColorAttr);
+    this.flushInstanced(this.shardMesh, shardCount, this.shardColorAttr);
+    this.flushInstanced(this.boltCoreMesh, boltCoreCount, this.boltCoreColorAttr);
+    this.flushInstanced(this.boltGlowMesh, boltGlowCount, this.boltGlowColorAttr);
+    this.flushInstanced(this.runeDecalMesh, this.runeDecalFrameCount, this.runeDecalColorAttr);
+    this.flushInstanced(this.charDecalMesh, charCount, this.charDecalColorAttr);
+    this.flushInstanced(this.thinRingMesh, this.thinRingFrameCount, this.thinRingColorAttr);
+    this.flushInstanced(this.coreSphereMesh, coreCount, this.coreSphereColorAttr);
+    this.flushInstanced(this.plasmaDomeMesh, plasmaCount, this.plasmaDomeColorAttr);
+
+    this.flushSlash(this.slashArcMesh, slashCount, this.slashFillAttr, this.slashEdgeAttr, this.slashCoreAttr, this.slashParamsAttr);
+    this.flushSlash(this.spinRingMesh, spinCount, this.spinFillAttr, this.spinEdgeAttr, this.spinCoreAttr, this.spinParamsAttr);
+    this.flushSlash(this.orbiterTrailMesh, this.orbiterTrailFrameCount, this.orbTrailFillAttr, this.orbTrailEdgeAttr, this.orbTrailCoreAttr, this.orbTrailParamsAttr);
+
+    this.shockwaveMesh.count = shockCount;
+    this.shockwaveMesh.visible = shockCount > 0;
+    if (shockCount > 0) {
+      this.shockwaveMesh.instanceMatrix.needsUpdate = true;
+      this.shockOuterAttr.needsUpdate = true;
+      this.shockCoreAttr.needsUpdate = true;
+      this.shockParamsAttr.needsUpdate = true;
+    }
+
+    this.flushMatrixOnly(this.skywardWaveMesh, this.skywardWaveFrameCount);
+    this.flushMatrixOnly(this.boomerangT1Mesh, this.boomerangT1Count);
+    this.flushMatrixOnly(this.boomerangT2Mesh, this.boomerangT2Count);
+    this.flushMatrixOnly(this.chakramT3Mesh, this.chakramT3Count);
+
+    const trailIndices = this.trailFrameCount * (MAX_BOOMERANG_TRAIL_SEGS - 1) * 6;
+    this.boomerangTrailMesh.visible = trailIndices > 0;
+    this.boomerangTrailMesh.geometry.setDrawRange(0, trailIndices);
+    if (trailIndices > 0) {
+      this.trailPosAttr.needsUpdate = true;
+      this.trailEdgeAttr.needsUpdate = true;
+      this.trailCoreAttr.needsUpdate = true;
+      this.trailParamsAttr.needsUpdate = true;
+    }
+
+    this.flushMatrixOnly(this.bombT1Mesh, this.bombT1Count);
+    this.flushMatrixOnly(this.bombT2Mesh, this.bombT2Count);
+    this.flushMatrixOnly(this.bombT3Mesh, this.bombT3Count);
+
+    this.flushMatrixOnly(this.orbiterT1Mesh, this.orbiterT1Count);
+    this.flushMatrixOnly(this.orbiterT2Mesh, this.orbiterT2Count);
+    this.flushMatrixOnly(this.guardianT3Mesh, this.guardianT3Count);
+
+    this.whirlwindOuterMesh.count = this.wwOuterCount;
+    this.whirlwindOuterMesh.visible = this.wwOuterCount > 0;
+    if (this.wwOuterCount > 0) {
+      this.whirlwindOuterMesh.instanceMatrix.needsUpdate = true;
+      this.wwOuterBaseAttr.needsUpdate = true;
+      this.wwOuterCrestAttr.needsUpdate = true;
+      this.wwOuterParamsAttr.needsUpdate = true;
+    }
+
+    this.whirlwindInnerMesh.count = this.wwInnerCount;
+    this.whirlwindInnerMesh.visible = this.wwInnerCount > 0;
+    if (this.wwInnerCount > 0) {
+      this.whirlwindInnerMesh.instanceMatrix.needsUpdate = true;
+      this.wwInnerBaseAttr.needsUpdate = true;
+      this.wwInnerCrestAttr.needsUpdate = true;
+      this.wwInnerParamsAttr.needsUpdate = true;
+    }
+
+    this.flushInstanced(this.leafMesh, this.leafFrameCount, this.leafColorAttr);
+    this.flushInstanced(this.featherMesh, this.featherFrameCount, this.featherColorAttr);
+  }
+
+  private flushMatrixOnly(mesh: THREE.InstancedMesh, count: number): void {
+    mesh.count = count;
+    mesh.visible = count > 0;
+    if (count > 0) mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private flushInstanced(
+    mesh: THREE.InstancedMesh,
+    count: number,
+    colorAttr: THREE.InstancedBufferAttribute,
+  ): void {
+    mesh.count = count;
+    mesh.visible = count > 0;
+    if (count > 0) {
+      mesh.instanceMatrix.needsUpdate = true;
+      colorAttr.needsUpdate = true;
+    }
+  }
+
+  private flushBillboard(
+    mesh: THREE.InstancedMesh,
+    count: number,
+    posAttr: THREE.InstancedBufferAttribute,
+    scaleRotAttr: THREE.InstancedBufferAttribute,
+    colorAttr: THREE.InstancedBufferAttribute,
+  ): void {
+    mesh.count = count;
+    mesh.visible = count > 0;
+    if (count > 0) {
+      posAttr.needsUpdate = true;
+      scaleRotAttr.needsUpdate = true;
+      colorAttr.needsUpdate = true;
+    }
+  }
+
+  private flushSlash(
+    mesh: THREE.InstancedMesh,
+    count: number,
+    fillAttr: THREE.InstancedBufferAttribute,
+    edgeAttr: THREE.InstancedBufferAttribute,
+    coreAttr: THREE.InstancedBufferAttribute,
+    paramsAttr: THREE.InstancedBufferAttribute,
+  ): void {
+    mesh.count = count;
+    mesh.visible = count > 0;
+    if (count > 0) {
+      mesh.instanceMatrix.needsUpdate = true;
+      fillAttr.needsUpdate = true;
+      edgeAttr.needsUpdate = true;
+      coreAttr.needsUpdate = true;
+      paramsAttr.needsUpdate = true;
     }
   }
 
   public clearAll(): void {
-    for (const fx of this.effects) {
-      this.scene.remove(fx.object);
-      fx.dispose();
-    }
-    this.effects.length = 0;
+    for (let i = 0; i < this.stars.length; i++) this.stars[i].active = false;
+    for (let i = 0; i < this.smokes.length; i++) this.smokes[i].active = false;
+    for (let i = 0; i < this.shards.length; i++) this.shards[i].active = false;
+    for (let i = 0; i < this.bolts.length; i++) this.bolts[i].active = false;
+    for (let i = 0; i < this.slashes.length; i++) this.slashes[i].active = false;
+    for (let i = 0; i < this.shockwaves.length; i++) this.shockwaves[i].active = false;
+    for (let i = 0; i < this.runeDecals.length; i++) this.runeDecals[i].active = false;
+    for (let i = 0; i < this.charDecals.length; i++) this.charDecals[i].active = false;
+    for (let i = 0; i < this.thinRings.length; i++) this.thinRings[i].active = false;
+    for (let i = 0; i < this.coreSpheres.length; i++) this.coreSpheres[i].active = false;
+    for (let i = 0; i < this.leaves.length; i++) this.leaves[i].active = false;
+    this.beginFrame();
+    this.update(0);
   }
 
   public dispose(): void {
     this.clearAll();
+    const meshes: THREE.Object3D[] = [
+      this.starMesh, this.smokeMesh, this.shardMesh,
+      this.boltCoreMesh, this.boltGlowMesh, this.runeDecalMesh, this.charDecalMesh,
+      this.thinRingMesh, this.coreSphereMesh, this.plasmaDomeMesh,
+      this.slashArcMesh, this.spinRingMesh, this.orbiterTrailMesh, this.shockwaveMesh,
+      this.skywardWaveMesh, this.boomerangT1Mesh, this.boomerangT2Mesh, this.chakramT3Mesh,
+      this.boomerangTrailMesh, this.bombT1Mesh, this.bombT2Mesh, this.bombT3Mesh,
+      this.orbiterT1Mesh, this.orbiterT2Mesh, this.guardianT3Mesh,
+      this.whirlwindOuterMesh, this.whirlwindInnerMesh, this.leafMesh, this.featherMesh,
+    ];
+    for (let i = 0; i < meshes.length; i++) {
+      this.scene.remove(meshes[i]);
+    }
+
     this.smokePuffTex.dispose();
     this.starGlintTex.dispose();
     this.energyNoiseTex.dispose();
     this.sheikahRuneTex.dispose();
 
-    this.slashArcGeo.dispose();
-    this.spinRingGeo.dispose();
-    this.waveBladeGeo.dispose();
-    this.waveRimGeo.dispose();
-    this.orbiterTrailGeo.dispose();
-    this.boomerangWingGeo.dispose();
-    this.boomerangTrimGeo.dispose();
-    this.chakramGeo.dispose();
-    this.bombCoreGeo.dispose();
-    this.bombCageGeo.dispose();
-    this.sheikahPrismGeo.dispose();
-    this.guardianTurretGeo.dispose();
-    this.helicalOuterGeo.dispose();
-    this.helicalInnerGeo.dispose();
-    this.korokLeafGeo.dispose();
-    this.ritoFeatherGeo.dispose();
-    this.groundQuadGeo.dispose();
-    this.sphereGeo.dispose();
-    this.ringGeo.dispose();
-    this.thinRingGeo.dispose();
-    this.octaGeo.dispose();
-    this.boxGeo.dispose();
-    this.cylinderGeo.dispose();
-
-    Object.values(this.mats).forEach((m) => m.dispose());
+    for (let i = 0; i < this.ownedGeos.length; i++) this.ownedGeos[i].dispose();
+    for (let i = 0; i < this.ownedMats.length; i++) this.ownedMats[i].dispose();
   }
+}
+
+// ============================================================================
+// MULTI-PART VERTEX-COLOR GEOMETRY MERGER (Run ONCE at init)
+// ============================================================================
+
+interface MergePartSpec {
+  geo: THREE.BufferGeometry;
+  color: THREE.Color;
+  alpha?: number;
+  pos?: [number, number, number];
+  rot?: [number, number, number];
+  scale?: [number, number, number];
+}
+
+function mergeVertexColorParts(parts: MergePartSpec[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalIndices = 0;
+  for (let p = 0; p < parts.length; p++) {
+    const posAttr = parts[p].geo.getAttribute('position');
+    const idx = parts[p].geo.getIndex();
+    totalVerts += posAttr.count;
+    totalIndices += idx ? idx.count : posAttr.count;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 4);
+  const indices = new Uint32Array(totalIndices);
+
+  let vOffset = 0;
+  let iOffset = 0;
+
+  for (let p = 0; p < parts.length; p++) {
+    const part = parts[p];
+    const srcPos = part.geo.getAttribute('position');
+    const srcIdx = part.geo.getIndex();
+    const alpha = part.alpha ?? 1.0;
+
+    if (part.pos) TMP_POS.set(part.pos[0], part.pos[1], part.pos[2]);
+    else TMP_POS.set(0, 0, 0);
+
+    if (part.rot) TMP_EULER.set(part.rot[0], part.rot[1], part.rot[2]);
+    else TMP_EULER.set(0, 0, 0);
+    TMP_QUAT.setFromEuler(TMP_EULER);
+
+    if (part.scale) TMP_SCALE.set(part.scale[0], part.scale[1], part.scale[2]);
+    else TMP_SCALE.set(1, 1, 1);
+
+    TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+
+    for (let i = 0; i < srcPos.count; i++) {
+      TMP_POS2.set(srcPos.getX(i), srcPos.getY(i), srcPos.getZ(i)).applyMatrix4(TMP_MAT4);
+      const o3 = (vOffset + i) * 3;
+      const o4 = (vOffset + i) * 4;
+      positions[o3 + 0] = TMP_POS2.x;
+      positions[o3 + 1] = TMP_POS2.y;
+      positions[o3 + 2] = TMP_POS2.z;
+      colors[o4 + 0] = part.color.r;
+      colors[o4 + 1] = part.color.g;
+      colors[o4 + 2] = part.color.b;
+      colors[o4 + 3] = alpha;
+    }
+
+    if (srcIdx) {
+      for (let i = 0; i < srcIdx.count; i++) {
+        indices[iOffset++] = vOffset + srcIdx.getX(i);
+      }
+    } else {
+      for (let i = 0; i < srcPos.count; i++) {
+        indices[iOffset++] = vOffset + i;
+      }
+    }
+    vOffset += srcPos.count;
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('aVertColor', new THREE.BufferAttribute(colors, 4));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  return merged;
 }
 
 // ============================================================================
 // DISTINCT 3D WEAPON GEOMETRY FACTORIES (Anti-Circle Topology Diversity)
 // ============================================================================
 
-/**
- * Builds a tapered flat horizontal crescent blade/ribbon geometry centered on +Z
- * with UVs: u = arc progress [0..1], v = 1 at outer cutting edge, 0 at inner edge.
- */
 function createCrescentRibbonGeometry(
   outerR: number,
   innerRatio: number,
@@ -2799,10 +3792,6 @@ function createCrescentRibbonGeometry(
   return geo;
 }
 
-/**
- * Sculpted curved 3D V-wing Sheikah Boomerang geometry with beveled airfoil spine
- * and swept tapered blade tips.
- */
 function createBoomerangWingGeometry(
   span: number,
   chord: number,
@@ -2813,16 +3802,14 @@ function createBoomerangWingGeometry(
   const indices: number[] = [];
 
   for (let i = 0; i <= segs; i++) {
-    const u = i / segs; // 0..1 from left tip -> apex -> right tip
-    const s = u * 2 - 1; // -1..+1
+    const u = i / segs;
+    const s = u * 2 - 1;
     const absS = Math.abs(s);
     const taper = Math.max(0.16, 1 - absS * absS * 0.82);
 
-    // Curved V-wing centerline in XZ
     const cx = s * span * 0.96;
     const cz = (0.36 - absS * 0.62 - absS * absS * 0.16) * span;
 
-    // Tangent approximate normal in XZ for chord width
     const dzds = (-0.62 - 0.32 * absS) * (s >= 0 ? 1 : -1);
     const tLen = Math.hypot(0.96, dzds) || 1;
     const nx = -dzds / tLen;
@@ -2831,11 +3818,10 @@ function createBoomerangWingGeometry(
     const halfC = chord * 0.5 * taper;
     const hThick = thickness * 0.5 * taper;
 
-    // 4-vertex diamond airfoil cross section: leading, top spine, trailing, bottom spine
-    positions.push(cx + nx * halfC, 0, cz + nz * halfC); // 0: leading
-    positions.push(cx, hThick, cz); // 1: top ridge
-    positions.push(cx - nx * halfC, 0, cz - nz * halfC); // 2: trailing
-    positions.push(cx, -hThick, cz); // 3: bottom ridge
+    positions.push(cx + nx * halfC, 0, cz + nz * halfC);
+    positions.push(cx, hThick, cz);
+    positions.push(cx - nx * halfC, 0, cz - nz * halfC);
+    positions.push(cx, -hThick, cz);
 
     if (i < segs) {
       const a = i * 4;
@@ -2855,9 +3841,6 @@ function createBoomerangWingGeometry(
   return geo;
 }
 
-/**
- * Sculpted notched 6-blade Gale Chakram ring geometry with angled wind-slicer teeth.
- */
 function createChakramGeometry(outerR: number, innerR: number, teeth: number): THREE.BufferGeometry {
   const segsPerTooth = 4;
   const totalSegs = teeth * segsPerTooth;
@@ -2869,24 +3852,20 @@ function createChakramGeometry(outerR: number, innerR: number, teeth: number): T
     const u = i / totalSegs;
     const a = u * Math.PI * 2;
     const local = i % segsPerTooth;
-    // Asymmetric swept notch tooth profile
     const toothBoost = local === 1 ? 0.34 : local === 2 ? 0.14 : 0.0;
     const rOut = outerR + toothBoost;
     const cosA = Math.cos(a);
     const sinA = Math.sin(a);
 
-    positions.push(cosA * rOut, 0, sinA * rOut); // 0: sharp outer edge
-    positions.push(cosA * innerR, thick, sinA * innerR); // 1: top inner rim
-    positions.push(cosA * innerR, -thick, sinA * innerR); // 2: bottom inner rim
+    positions.push(cosA * rOut, 0, sinA * rOut);
+    positions.push(cosA * innerR, thick, sinA * innerR);
+    positions.push(cosA * innerR, -thick, sinA * innerR);
 
     if (i < totalSegs) {
       const p = i * 3;
       const q = (i + 1) * 3;
-      // Top bevel face
       indices.push(p, q, p + 1, p + 1, q, q + 1);
-      // Bottom bevel face
       indices.push(p, p + 2, q, p + 2, q + 2, q);
-      // Inner rim wall
       indices.push(p + 1, q + 1, p + 2, p + 2, q + 1, q + 2);
     }
   }
@@ -2898,15 +3877,11 @@ function createChakramGeometry(outerR: number, innerR: number, teeth: number): T
   return geo;
 }
 
-/**
- * Faceted 3D orthogonal Sheikah rune-cage ribs wrapping the Remote Bomb core.
- */
 function createFacetedBombCageGeometry(radius: number): THREE.BufferGeometry {
   const positions: number[] = [];
   const indices: number[] = [];
   const halfThick = 0.038;
 
-  // Build 3 orthogonal 8-sided beveled rune rings (XY, YZ, XZ)
   const axes: Array<[number, number, number]> = [
     [0, 1, 2],
     [1, 2, 0],
@@ -2957,25 +3932,19 @@ function createFacetedBombCageGeometry(radius: number): THREE.BufferGeometry {
   return geo;
 }
 
-/**
- * Angular floating Sheikah kite-shield / faceted prism geometry for Spirit Orbiters.
- */
 function createSheikahPrismGeometry(): THREE.BufferGeometry {
-  // Elongated hexagonal kite-shield prism with sharp top/bottom spires and beveled front/back face
   const positions = new Float32Array([
-    0, 0.95, 0,       // 0: top spire
-    0, -0.95, 0,      // 1: bottom spire
-    0.58, 0.24, 0,    // 2: right-upper wing
-    0.46, -0.34, 0,   // 3: right-lower wing
-    -0.46, -0.34, 0,  // 4: left-lower wing
-    -0.58, 0.24, 0,   // 5: left-upper wing
-    0, 0.08, 0.44,    // 6: front apex ridge
-    0, 0.08, -0.44,   // 7: back apex ridge
+    0, 0.95, 0,
+    0, -0.95, 0,
+    0.58, 0.24, 0,
+    0.46, -0.34, 0,
+    -0.46, -0.34, 0,
+    -0.58, 0.24, 0,
+    0, 0.08, 0.44,
+    0, 0.08, -0.44,
   ]);
   const indices = [
-    // Front facets
     6, 0, 2, 6, 2, 3, 6, 3, 1, 6, 1, 4, 6, 4, 5, 6, 5, 0,
-    // Back facets
     7, 2, 0, 7, 3, 2, 7, 1, 3, 7, 4, 1, 7, 5, 4, 7, 0, 5,
   ];
   const geo = new THREE.BufferGeometry();
@@ -2985,17 +3954,13 @@ function createSheikahPrismGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/**
- * Sculpted Ancient Guardian mini-turret prism geometry (Evolved Orbiter / Guardian Sentinels).
- */
 function createGuardianTurretGeometry(): THREE.BufferGeometry {
-  // Stepped 6-sided Guardian turret silhouette: wider lower skirt -> tapered neck -> flat crown cap
   const sides = 6;
   const rings: Array<[number, number]> = [
-    [-0.42, 0.62], // base skirt
-    [-0.12, 0.72], // armored flange
-    [0.24, 0.56],  // eye housing
-    [0.54, 0.40],  // upper crown
+    [-0.42, 0.62],
+    [-0.12, 0.72],
+    [0.24, 0.56],
+    [0.54, 0.40],
   ];
   const positions: number[] = [];
   const indices: number[] = [];
@@ -3035,10 +4000,6 @@ function createGuardianTurretGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/**
- * Tapered 3D helical vortex ribbon spiraling upward around Y axis for Whirlwind / Revali's Tempest.
- * Hollow interior guarantees hero and enemies remain clearly readable!
- */
 function createHelicalVortexRibbonGeometry(
   turns: number,
   height: number,
@@ -3053,7 +4014,7 @@ function createHelicalVortexRibbonGeometry(
   const indices: number[] = [];
 
   for (let i = 0; i <= segments; i++) {
-    const u = i / segments; // 0 bottom -> 1 top
+    const u = i / segments;
     const angle = u * turns * Math.PI * 2 + phaseOffset;
     const r = bottomR + (topR - bottomR) * Math.pow(u, 0.85);
     const y = 0.08 + u * (height - 0.08);
@@ -3084,18 +4045,17 @@ function createHelicalVortexRibbonGeometry(
   return geo;
 }
 
-/** Stylized lobed 3-point Korok leaf geometry with gentle 3D cup curve. */
 function createKorokLeafGeometry(): THREE.BufferGeometry {
   const positions = new Float32Array([
-    0, 0.02, 0.0,       // 0: center hub
-    0, 0.0, 0.78,       // 1: top lobe tip
-    0.26, 0.06, 0.34,   // 2: right upper notch
-    0.62, 0.08, 0.16,   // 3: right lobe tip
-    0.28, 0.05, -0.24,  // 4: right base
-    0, -0.02, -0.62,    // 5: stem tail
-    -0.28, 0.05, -0.24, // 6: left base
-    -0.62, 0.08, 0.16,  // 7: left lobe tip
-    -0.26, 0.06, 0.34,  // 8: left upper notch
+    0, 0.02, 0.0,
+    0, 0.0, 0.78,
+    0.26, 0.06, 0.34,
+    0.62, 0.08, 0.16,
+    0.28, 0.05, -0.24,
+    0, -0.02, -0.62,
+    -0.28, 0.05, -0.24,
+    -0.62, 0.08, 0.16,
+    -0.26, 0.06, 0.34,
   ]);
   const indices = [
     0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7, 0, 7, 8, 0, 8, 1,
@@ -3107,16 +4067,15 @@ function createKorokLeafGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/** Sleek curved Rito wind-feather blade geometry (Evolved Revali's Tempest & Gale Chakram). */
 function createRitoFeatherGeometry(): THREE.BufferGeometry {
   const positions = new Float32Array([
-    0, 0.0, 0.92,       // 0: pointed feather tip
-    0.24, 0.05, 0.28,   // 1: right mid vane
-    0.16, 0.03, -0.42,  // 2: right lower vane
-    0, -0.02, -0.78,    // 3: quill base
-    -0.16, 0.03, -0.42, // 4: left lower vane
-    -0.24, 0.05, 0.28,  // 5: left mid vane
-    0, 0.06, 0.05,      // 6: central shaft ridge
+    0, 0.0, 0.92,
+    0.24, 0.05, 0.28,
+    0.16, 0.03, -0.42,
+    0, -0.02, -0.78,
+    -0.16, 0.03, -0.42,
+    -0.24, 0.05, 0.28,
+    0, 0.06, 0.05,
   ]);
   const indices = [
     6, 0, 1, 6, 1, 2, 6, 2, 3, 6, 3, 4, 6, 4, 5, 6, 5, 0,
