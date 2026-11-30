@@ -8,7 +8,17 @@ import { DashAfterimageSystem, LevelUpSparkles, SwordTrail } from './SwordTrail'
 
 export { HeroAnimator } from './HeroAnimator';
 export { buildHeroModel } from './HeroModel';
-export { createHeroPalette } from './HeroMaterials';
+export {
+  createHeroPalette,
+  createBakedHeroCelMaterial,
+  createBakedOutlineMaterial,
+} from './HeroMaterials';
+export type {
+  HeroCelOptions,
+  HeroPaletteMaterials,
+  HeroSharedUniforms,
+  HeroSurfaceType,
+} from './HeroMaterials';
 export type { HeroRig, RigPose, FacePose } from './HeroRig';
 export { SpringChain, SpringValue, SpringVec3 } from './SpringPhysics';
 export { SwordTrail, DashAfterimageSystem, LevelUpSparkles } from './SwordTrail';
@@ -48,6 +58,7 @@ export class HeroController implements IHeroController {
   private readonly _localZero = new THREE.Vector3(0, 0, 0);
   private readonly _cyanColor = new THREE.Color(0x45f0ff);
   private readonly _goldCyanColor = new THREE.Color(0xfff1a8);
+  private readonly _warmRimFallback = new THREE.Color(0xfff4d4);
   private readonly _tmpColor = new THREE.Color();
 
   constructor(scene: THREE.Scene) {
@@ -96,8 +107,9 @@ export class HeroController implements IHeroController {
 
   public forceState(state: HeroAnimState | null): void {
     this.animator.forceState(state);
-    if (state === 'idle' || state === 'run' || state === 'sprint') {
+    if (state === null || state === 'idle' || state === 'run' || state === 'sprint') {
       this.swordTrail.clear();
+      this.dashAfterimages.clear();
     }
   }
 
@@ -112,6 +124,51 @@ export class HeroController implements IHeroController {
   public setBloodMoonIntensity(intensity: number): void {
     const bm = Number.isFinite(intensity) ? Math.max(0, Math.min(1, intensity)) : 0;
     this.palette.shared.uBloodMoon.value = bm;
+    this.swordTrail.setBloodMoonIntensity(bm);
+  }
+
+  /**
+   * Syncs hero cel shading with the active SkyAndLighting biome (Morning / Noon / Dusk / Blood Moon).
+   * Safe to omit — HeroSharedUniforms initializes with Morning Meadow defaults.
+   */
+  public setLighting(
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    ambientColor: THREE.Color,
+    rimColor?: THREE.Color
+  ): void {
+    const shared = this.palette.shared;
+    if (sunDir.lengthSq() > 1e-6) {
+      shared.uSunDir.value.copy(sunDir).normalize();
+    }
+    shared.uSunColor.value.copy(sunColor);
+    shared.uAmbientColor.value.copy(ambientColor);
+    if (rimColor) {
+      shared.uBiomeRimColor.value.copy(rimColor);
+    } else {
+      shared.uBiomeRimColor.value.copy(sunColor).lerp(this._warmRimFallback, 0.35);
+    }
+  }
+
+  /**
+   * Feeds up to 3 active combat flash lights (bombs, lightning, level-up) from VfxLightPool
+   * directly into hero cel shaders with zero per-frame allocations.
+   */
+  public setFlashLights(
+    positions: readonly THREE.Vector4[],
+    colors: readonly THREE.Vector4[]
+  ): void {
+    const posBuf = this.palette.shared.uFlashLightPos.value;
+    const colBuf = this.palette.shared.uFlashLightCol.value;
+    const activeLen = Math.min(positions.length, colors.length);
+    for (let i = 0; i < posBuf.length; i++) {
+      if (i < activeLen) {
+        posBuf[i].copy(positions[i]);
+        colBuf[i].copy(colors[i]);
+      } else {
+        colBuf[i].set(0, 0, 0, 0);
+      }
+    }
   }
 
   public setWeaponVisual(weaponId: WeaponId, evolved: boolean): void {
@@ -147,6 +204,7 @@ export class HeroController implements IHeroController {
     if (this.worldVel.lengthSq() > 400) {
       this.worldVel.set(0, 0, 0);
       this.swordTrail.clear();
+      this.dashAfterimages.clear();
     }
     this.prevPos.copy(this.pos);
 
@@ -205,13 +263,29 @@ export class HeroController implements IHeroController {
     this.scene.remove(this.root);
     this.scene.remove(this.swordTrail.mesh);
 
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+
     const disposeObject = (obj: THREE.Object3D) => {
       obj.traverse((child) => {
+        if (child instanceof THREE.InstancedMesh) {
+          child.dispose();
+        }
         if (child instanceof THREE.Mesh) {
-          child.geometry.dispose();
+          if (!disposedGeos.has(child.geometry)) {
+            disposedGeos.add(child.geometry);
+            child.geometry.dispose();
+          }
           if (Array.isArray(child.material)) {
-            child.material.forEach((m) => m.dispose());
-          } else {
+            for (let i = 0; i < child.material.length; i++) {
+              const m = child.material[i];
+              if (!disposedMats.has(m)) {
+                disposedMats.add(m);
+                m.dispose();
+              }
+            }
+          } else if (!disposedMats.has(child.material)) {
+            disposedMats.add(child.material);
             child.material.dispose();
           }
         }
@@ -220,5 +294,13 @@ export class HeroController implements IHeroController {
 
     disposeObject(this.root);
     disposeObject(this.swordTrail.mesh);
+
+    // Also dispose baked-only source materials from this.palette (e.g. hairTie, tunic, trousers)
+    for (const val of Object.values(this.palette)) {
+      if (val instanceof THREE.Material && !disposedMats.has(val)) {
+        disposedMats.add(val);
+        val.dispose();
+      }
+    }
   }
 }

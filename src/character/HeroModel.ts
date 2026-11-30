@@ -1,214 +1,18 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { HeroPaletteMaterials, HeroSharedUniforms } from './HeroMaterials';
+import {
+  createBakedHeroCelMaterial,
+  createBakedOutlineMaterial,
+  HeroPaletteMaterials,
+} from './HeroMaterials';
 import { HeroFaceControls, HeroRig, PELVIS_BASE_Y } from './HeroRig';
 
 // ============================================================================
-// Per-Bone Static Geometry Batching Shaders & Helpers
-// Preserves 100% identical BotW 3-band cel shading, Blood Moon rims, outlines,
-// hit-flash, and level-up aura while collapsing ~134 hero meshes + 38 shadows
-// into ~72 meshes + 15 major silhouette shadow casters!
+// Per-Bone Static Geometry Batching Helpers
+// Uses unified BotW cel & outline shaders from HeroMaterials.ts so baked meshes
+// share 100% identical twill weave, skin SSS, anisotropic hair ribbon sheen,
+// leather grain, brushed metal, dry-brush terminator, biome & flash lighting!
 // ============================================================================
-
-const BAKED_CEL_VERT = /* glsl */ `
-  attribute vec3 aBaseColor;
-  attribute vec3 aShadowColor;
-  attribute vec3 aRimColor;
-  attribute vec4 aMatParams; // x=rimPower, y=rimIntensity, z=specIntensity, w=specShininess
-
-  varying vec3 vNormalWorld;
-  varying vec3 vWorldPos;
-  varying vec3 vBaseColor;
-  varying vec3 vShadowColor;
-  varying vec3 vRimColor;
-  varying vec4 vMatParams;
-
-  void main() {
-    vBaseColor = aBaseColor;
-    vShadowColor = aShadowColor;
-    vRimColor = aRimColor;
-    vMatParams = aMatParams;
-
-    vec4 worldPos = modelMatrix * vec4(position, 1.0);
-    vWorldPos = worldPos.xyz;
-    vNormalWorld = normalize(mat3(modelMatrix) * normal);
-    gl_Position = projectionMatrix * viewMatrix * worldPos;
-  }
-`;
-
-const BAKED_CEL_FRAG = /* glsl */ `
-  uniform vec3 uSunDir;
-  uniform vec3 uSunColor;
-  uniform vec3 uAmbientColor;
-  uniform float uHitFlash;
-  uniform float uGlowAmount;
-  uniform float uBloodMoon;
-
-  varying vec3 vNormalWorld;
-  varying vec3 vWorldPos;
-  varying vec3 vBaseColor;
-  varying vec3 vShadowColor;
-  varying vec3 vRimColor;
-  varying vec4 vMatParams;
-
-  void main() {
-    float nLen = length(vNormalWorld);
-    vec3 N = nLen > 1e-4 ? vNormalWorld / nLen : vec3(0.0, 1.0, 0.0);
-    if (!gl_FrontFacing) {
-      N = -N;
-    }
-    float lLen = length(uSunDir);
-    vec3 L = lLen > 1e-4 ? uSunDir / lLen : vec3(0.4, 0.8, 0.4);
-    vec3 viewRaw = cameraPosition - vWorldPos;
-    float camDist = max(length(viewRaw), 0.001);
-    vec3 V = viewRaw / camDist;
-
-    float bm = clamp(uBloodMoon, 0.0, 1.0);
-    vec3 baseCol = vBaseColor;
-    vec3 shCol = vShadowColor;
-    float rimPower = vMatParams.x;
-    float rimIntensity = vMatParams.y;
-    float specIntensity = vMatParams.z;
-    float specShininess = vMatParams.w;
-
-    float ndotl = dot(N, L);
-
-    // 3-band BotW cel ramp with smooth anti-aliased transitions (matches HeroMaterials.ts verbatim)
-    float litBand = smoothstep(0.10, 0.22, ndotl);
-    float midBand = smoothstep(-0.30, -0.14, ndotl);
-
-    vec3 dayShadowCol = mix(baseCol * 0.58, shCol, 0.60);
-    vec3 bmShadowCol = mix(baseCol * vec3(0.36, 0.30, 0.54) + vec3(0.032, 0.016, 0.048), shCol * vec3(0.72, 0.56, 0.88), 0.45);
-    vec3 shadowCol = mix(dayShadowCol, bmShadowCol, bm * 0.78);
-
-    vec3 midCol = baseCol * mix(vec3(0.94, 0.96, 1.0), vec3(0.92, 0.94, 1.02), bm);
-    vec3 sunTint = mix(uSunColor * 1.06, vec3(0.92, 0.96, 1.04), bm * 0.65);
-    vec3 warmLitCol = baseCol * mix(vec3(1.0), sunTint, 0.45);
-
-    vec3 color = mix(shadowCol, midCol, midBand);
-    color = mix(color, warmLitCol, litBand);
-
-    // Upward sky bounce fill
-    float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 activeAmbient = mix(uAmbientColor, vec3(0.28, 0.42, 0.68), bm * 0.75);
-    color += activeAmbient * baseCol * (0.12 * hemi);
-
-    // Crisp cel specular
-    vec3 halfRaw = L + V;
-    float hLen = length(halfRaw);
-    vec3 H = hLen > 1e-4 ? halfRaw / hLen : V;
-    float ndoth = max(dot(N, H), 0.0001);
-    if (specIntensity > 0.001) {
-      float spec = smoothstep(0.84, 0.92, pow(ndoth, specShininess));
-      color += sunTint * spec * specIntensity * 0.72;
-    }
-
-    // Crisp BotW sunlit gold rim in daylight & cool-cyan moonlit separation + crimson bounce in Blood Moon
-    float gameplayBoost = smoothstep(6.5, 13.5, camDist);
-    float ndotv = clamp(dot(N, V), 0.0, 1.0);
-    float fresnel = 1.0 - ndotv;
-    float rimEdgeLow = mix(0.52, 0.36, gameplayBoost);
-    float rimEdgeHigh = mix(0.76, 0.68, gameplayBoost);
-    float rimMask = smoothstep(rimEdgeLow, rimEdgeHigh, pow(max(fresnel, 0.0001), max(1.35, rimPower - gameplayBoost * 0.45)));
-    float sunRimBias = clamp(dot(N, L) * 0.55 + 0.65, 0.35, 1.0);
-    float upperMask = smoothstep(-0.1, 0.75, N.y);
-    float topSilhouette = smoothstep(0.15, 0.85, N.y) * gameplayBoost;
-
-    vec3 dayRimCol = mix(vRimColor, vec3(1.0, 0.90, 0.62), 0.32);
-    color += dayRimCol * rimMask * (rimIntensity * (1.0 + gameplayBoost * 0.38)) * sunRimBias * (1.0 - bm * 0.82);
-    color += mix(dayRimCol, vec3(1.0, 0.96, 0.84), 0.45) * topSilhouette * 0.12 * (1.0 - bm * 0.75);
-
-    if (bm > 0.001) {
-      float moonRim = smoothstep(0.28, 0.74, fresnel) * (0.45 + 0.55 * upperMask);
-      float crimsonBounce = smoothstep(0.34, 0.82, fresnel) * (1.0 - upperMask);
-      color += vec3(0.32, 0.86, 1.00) * moonRim * (0.58 + gameplayBoost * 0.26) * bm;
-      color += vec3(0.92, 0.14, 0.20) * crimsonBounce * 0.42 * bm;
-      color += vec3(0.45, 0.88, 1.00) * topSilhouette * 0.15 * bm;
-    }
-
-    float edgeInk = (1.0 - smoothstep(0.08, 0.24, ndotv)) * gameplayBoost * 0.42;
-    color = mix(color, mix(vec3(0.08, 0.06, 0.07), vec3(0.05, 0.02, 0.04), bm), edgeInk);
-
-    if (uHitFlash > 0.001) {
-      color = mix(color, vec3(0.88, 0.74, 0.64), clamp(uHitFlash * 0.82, 0.0, 0.86));
-    }
-
-    if (uGlowAmount > 0.001) {
-      float auraRim = pow(max(fresnel, 0.0001), 2.8);
-      color += vec3(1.0, 0.84, 0.34) * (auraRim * 0.42) * uGlowAmount;
-    }
-
-    // Sub-bloom shoulder compression (matches HeroMaterials.ts verbatim)
-    float maxCh = max(color.r, max(color.g, color.b));
-    if (maxCh > 0.76) {
-      float excess = maxCh - 0.76;
-      float compressed = 0.76 + (excess / (1.0 + excess * 7.0)) * 0.14;
-      color *= compressed / maxCh;
-    }
-
-    gl_FragColor = vec4(clamp(color, vec3(0.0), vec3(4.0)), 1.0);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
-  }
-`;
-
-const BAKED_OUTLINE_VERT = /* glsl */ `
-  attribute float aOutlineWidth;
-  attribute vec3 aOutlineColor;
-
-  varying float vGameplayDist;
-  varying vec3 vOutlineColor;
-
-  void main() {
-    vOutlineColor = aOutlineColor;
-    vec4 mvOrigin = modelViewMatrix * vec4(position, 1.0);
-    float dist = max(-mvOrigin.z, 1.0);
-    vGameplayDist = smoothstep(6.5, 13.5, dist);
-    float distScale = mix(1.0, clamp(dist * 0.165, 1.0, 2.85), vGameplayDist);
-    vec3 displaced = position + normalize(normal) * (aOutlineWidth * distScale);
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
-  }
-`;
-
-const BAKED_OUTLINE_FRAG = /* glsl */ `
-  varying float vGameplayDist;
-  varying vec3 vOutlineColor;
-
-  void main() {
-    vec3 inkColor = mix(vOutlineColor, vOutlineColor * 0.48, vGameplayDist);
-    gl_FragColor = vec4(inkColor, 1.0);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
-  }
-`;
-
-function createBakedHeroCelMaterial(
-  shared: HeroSharedUniforms,
-  doubleSided: boolean
-): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uSunDir: shared.uSunDir,
-      uSunColor: shared.uSunColor,
-      uAmbientColor: shared.uAmbientColor,
-      uHitFlash: shared.uHitFlash,
-      uGlowAmount: shared.uGlowAmount,
-      uBloodMoon: shared.uBloodMoon,
-    },
-    vertexShader: BAKED_CEL_VERT,
-    fragmentShader: BAKED_CEL_FRAG,
-    side: doubleSided ? THREE.DoubleSide : THREE.FrontSide,
-  });
-}
-
-function createBakedOutlineMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    vertexShader: BAKED_OUTLINE_VERT,
-    fragmentShader: BAKED_OUTLINE_FRAG,
-    side: THREE.BackSide,
-    depthWrite: true,
-  });
-}
 
 const _batchObj = new THREE.Object3D();
 const _outlineColTmp = new THREE.Color();
@@ -240,11 +44,15 @@ function bakeCelPart(
   if (!g.attributes.normal) {
     g.computeVertexNormals();
   }
+  if (!g.attributes.uv) {
+    const uvCount = g.attributes.position.count;
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvCount * 2), 2));
+  }
   if (matrix) {
     g.applyMatrix4(matrix);
   }
   for (const attr of Object.keys(g.attributes)) {
-    if (attr !== 'position' && attr !== 'normal') {
+    if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
       g.deleteAttribute(attr);
     }
   }
@@ -256,11 +64,17 @@ function bakeCelPart(
   const rimIntensity = srcMat.uniforms.uRimIntensity.value as number;
   const specIntensity = srcMat.uniforms.uSpecIntensity.value as number;
   const specShininess = srcMat.uniforms.uSpecShininess.value as number;
+  const matStyle = srcMat.uniforms.uMatStyle?.value as THREE.Vector4 | undefined;
+  const styleX = matStyle ? matStyle.x : (srcMat.uniforms.uHairSheen?.value ? 3.0 : 0.0);
+  const styleY = matStyle ? matStyle.y : 0.0;
+  const styleZ = matStyle ? matStyle.z : (srcMat.uniforms.uBladeGleam?.value ? 1.0 : 0.0);
+  const styleW = matStyle ? matStyle.w : 0.0;
 
   const baseArr = new Float32Array(count * 3);
   const shArr = new Float32Array(count * 3);
   const rimArr = new Float32Array(count * 3);
   const paramArr = new Float32Array(count * 4);
+  const styleArr = new Float32Array(count * 4);
 
   for (let i = 0; i < count; i++) {
     const i3 = i * 3;
@@ -281,12 +95,18 @@ function bakeCelPart(
     paramArr[i4 + 1] = rimIntensity;
     paramArr[i4 + 2] = specIntensity;
     paramArr[i4 + 3] = specShininess;
+
+    styleArr[i4] = styleX;
+    styleArr[i4 + 1] = styleY;
+    styleArr[i4 + 2] = styleZ;
+    styleArr[i4 + 3] = styleW;
   }
 
   g.setAttribute('aBaseColor', new THREE.BufferAttribute(baseArr, 3));
   g.setAttribute('aShadowColor', new THREE.BufferAttribute(shArr, 3));
   g.setAttribute('aRimColor', new THREE.BufferAttribute(rimArr, 3));
   g.setAttribute('aMatParams', new THREE.BufferAttribute(paramArr, 4));
+  g.setAttribute('aMatStyle', new THREE.BufferAttribute(styleArr, 4));
   return g;
 }
 
@@ -457,6 +277,7 @@ function createHairLockGeometry(
 
   const positions: number[] = [];
   const normals: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
 
   const frames = curve.computeFrenetFrames(lengthSegs, false);
@@ -481,6 +302,7 @@ function createHairLockGeometry(
       const nz = N.z * ca * w + B.z * sa * h;
 
       positions.push(center.x + nx, center.y + ny, center.z + nz);
+      uvs.push(j / radialSegs, t);
       const nVec = new THREE.Vector3(
         N.x * ca / Math.max(0.001, w) + B.x * sa / Math.max(0.001, h),
         N.y * ca / Math.max(0.001, w) + B.y * sa / Math.max(0.001, h),
@@ -505,6 +327,7 @@ function createHairLockGeometry(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -760,8 +583,20 @@ function buildBroadsword(
     6, 7, 8,
     7, 4, 8,
   ];
+  const bladeUvs = new Float32Array([
+    0.0, 0.0,
+    0.5, 0.0,
+    1.0, 0.0,
+    0.5, 0.0,
+    0.0, 0.74,
+    0.5, 0.74,
+    1.0, 0.74,
+    0.5, 0.74,
+    0.5, 1.0,
+  ]);
   const bladeGeo = new THREE.BufferGeometry();
   bladeGeo.setAttribute('position', new THREE.BufferAttribute(bladeVerts, 3));
+  bladeGeo.setAttribute('uv', new THREE.BufferAttribute(bladeUvs, 2));
   bladeGeo.setIndex(bladeIndices);
   bladeGeo.computeVertexNormals();
 
@@ -1357,6 +1192,7 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     blushGeo.dispose();
   }
   const blushMesh = new THREE.Mesh(mergeAndDispose(blushParts, 'CheekBlush'), mat.cheekBlush);
+  blushMesh.name = 'CheekBlush';
   head.add(blushMesh);
 
   // Expressive Eyes (static sclera & lashes merged into 1 head mesh; each iris = 1 merged mesh)
@@ -1377,11 +1213,13 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   head.add(eyeRight.group);
 
   const staticEyesMesh = new THREE.Mesh(mergeAndDispose(headStaticEyeParts, 'HeadStaticEyes'), basicVColorMat);
+  staticEyesMesh.name = 'HeadStaticEyes';
   head.add(staticEyesMesh);
 
   // Articulated Eyebrows
   const buildBrow = (side: 1 | -1): THREE.Group => {
     const browGroup = new THREE.Group();
+    browGroup.name = side > 0 ? 'BrowLeft' : 'BrowRight';
     const curve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.024 * side, -0.002, 0),
       new THREE.Vector3(0, 0.005, 0.003),
@@ -1404,6 +1242,7 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
 
   // Expressive Mouths (switched cleanly per emotion!)
   const mouthAnchor = new THREE.Group();
+  mouthAnchor.name = 'MouthAnchor';
   mouthAnchor.position.set(0, 0.062, 0.128);
   head.add(mouthAnchor);
 
@@ -1538,21 +1377,15 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   flushBoneBatch(earRight, earRightBatch, bakedCelFront, bakedOutlineMat, false, 'EarRightMesh');
   head.add(earRight);
 
-  // Sculpted Windswept BotW Hair — ALL 12 static head hair parts merged into 1 single mat.hair mesh!
-  // (Preserves mat.hair halo sheen; drops 12 draw calls + 12 shadows -> 1 draw call + 1 shadow!)
-  const headHairParts: THREE.BufferGeometry[] = [];
-
+  // Sculpted Windswept BotW Hair — ALL 12 static head hair parts baked right into headBatch!
+  // Unified baked cel shader preserves full anisotropic BotW hair ribbon sheen + skin SSS in 1 single draw call!
   const hairCapGeo = new THREE.SphereGeometry(0.146, 24, 18, 0, Math.PI * 2, 0, Math.PI * 0.49);
   const hairCapMat = makeTransformMatrix(0, 0.172, -0.018, -0.36, 0, 0, 1.03, 1.02, 1.02);
-  headHairParts.push(bakeSameMatPart(hairCapGeo, hairCapMat));
-  headBatch.outlineParts.push(bakeOutlinePart(hairCapGeo, 0.0024, 0x6b4722, hairCapMat));
-  hairCapGeo.dispose();
+  pushBonePart(headBatch, hairCapGeo, mat.hair, hairCapMat, 0.0024, 0x6b4722);
 
   const backHairCapGeo = new THREE.SphereGeometry(0.142, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.52);
   const backHairCapMat = makeTransformMatrix(0, 0.140, -0.034, -Math.PI * 0.56, 0, 0, 1.02, 1.04, 0.95);
-  headHairParts.push(bakeSameMatPart(backHairCapGeo, backHairCapMat));
-  headBatch.outlineParts.push(bakeOutlinePart(backHairCapGeo, 0.0024, 0x6b4722, backHairCapMat));
-  backHairCapGeo.dispose();
+  pushBonePart(headBatch, backHairCapGeo, mat.hair, backHairCapMat, 0.0024, 0x6b4722);
 
   const pushHairLock = (
     list: THREE.BufferGeometry[],
@@ -1569,9 +1402,20 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     lockGeo.dispose();
   };
 
+  const pushBakedHairLock = (
+    batch: BoneBatch,
+    pts: [number, number, number][],
+    w: number,
+    h: number,
+    outlineWidth?: number
+  ) => {
+    const lockGeo = createHairLockGeometry(pts, w, h);
+    pushBonePart(batch, lockGeo, mat.hair, undefined, outlineWidth, 0x6b4722);
+  };
+
   // Crown cowlick & parted wispy BotW forehead bangs
-  pushHairLock(
-    headHairParts,
+  pushBakedHairLock(
+    headBatch,
     [
       [-0.01, 0.292, 0.005],
       [0.032, 0.340, 0.015],
@@ -1580,8 +1424,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     0.026,
     0.018
   );
-  pushHairLock(
-    headHairParts,
+  pushBakedHairLock(
+    headBatch,
     [
       [-0.012, 0.292, 0.035],
       [0.0, 0.258, 0.128],
@@ -1590,8 +1434,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     0.028,
     0.017
   );
-  pushHairLock(
-    headHairParts,
+  pushBakedHairLock(
+    headBatch,
     [
       [-0.022, 0.292, 0.038],
       [-0.068, 0.258, 0.125],
@@ -1600,8 +1444,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     0.036,
     0.020
   );
-  pushHairLock(
-    headHairParts,
+  pushBakedHairLock(
+    headBatch,
     [
       [0.020, 0.292, 0.038],
       [0.072, 0.258, 0.125],
@@ -1611,8 +1455,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     0.020
   );
   for (const side of [-1, 1] as const) {
-    pushHairLock(
-      headHairParts,
+    pushBakedHairLock(
+      headBatch,
       [
         [side * 0.03, 0.30, 0.005],
         [side * 0.105, 0.275, 0.048],
@@ -1621,8 +1465,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
       0.036,
       0.022
     );
-    pushHairLock(
-      headHairParts,
+    pushBakedHairLock(
+      headBatch,
       [
         [side * 0.095, 0.23, -0.055],
         [side * 0.148, 0.185, -0.105],
@@ -1631,8 +1475,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
       0.036,
       0.022
     );
-    pushHairLock(
-      headHairParts,
+    pushBakedHairLock(
+      headBatch,
       [
         [side * 0.055, 0.255, -0.085],
         [side * 0.092, 0.21, -0.158],
@@ -1643,12 +1487,7 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     );
   }
 
-  const headHairMesh = new THREE.Mesh(mergeAndDispose(headHairParts, 'HeadHairMerged'), mat.hair);
-  headHairMesh.name = 'HeadHairMerged';
-  headHairMesh.castShadow = true;
-  head.add(headHairMesh);
-
-  // Flush head skin + merged head/haircap outline
+  // Flush head skin + all static hair + merged head/hair outline into 1 cel + 1 outline + 1 shadow!
   flushBoneBatch(head, headBatch, bakedCelFront, bakedOutlineMat, true, 'HeadMerged');
 
   // Side swept temple locks (spring-animated; each merges 2 locks into 1 mat.hair mesh!)
@@ -1704,18 +1543,19 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   bangRight.add(new THREE.Mesh(mergeAndDispose(bangRightParts, 'BangRight'), mat.hair));
   head.add(bangRight);
 
-  // Tied BotW Champion Low Ponytail (spring-animated; 3 locks merged into 1 mat.hair mesh!)
+  // Tied BotW Champion Low Ponytail (spring-animated; tie + 3 locks merged into 1 baked cel mesh!)
   const hairTuft = new THREE.Group();
   hairTuft.name = 'HairPonytail';
   hairTuft.position.set(0, 0.102, -0.135);
-  const tie = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.01, 6, 12), mat.hairTie);
-  tie.rotation.x = Math.PI * 0.35;
-  hairTuft.add(tie);
-
-  const tuftParts: THREE.BufferGeometry[] = [];
-  const tuftOutlines: THREE.BufferGeometry[] = [];
-  pushHairLock(
-    tuftParts,
+  const tuftBatch = createBoneBatch();
+  pushBonePart(
+    tuftBatch,
+    new THREE.TorusGeometry(0.032, 0.01, 6, 12),
+    mat.hairTie,
+    makeTransformMatrix(0, 0, 0, Math.PI * 0.35, 0, 0)
+  );
+  pushBakedHairLock(
+    tuftBatch,
     [
       [0, 0, 0],
       [0, -0.055, -0.075],
@@ -1723,10 +1563,10 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     ],
     0.042,
     0.03,
-    tuftOutlines
+    0.0022
   );
-  pushHairLock(
-    tuftParts,
+  pushBakedHairLock(
+    tuftBatch,
     [
       [0.014, -0.005, -0.005],
       [0.042, -0.058, -0.068],
@@ -1735,8 +1575,8 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     0.028,
     0.02
   );
-  pushHairLock(
-    tuftParts,
+  pushBakedHairLock(
+    tuftBatch,
     [
       [-0.014, -0.005, -0.005],
       [-0.042, -0.058, -0.068],
@@ -1745,10 +1585,7 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     0.028,
     0.02
   );
-  hairTuft.add(new THREE.Mesh(mergeAndDispose(tuftParts, 'HairPonytail'), mat.hair));
-  const tuftOutline = new THREE.Mesh(mergeAndDispose(tuftOutlines, 'HairPonytail_outline'), bakedOutlineMat);
-  tuftOutline.renderOrder = -1;
-  hairTuft.add(tuftOutline);
+  flushBoneBatch(hairTuft, tuftBatch, bakedCelFront, bakedOutlineMat, false, 'HairPonytail');
   head.add(hairTuft);
 
   // =========================================================================
@@ -2086,6 +1923,40 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   tasselGeo.dispose();
   scarfTasselGroup.add(new THREE.Mesh(mergeAndDispose(tasselParts, 'ScarfTassels'), mat.scarfAccent));
   scarfGroup.add(scarfTasselGroup);
+
+  // Skip ONLY backface outlines, facial decals/overlays, and transparent/additive glow meshes
+  // from the opaque depth pre-pass. All opaque solid hero body/clothing/equipment meshes
+  // (tunic flaps, pauldron, boots, hands, ears, hair, hilt, neck) still write depth!
+  const facialOverlayRoots: THREE.Object3D[] = [
+    blushMesh,
+    staticEyesMesh,
+    eyeLeft.group,
+    eyeRight.group,
+    browLeft,
+    browRight,
+    mouthAnchor,
+  ];
+  for (let i = 0; i < facialOverlayRoots.length; i++) {
+    facialOverlayRoots[i].traverse((child) => {
+      child.userData.skipDepthPrepass = true;
+    });
+  }
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.userData.skipDepthPrepass === true) return;
+    const isOutline = obj.name.endsWith('_outline');
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    const skipByMat = mats.some(
+      (m) =>
+        m.side === THREE.BackSide ||
+        m.transparent === true ||
+        m.blending === THREE.AdditiveBlending
+    );
+    if (isOutline || skipByMat) {
+      obj.userData.skipDepthPrepass = true;
+    }
+  });
 
   return {
     root,

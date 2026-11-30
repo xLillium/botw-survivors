@@ -121,3 +121,14 @@ export function valueNoise2D(x: number, z: number): number {
 
   return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
 }
+
+/**
+ * Shared macro meadow tone [0..1] used by both WorldManager terrain vertex coloring
+ * and GrassSystem root-to-terrain blending so grass blades root seamlessly into the meadow.
+ */
+export function sampleMeadowTone(x: number, z: number, y: number): number {
+  const nMacro = valueNoise2D(x * 0.032 + 4.1, z * 0.032 - 2.3);
+  const nMid = valueNoise2D(x * 0.085 - 7.5, z * 0.085 + 5.2);
+  const elevGlow = Math.max(0, Math.min(1, (y + 1.2) * 0.28));
+  return Math.max(0, Math.min(1, nMacro * 0.60 + nMid * 0.22 + elevGlow * 0.28));
+}

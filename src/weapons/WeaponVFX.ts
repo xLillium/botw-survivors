@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import { rngRange } from '../utils/rng';
 import {
+  ARCANE_RUNE_SDF_GLSL,
+  BLACKBODY_FIRE_GLSL,
   createDepthSharedUniforms,
   DEPTH_FADE_GLSL,
   FLOWMAP_ADVECT_GLSL,
+  GEODESIC_HEX_GLSL,
   getSharedVfxAtlas,
   SHEIKAH_SDF_GLSL,
   type DepthSharedUniforms,
@@ -87,22 +90,199 @@ function setHdrRgb(hex: number, boost: number): THREE.Color {
 // NaN-SAFE INSTANCED GLSL SHADERS (Linear HDR <= 3.5 for pmndrs selective Bloom)
 // ============================================================================
 
+// Cel-shaded Fresnel-rimmed projectile shader (Guardian Sentinels, Boomerangs, Chakrams, Blade Waves)
 const INSTANCED_VERT_COLOR_VERT = /* glsl */ `
   attribute vec4 aVertColor;
   varying vec4 vColor;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
   void main() {
     vColor = aVertColor;
-    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+    vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal + vec3(0.0, 1e-4, 0.0));
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
 const INSTANCED_VERT_COLOR_FRAG = /* glsl */ `
   varying vec4 vColor;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
   void main() {
     float a = clamp(vColor.a, 0.0, 1.0);
     if (a < 0.01) discard;
-    vec3 col = clamp(vColor.rgb, vec3(0.0), vec3(3.5));
-    gl_FragColor = vec4(col, a);
+    vec3 N = normalize(vWorldNormal + vec3(0.0, 1e-4, 0.0));
+    vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
+    vec3 L = normalize(vec3(0.46, 0.80, 0.38));
+    float ndl = dot(N, L);
+    float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+    float fresnel = pow(max(1e-4, 1.0 - ndotv), 2.4);
+
+    float maxC = max(vColor.r, max(vColor.g, vColor.b));
+    vec3 col;
+    if (maxC > 1.05) {
+      // Glowing HDR energy trim/blade: sleek directional sheen + Fresnel edge sparkle
+      float rimSpark = 0.88 + 0.24 * smoothstep(-0.1, 0.45, ndl) + fresnel * 0.42;
+      col = vColor.rgb * rimSpark;
+    } else {
+      // Matte carved stone / forged weapon body: 2-step BotW cel shading + crisp Sheikah rim
+      float cel = smoothstep(-0.10, 0.16, ndl);
+      vec3 shadowTint = vColor.rgb * vec3(0.56, 0.64, 0.82);
+      vec3 litTint = vColor.rgb * vec3(1.24, 1.20, 1.12);
+      col = mix(shadowTint, litTint, cel);
+      // Warm/cyan Fresnel contour so dark stone sentinels & weapons read cleanly at top-down zoom
+      vec3 rimHue = vColor.r > vColor.b ? vec3(1.15, 0.72, 0.32) : vec3(0.28, 1.15, 1.45);
+      col += rimHue * fresnel * 0.58;
+      // Subtle top bevel highlight
+      col += vec3(0.18, 0.24, 0.28) * pow(max(1e-4, N.y), 4.0);
+    }
+    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.5)), a);
+  }
+`;
+
+// Carved Sheikah-veined Remote Bomb / Ancient Core orb shader (pulsing cyan/amber geodesic seams)
+const BOMB_ORB_VERT = /* glsl */ `
+  attribute vec4 aVertColor;
+  varying vec4 vColor;
+  varying vec3 vLocalPos;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
+  void main() {
+    vColor = aVertColor;
+    vLocalPos = position;
+    vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal + vec3(0.0, 1e-4, 0.0));
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const BOMB_ORB_FRAG = /* glsl */ `
+  uniform float uTime;
+  ${GEODESIC_HEX_GLSL}
+  varying vec4 vColor;
+  varying vec3 vLocalPos;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
+
+  void main() {
+    float a = clamp(vColor.a, 0.0, 1.0);
+    if (a < 0.01) discard;
+
+    vec3 N = normalize(vWorldNormal + vec3(0.0, 1e-4, 0.0));
+    vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
+    vec3 L = normalize(vec3(0.46, 0.80, 0.38));
+    float ndl = dot(N, L);
+    float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+    float fresnel = pow(max(1e-4, 1.0 - ndotv), 2.3);
+
+    float maxC = max(vColor.r, max(vColor.g, vColor.b));
+    if (maxC > 1.05) {
+      // Glowing outer cage ribs & rune cap
+      float pulse = 0.90 + 0.16 * sin(uTime * 11.0 + vLocalPos.y * 6.0);
+      vec3 col = vColor.rgb * (pulse + fresnel * 0.35);
+      gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.5)), a);
+      return;
+    }
+
+    // Dark carved Sheikah stone shell with 2-step cel lighting + glowing geodesic vein seams
+    float cel = smoothstep(-0.12, 0.18, ndl);
+    vec3 baseCol = mix(vColor.rgb * vec3(0.60, 0.68, 0.85), vColor.rgb * vec3(1.30, 1.24, 1.18), cel);
+
+    GeodesicHexInfo geo = evalGeodesicHex(normalize(vLocalPos + vec3(1e-5)));
+    float veinLine = 1.0 - smoothstep(0.016, 0.072, geo.edgeDist);
+    float veinNode = exp(-geo.nodeDist * 15.0);
+    float pulse = 0.72 + 0.28 * sin(uTime * 10.5 + geo.cellHash * 6.28318);
+
+    // T3 Ancient Core bomb uses molten amber-orange seams; T1/T2 Sheikah bomb uses bright cyan seams
+    bool isMolten = vColor.r > vColor.b * 1.15;
+    vec3 veinCol = isMolten ? vec3(2.45, 0.92, 0.18) : vec3(0.24, 1.85, 2.55);
+    vec3 rimCol  = isMolten ? vec3(1.65, 0.62, 0.14) : vec3(0.20, 1.35, 1.95);
+
+    vec3 col = baseCol + veinCol * (veinLine * 1.15 + veinNode * 1.35) * pulse + rimCol * fresnel * 0.75;
+    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.5)), a);
+  }
+`;
+
+// Planck Blackbody cel-combustion fireball core shader (white core -> orange/cyan fire -> dark soot billows)
+const FIREBALL_CORE_VERT = /* glsl */ `
+  attribute vec4 aColorAlpha;
+  attribute float aAge;
+  varying vec4 vColorAlpha;
+  varying float vAge;
+  varying vec3 vLocalPos;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+  void main() {
+    vColorAlpha = aColorAlpha;
+    vAge = aAge;
+    vLocalPos = position;
+    vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+    vViewPos = -mvPos.xyz;
+    vNormalView = normalize(normalMatrix * mat3(instanceMatrix) * normal + vec3(1e-5));
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const FIREBALL_CORE_FRAG = /* glsl */ `
+  uniform float uTime;
+  ${DEPTH_FADE_GLSL}
+  ${BLACKBODY_FIRE_GLSL}
+  varying vec4 vColorAlpha;
+  varying float vAge;
+  varying vec3 vLocalPos;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+
+  void main() {
+    float baseA = clamp(vColorAlpha.a, 0.0, 1.0);
+    if (baseA < 0.01) discard;
+
+    vec3 N = normalize(vNormalView + vec3(1e-5));
+    vec3 V = normalize(vViewPos + vec3(1e-5));
+    float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+    float fresnel = pow(max(1e-4, 1.0 - ndotv), 1.8);
+
+    // Spherical-projected turbulent combustion coordinates (zero pole smear)
+    vec3 lp = normalize(vLocalPos + vec3(1e-5));
+    vec2 p1 = lp.xz * 2.6 + vec2(lp.y * 1.6, -uTime * 2.4 - vAge * 2.2);
+    vec2 p2 = vec2(lp.x + lp.y, lp.z - lp.y) * 2.8 + vec2(uTime * 1.7, vAge * 1.8);
+    float ridged = vfxRidgedFbm(p1);
+    float billow = vfxBillowFbm(p2);
+
+    // Temperature cools from blazing center outward & over explosion age
+    float temp = clamp((1.38 - (1.0 - ndotv) * 0.78 - vAge * 0.88) + ridged * 0.56 - billow * 0.16, 0.0, 1.55);
+    bool isFire = vColorAlpha.r >= vColorAlpha.b * 0.95;
+
+    vec3 col;
+    if (isFire) {
+      // BotW ref-011 combustion: blinding white-gold core -> fiery orange -> cel dark charcoal soot lobes
+      vec3 fireCol = vfxBlackbody(temp);
+      float sootCel = smoothstep(0.32, 0.54, billow + ndotv * 0.25);
+      vec3 sootCol = mix(vec3(0.045, 0.04, 0.055), vec3(0.14, 0.11, 0.13), sootCel);
+      sootCol += vec3(0.95, 0.30, 0.05) * fresnel * (1.0 - vAge) * 0.65;
+      float flameMask = smoothstep(0.14, 0.36, temp);
+      col = mix(sootCol, fireCol, flameMask);
+    } else {
+      // Sheikah plasma combustion: blinding white-cyan core -> electric cyan -> dark indigo soot lobes
+      vec3 cDeep = vec3(0.05, 0.22, 0.85);
+      vec3 cMid  = vec3(0.18, 1.65, 2.55);
+      vec3 cHot  = vec3(2.95, 3.40, 3.60);
+      vec3 plasma = mix(cDeep, cMid, smoothstep(0.18, 0.62, temp));
+      plasma = mix(plasma, cHot, smoothstep(0.68, 1.24, temp));
+      float sootCel = smoothstep(0.32, 0.54, billow + ndotv * 0.25);
+      vec3 sootCol = mix(vec3(0.04, 0.06, 0.11), vec3(0.11, 0.17, 0.26), sootCel);
+      sootCol += vec3(0.18, 0.78, 1.15) * fresnel * (1.0 - vAge) * 0.60;
+      float flameMask = smoothstep(0.16, 0.38, temp);
+      col = mix(sootCol, plasma, flameMask);
+    }
+
+    float depthSoft = smoothstep(0.0, 0.55, getSceneDepthDiff());
+    float edgeMask = smoothstep(0.02, 0.26, ndotv + billow * 0.22);
+    float alpha = clamp(edgeMask * baseA * depthSoft, 0.0, 0.96);
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.5)), alpha);
   }
 `;
 
@@ -138,38 +318,55 @@ const INSTANCED_BILLBOARD_FRAG = /* glsl */ `
   }
 `;
 
+// Stylized BotW cel-combustion soot & smoke billow puffs (crisp cauliflower lobes, no muddy brown haze)
 const INSTANCED_SMOKE_FRAG = /* glsl */ `
   uniform sampler2D uMap;
   ${DEPTH_FADE_GLSL}
+  ${BLACKBODY_FIRE_GLSL}
   varying vec2 vUv;
   varying vec4 vColorAlpha;
   void main() {
     vec4 tex = texture2D(uMap, vUv);
-    float alphaBase = smoothstep(0.14, 0.42, tex.a) * vColorAlpha.a;
-    float depthSoft = smoothstep(0.0, 0.78, getSceneDepthDiff());
-    float a = clamp(alphaBase * depthSoft, 0.0, 0.92);
+    float billow = vfxBillowFbm(vUv * 4.2 + vec2(tex.g * 1.4, tex.b * 1.4));
+    float shape = tex.a + (billow - 0.35) * 0.24;
+    float alphaBase = smoothstep(0.18, 0.44, shape) * vColorAlpha.a;
+    float depthSoft = smoothstep(0.0, 0.72, getSceneDepthDiff());
+    float a = clamp(alphaBase * depthSoft, 0.0, 0.90);
     if (a < 0.01) discard;
 
-    // 2-step cel puff lighting + crisp dark indigo ink rim on outermost contour
-    float litStep = smoothstep(0.36, 0.56, tex.r + tex.g * 0.12);
-    float inkRim = 1.0 - smoothstep(0.15, 0.25, tex.a);
-    vec3 shadowCol = vColorAlpha.rgb * vec3(0.56, 0.58, 0.72);
-    vec3 litCol = vColorAlpha.rgb * vec3(1.06, 1.04, 1.00);
+    // 2-step BotW cel puff lighting + crisp dark soot contour rim + hot core bounce
+    float litStep = smoothstep(0.38, 0.56, tex.r * 0.75 + billow * 0.38);
+    float inkRim = 1.0 - smoothstep(0.18, 0.30, shape);
+    vec3 shadowCol = vColorAlpha.rgb * vec3(0.46, 0.48, 0.60);
+    vec3 litCol = vColorAlpha.rgb * vec3(1.12, 1.08, 1.02);
     vec3 celCol = mix(shadowCol, litCol, litStep);
-    vec3 col = mix(celCol, vec3(0.05, 0.06, 0.13), inkRim * 0.58);
-    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(1.5)), a);
+
+    // Hot HDR combustion puffs (max channel > 1.0) get incandescent inner core glow; plain matte dust stays matte
+    float maxCh = max(vColorAlpha.r, max(vColorAlpha.g, vColorAlpha.b));
+    float heat = clamp((maxCh - 1.0) * 1.8, 0.0, 1.0);
+    float coreMask = smoothstep(0.42, 0.85, shape) * heat;
+    celCol += vColorAlpha.rgb * coreMask * 0.85;
+
+    vec3 col = mix(celCol, vec3(0.035, 0.04, 0.08), inkRim * 0.68);
+    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(2.4)), a);
   }
 `;
 
+// Exact Icosahedral Geodesic Hex Shield / Aura Dome (polar-free 5-fold Coxeter GP(2,0), clear center)
 const ETERNAL_DOME_VERT = /* glsl */ `
   attribute vec4 aColorAlpha;
+  attribute float aAge;
   varying vec2 vUv;
   varying vec4 vColorAlpha;
+  varying float vAge;
+  varying vec3 vLocalPos;
   varying vec3 vNormalView;
   varying vec3 vViewPos;
   void main() {
     vUv = uv;
     vColorAlpha = aColorAlpha;
+    vAge = aAge;
+    vLocalPos = position;
     vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
     vViewPos = -mvPos.xyz;
     vNormalView = normalize(normalMatrix * mat3(instanceMatrix) * normal + vec3(1e-5));
@@ -178,43 +375,52 @@ const ETERNAL_DOME_VERT = /* glsl */ `
 `;
 
 const ETERNAL_DOME_FRAG = /* glsl */ `
-  uniform sampler2D uNoiseTex;
-  uniform sampler2D uFlowTex;
   uniform float uTime;
   ${DEPTH_FADE_GLSL}
-  ${FLOWMAP_ADVECT_GLSL}
+  ${GEODESIC_HEX_GLSL}
   varying vec2 vUv;
   varying vec4 vColorAlpha;
+  varying float vAge;
+  varying vec3 vLocalPos;
   varying vec3 vNormalView;
   varying vec3 vViewPos;
 
   void main() {
     vec3 V = normalize(vViewPos + vec3(1e-5));
     vec3 N = normalize(vNormalView + vec3(1e-5));
-    float fresnel = pow(max(0.0001, 1.0 - abs(dot(N, V))), 1.9);
+    float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+    float fresnel = pow(max(1e-4, 1.0 - ndotv), 2.6);
+    float rimTight = pow(max(1e-4, 1.0 - ndotv), 4.8);
 
-    vec4 adv = sampleAdvectedNoise(
-      uNoiseTex, uFlowTex,
-      vUv * vec2(3.2, 2.2) + vec2(uTime * 0.16, -uTime * 0.22),
-      vUv * 1.6,
-      uTime * 1.4,
-      0.16
-    );
-    float caustic = smoothstep(0.52, 0.90, adv.a);
+    // Polar-free 5-fold Coxeter GP(2,0) geodesic hex lattice (crisp from top-down camera!)
+    GeodesicHexInfo geo = evalGeodesicHex(normalize(vLocalPos + vec3(1e-5)));
+    float lineSharp = 1.0 - smoothstep(0.012, 0.048, geo.edgeDist);
+    float lineHalo = exp(-geo.edgeDist * 16.0);
+    float nodeCore = exp(-geo.nodeDist * 22.0);
+
+    // Per-cell quantized shockwave ripple sweeping upward across the shield
+    float waveFront = -0.85 + fract(uTime * 0.95 + vAge * 1.15) * 2.0;
+    float cellShock = 1.0 - smoothstep(0.0, 0.28, abs(geo.cellCenter.y - waveFront));
+
     float depthDiff = getSceneDepthDiff();
-    float groundSeam = 1.0 - smoothstep(0.0, 0.85, depthDiff);
+    float groundSeam = 1.0 - smoothstep(0.0, 0.78, depthDiff);
 
-    vec3 baseCol = vColorAlpha.rgb * (0.18 + adv.r * 0.28);
-    vec3 rimCol = vColorAlpha.rgb * 1.35 + vec3(0.28, 0.48, 0.58);
-    vec3 col = baseCol + rimCol * (fresnel * 0.85 + caustic * 0.68 + groundSeam * 0.78);
-    col = clamp(col, vec3(0.0), vec3(3.1));
+    // Keep center face subtly transparent so actors inside stay crystal clear
+    vec3 baseCol = vColorAlpha.rgb * (0.06 + 0.14 * geo.cellHash);
+    vec3 coreWhite = vColorAlpha.rgb * 1.25 + vec3(0.45, 0.58, 0.68);
+    vec3 col = baseCol * (0.35 + fresnel * 1.2)
+             + coreWhite * (lineSharp * (1.05 + 0.65 * cellShock) + nodeCore * 1.45)
+             + vColorAlpha.rgb * (lineHalo * 0.34 + cellShock * 0.24 + rimTight * 1.35 + groundSeam * 0.90);
+    col = clamp(col, vec3(0.0), vec3(3.2));
 
-    float alpha = (0.09 + fresnel * 0.54 + caustic * 0.26 + groundSeam * 0.34) * clamp(vColorAlpha.a, 0.0, 1.0);
+    float alpha = (0.04 + fresnel * 0.42 + lineSharp * 0.48 + nodeCore * 0.30 + groundSeam * 0.34)
+                * clamp(vColorAlpha.a, 0.0, 1.0);
     if (alpha < 0.01) discard;
-    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.86));
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.84));
   }
 `;
 
+// Crisp fwidth-AA Sheikah hexagonal ward-shield faceplate for Spirit Orbiters
 const ORBITER_SDF_VERT = /* glsl */ `
   attribute vec4 aColorAlpha;
   varying vec2 vUv;
@@ -234,49 +440,158 @@ const ORBITER_SDF_FRAG = /* glsl */ `
 
   void main() {
     vec2 p = vUv * 2.0 - 1.0;
+    // Evaluate fwidth(p) in uniform control flow BEFORE any spatial discard
+    float fw = max(length(fwidth(p)) * 1.15, 0.006);
     float r = length(p);
-    float dHex = sdPolygon(p, 0.76, 6.0);
-    if (dHex > 0.06) discard;
+    float dHex = sdPolygon(p, 0.78, 6.0);
+    if (dHex > 0.11 || r > 0.99) discard;
 
     float dInnerHex = sdPolygon(p, 0.52, 6.0);
-    float outerRim = glowLine(dHex, 13.0);
-    float innerRim = glowLine(dInnerHex, 15.0);
-    float ring1 = glowLine(r - 0.34, 18.0);
-    float coreDot = smoothstep(0.18, 0.04, r);
-    // Concentric Sheikah teardrop lash ticks
-    float eyeTop = glowLine(length(p - vec2(0.0, 0.24)) - 0.055, 22.0);
-    float pulse = 0.85 + 0.15 * sin(uTime * 5.0 + p.y * 4.0);
+    float outerRim = 1.0 - smoothstep(-fw, fw * 1.4, abs(dHex) - 0.022);
+    float innerRim = 1.0 - smoothstep(-fw, fw * 1.4, abs(dInnerHex) - 0.014);
+    float ring1 = 1.0 - smoothstep(-fw, fw * 1.4, abs(r - 0.33) - 0.012);
+    float halo = exp(-abs(dHex) * 18.0) * 0.45 + exp(-abs(dInnerHex) * 20.0) * 0.32;
+    float coreDot = 1.0 - smoothstep(0.04, 0.14, r);
 
-    float lineEnergy = clamp(outerRim + innerRim * 0.85 + ring1 * 0.9 + eyeTop * 0.8 + coreDot * 1.1, 0.0, 1.8);
-    vec3 fillCol = vec3(0.06, 0.14, 0.18) * 0.45;
+    // Glowing 6-way hex corner nodes aligned exactly to sdPolygon(p, 0.78, 6.0) vertices:
+    // flat edges sit at k*60 deg (inradius 0.78), vertices sit at (k+0.5)*60 deg (circumradius 0.78 / cos(30 deg) = 0.9007)
+    float ang = atan(p.y, p.x + 1e-5);
+    float snapA = (floor(ang / 1.04719755) + 0.5) * 1.04719755;
+    vec2 corner = vec2(cos(snapA), sin(snapA)) * 0.9007;
+    float cornerNode = exp(-length(p - corner) * 18.0);
+
+    float pulse = 0.86 + 0.14 * sin(uTime * 5.2 + p.y * 4.0);
+    float lineEnergy = clamp(outerRim * 1.1 + innerRim * 0.85 + ring1 * 0.8 + cornerNode * 1.2 + halo + coreDot * 0.9, 0.0, 1.8);
+    vec3 fillCol = vec3(0.04, 0.14, 0.20) * 0.26;
     vec3 col = fillCol + vColorAlpha.rgb * (lineEnergy * pulse);
-    float alpha = clamp((0.34 + lineEnergy * 0.66) * smoothstep(0.04, -0.02, dHex) * vColorAlpha.a, 0.0, 0.96);
+    float hexMask = 1.0 - smoothstep(-0.02, 0.05, dHex);
+    float edgeEnvelope = max(hexMask, cornerNode * (1.0 - smoothstep(0.88, 0.99, r)));
+    float alpha = clamp((0.16 * hexMask + lineEnergy * 0.58 * edgeEnvelope) * vColorAlpha.a, 0.0, 0.88);
     if (alpha < 0.01) discard;
     gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.4)), alpha);
   }
 `;
 
-const INSTANCED_COLOR_ALPHA_VERT = /* glsl */ `
+// High-voltage crackling plasma lightning arc shader (hot white core + jagged cyan-gold sheath)
+const PLASMA_BOLT_VERT = /* glsl */ `
+  attribute vec4 aColorAlpha;
+  varying vec2 vUv;
+  varying vec4 vColorAlpha;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+  void main() {
+    vUv = uv;
+    vColorAlpha = aColorAlpha;
+    vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+    vViewPos = -mvPos.xyz;
+    vNormalView = normalize(normalMatrix * mat3(instanceMatrix) * normal + vec3(1e-5));
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const PLASMA_BOLT_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uMaxHdr;
+  uniform float uIsGlow;
+  varying vec2 vUv;
+  varying vec4 vColorAlpha;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+
+  void main() {
+    float baseA = clamp(vColorAlpha.a, 0.0, 1.0);
+    if (baseA < 0.01) discard;
+
+    vec3 N = normalize(vNormalView + vec3(1e-5));
+    vec3 V = normalize(vViewPos + vec3(1e-5));
+    float axial = clamp(abs(dot(N, V)), 0.0, 1.0);
+
+    // High-voltage crackling energy pulses racing down the lightning channel
+    float wave1 = sin(vUv.y * 24.0 - uTime * 36.0 + vUv.x * 6.28318);
+    float wave2 = sin(vUv.y * 52.0 + uTime * 48.0 - vUv.x * 12.56636);
+    float crackle = 0.72 + 0.28 * (wave1 * 0.6 + wave2 * 0.4);
+    float arcVein = smoothstep(0.55, 0.96, abs(sin(vUv.y * 16.0 - uTime * 28.0 + wave1 * 0.85)));
+
+    float coreMask = pow(max(1e-4, axial), mix(1.35, 2.4, uIsGlow));
+    float sheathMask = pow(max(1e-4, axial), mix(0.65, 1.25, uIsGlow));
+
+    vec3 hotCore = mix(vec3(3.10, 3.00, 2.75), vec3(1.55, 1.50, 1.40), uIsGlow);
+    vec3 col = mix(vColorAlpha.rgb * (0.92 + 0.32 * crackle), hotCore, coreMask * mix(0.72, 0.34, uIsGlow));
+    col += hotCore * arcVein * coreMask * mix(0.50, 0.22, uIsGlow);
+
+    float alpha = clamp(sheathMask * crackle * baseA, 0.0, mix(1.0, 0.72, uIsGlow));
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(uMaxHdr)), alpha);
+  }
+`;
+
+// Cel-shaded Fresnel-rimmed crystal shard & leaf/feather projectile shader
+const CEL_COLOR_ALPHA_VERT = /* glsl */ `
   attribute vec4 aColorAlpha;
   varying vec4 vColorAlpha;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
   void main() {
     vColorAlpha = aColorAlpha;
+    vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal + vec3(0.0, 1e-4, 0.0));
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const CEL_COLOR_ALPHA_FRAG = /* glsl */ `
+  uniform float uMaxHdr;
+  varying vec4 vColorAlpha;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
+  void main() {
+    float a = clamp(vColorAlpha.a, 0.0, 1.0);
+    if (a < 0.01) discard;
+    vec3 N = normalize(vWorldNormal + vec3(0.0, 1e-4, 0.0));
+    vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
+    vec3 L = normalize(vec3(0.46, 0.80, 0.38));
+    float ndl = dot(N, L);
+    float fresnel = pow(max(1e-4, 1.0 - clamp(abs(dot(N, V)), 0.0, 1.0)), 2.4);
+    float cel = mix(0.68, 1.20, smoothstep(-0.12, 0.22, ndl));
+    vec3 col = vColorAlpha.rgb * (cel + fresnel * 0.48);
+    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(uMaxHdr)), a);
+  }
+`;
+
+// Softly feathered glowing thin ring shader (eliminates harsh solid geometric hoops)
+const THIN_RING_VERT = /* glsl */ `
+  attribute vec4 aColorAlpha;
+  varying vec4 vColorAlpha;
+  varying vec3 vLocalPos;
+  void main() {
+    vColorAlpha = aColorAlpha;
+    vLocalPos = position;
     gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
   }
 `;
 
-const INSTANCED_COLOR_ALPHA_FRAG = /* glsl */ `
+const THIN_RING_FRAG = /* glsl */ `
+  uniform float uTime;
   uniform float uMaxHdr;
   varying vec4 vColorAlpha;
+  varying vec3 vLocalPos;
   void main() {
-    float a = clamp(vColorAlpha.a, 0.0, 1.0);
+    float baseA = clamp(vColorAlpha.a, 0.0, 1.0);
+    if (baseA < 0.01) discard;
+    float r = length(vLocalPos.xz);
+    float radial = sin(clamp((r - 0.90) / 0.10, 0.0, 1.0) * 3.14159265);
+    float ang = atan(vLocalPos.z, vLocalPos.x + 1e-5);
+    float shimmer = 0.74 + 0.26 * sin(ang * 6.0 - uTime * 5.0);
+    float a = clamp(radial * radial * shimmer * baseA, 0.0, 1.0);
     if (a < 0.01) discard;
-    vec3 col = clamp(vColorAlpha.rgb, vec3(0.0), vec3(uMaxHdr));
-    gl_FragColor = vec4(col, a);
+    vec3 col = vColorAlpha.rgb * (0.85 + 0.35 * radial);
+    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(uMaxHdr)), a);
   }
 `;
 
-const INSTANCED_DECAL_VERT = /* glsl */ `
+// Infinite-resolution fwidth-AA procedural SDF Sheikah rune ground decals
+const SDF_RUNE_DECAL_VERT = /* glsl */ `
   attribute vec4 aColorAlpha;
   varying vec2 vUv;
   varying vec4 vColorAlpha;
@@ -287,17 +602,79 @@ const INSTANCED_DECAL_VERT = /* glsl */ `
   }
 `;
 
-const INSTANCED_DECAL_FRAG = /* glsl */ `
-  uniform sampler2D uMap;
+const SDF_RUNE_DECAL_FRAG = /* glsl */ `
+  uniform float uTime;
   uniform float uMaxHdr;
+  ${ARCANE_RUNE_SDF_GLSL}
+  varying vec2 vUv;
+  varying vec4 vColorAlpha;
+
+  void main() {
+    float baseA = clamp(vColorAlpha.a, 0.0, 1.0);
+    if (baseA < 0.01) discard;
+    vec2 p = vUv * 2.0 - 1.0;
+    float r = length(p);
+    // Evaluate vfxEvalSheikahSigil (uses fwidth(p)) BEFORE spatial discard for valid 2x2 quad derivatives
+    vec2 sigil = vfxEvalSheikahSigil(p, uTime);
+    if (r > 0.99) discard;
+    // Gentle inner center relief so Kael's blue tunic & silhouette stay #1 readable when rune decals stack!
+    float centerRelief = mix(0.20, 1.0, smoothstep(0.14, 0.44, r));
+    float energy = clamp((sigil.x * 1.05 + sigil.y * 0.48) * centerRelief, 0.0, 1.25);
+    float alpha = clamp(energy * baseA, 0.0, 0.66);
+    if (alpha < 0.01) discard;
+
+    vec3 hotTint = vColorAlpha.rgb + vec3(0.28, 0.36, 0.42) * sigil.x;
+    vec3 col = mix(vColorAlpha.rgb, hotTint, sigil.x) * (0.68 + 0.38 * sigil.x);
+    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(uMaxHdr)), alpha);
+  }
+`;
+
+// Cooling Voronoi blackbody ember & radial crack scorch crater decal
+const SCORCH_CRACK_VERT = /* glsl */ `
+  attribute vec4 aColorAlpha;
   varying vec2 vUv;
   varying vec4 vColorAlpha;
   void main() {
-    vec4 tex = texture2D(uMap, vUv);
-    float a = clamp(tex.a * vColorAlpha.a, 0.0, 1.0);
-    if (a < 0.01) discard;
-    vec3 col = clamp(tex.rgb * vColorAlpha.rgb, vec3(0.0), vec3(uMaxHdr));
-    gl_FragColor = vec4(col, a);
+    vUv = uv;
+    vColorAlpha = aColorAlpha;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  }
+`;
+
+const SCORCH_CRACK_FRAG = /* glsl */ `
+  ${BLACKBODY_FIRE_GLSL}
+  ${ARCANE_RUNE_SDF_GLSL}
+  varying vec2 vUv;
+  varying vec4 vColorAlpha;
+
+  void main() {
+    float lifeA = clamp(vColorAlpha.a, 0.0, 1.0);
+    if (lifeA < 0.01) discard;
+
+    vec2 p = vUv * 2.0 - 1.0;
+    float r = length(p);
+    if (r > 0.99) discard;
+
+    float edgeNoise = vfxBbNoise2(p * 4.5);
+    float charDisc = 1.0 - smoothstep(0.34, 0.95, r + (edgeNoise - 0.5) * 0.24);
+    if (charDisc < 0.01) discard;
+
+    vec2 vor = vfxVoronoiCrack(p * 4.8);
+    float vorCrack = (1.0 - smoothstep(0.015, 0.11, vor.x)) * (1.0 - smoothstep(0.22, 0.88, r));
+    vec2 radCracks = vfxEvalRadialCracks(p, 0.65);
+
+    // Cooling thermal temperature driven by remaining decal opacity
+    float heat = clamp((vorCrack * 0.85 + radCracks.x * 0.95 + radCracks.y * 0.30) * (lifeA * 2.1), 0.0, 1.45);
+    bool isFireCrater = vColorAlpha.r >= vColorAlpha.b;
+    vec3 emberCol = isFireCrater
+      ? vfxBlackbody(heat)
+      : mix(vec3(0.10, 0.65, 1.15), vec3(1.65, 2.45, 2.85), smoothstep(0.35, 1.15, heat)) * smoothstep(0.12, 0.45, heat);
+
+    vec3 charCol = vec3(0.022, 0.020, 0.028);
+    vec3 col = charCol + emberCol * (0.85 + 0.35 * vor.y);
+    float alpha = clamp(charDisc * (0.48 + (vorCrack + radCracks.x) * 0.36) * min(1.0, lifeA * 2.2), 0.0, 0.88);
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.2)), alpha);
   }
 `;
 
@@ -339,21 +716,23 @@ const INSTANCED_SLASH_ARC_FRAG = /* glsl */ `
     vec4 n = sampleAdvectedNoise(uNoiseTex, uFlowTex, streakUv, vec2(vUv.x * 1.2, vUv.y), uProgress * 2.2, 0.09);
 
     float dissolveMask = smoothstep(uProgress * 0.62 - 0.16, uProgress * 0.62 + 0.34, vUv.x * 0.72 + n.g * 0.45);
-    float inkBand = 1.0 - smoothstep(0.10, 0.24, vUv.y);
-    float innerWash = smoothstep(0.05, 0.68, vUv.y) * (0.20 + 0.16 * n.g);
+    // Keep inner radius clean so Kael's blue tunic at center of spin attacks stays #1 readable
+    float centerClear = smoothstep(0.08, 0.42, vUv.y);
+    float inkBand = (1.0 - smoothstep(0.14, 0.28, vUv.y)) * smoothstep(0.02, 0.14, vUv.y);
+    float innerWash = centerClear * (0.10 + 0.10 * n.g);
     float outerEdge = smoothstep(0.72, 0.93, vUv.y);
-    float hotRim = smoothstep(0.88, 0.99, vUv.y);
-    float streakHighlight = smoothstep(0.54, 0.90, n.b) * smoothstep(0.32, 0.88, vUv.y);
+    float hotRim = smoothstep(0.87, 0.99, vUv.y);
+    float streakHighlight = smoothstep(0.56, 0.90, n.b) * smoothstep(0.38, 0.88, vUv.y);
 
     // 3-value ink-capped cel ramp (deep indigo trailing border -> color fill -> blazing HDR core)
     vec3 col = mix(vFillColor, vEdgeColor, clamp(outerEdge + streakHighlight * 0.50, 0.0, 1.0));
-    col = mix(col, vCoreColor, hotRim * 0.80);
-    col += vCoreColor * (0.38 * hotRim * (0.65 + 0.35 * n.b));
-    col = mix(col, vec3(0.04, 0.06, 0.14), inkBand * 0.65 * (1.0 - outerEdge));
-    col = clamp(col, vec3(0.0), vec3(3.5));
+    col = mix(col, vCoreColor, hotRim * 0.82);
+    col += vCoreColor * (0.36 * hotRim * (0.65 + 0.35 * n.b));
+    col = mix(col, vec3(0.04, 0.06, 0.14), inkBand * 0.62 * (1.0 - outerEdge));
+    col = clamp(col, vec3(0.0), vec3(3.4));
 
-    float alpha = (innerWash + inkBand * 0.34 + outerEdge * 0.82 + streakHighlight * 0.26) * tipFade * mix(0.38, 1.0, dissolveMask) * clamp(uOpacity, 0.0, 1.0);
-    alpha = clamp(alpha, 0.0, 0.95);
+    float alpha = (innerWash + inkBand * 0.26 + outerEdge * 0.80 + streakHighlight * 0.24) * tipFade * mix(0.38, 1.0, dissolveMask) * clamp(uOpacity, 0.0, 1.0);
+    alpha = clamp(alpha, 0.0, 0.92);
     if (alpha < 0.01) discard;
 
     gl_FragColor = vec4(col, alpha);
@@ -417,6 +796,7 @@ const INSTANCED_SHOCKWAVE_FRAG = /* glsl */ `
   }
 `;
 
+// Cel-banded jade/cyan wind vortex ribbons (adapted from glsl-studies/vfx_stylized/lib/09_jade_wind_tornado_ribbons.glsl)
 const INSTANCED_VORTEX_VERT = /* glsl */ `
   attribute vec3 aBaseColor;
   attribute vec3 aCrestColor;
@@ -425,12 +805,17 @@ const INSTANCED_VORTEX_VERT = /* glsl */ `
   varying vec3 vBaseColor;
   varying vec3 vCrestColor;
   varying vec3 vParams;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
   void main() {
     vUv = uv;
     vBaseColor = aBaseColor;
     vCrestColor = aCrestColor;
     vParams = aParams;
-    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+    vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+    vViewPos = -mvPos.xyz;
+    vNormalView = normalize(normalMatrix * mat3(instanceMatrix) * normal + vec3(1e-5));
+    gl_Position = projectionMatrix * mvPos;
   }
 `;
 
@@ -443,6 +828,8 @@ const INSTANCED_VORTEX_FRAG = /* glsl */ `
   varying vec3 vBaseColor;
   varying vec3 vCrestColor;
   varying vec3 vParams;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
 
   void main() {
     float uTime = vParams.x;
@@ -450,24 +837,43 @@ const INSTANCED_VORTEX_FRAG = /* glsl */ `
     float uOpacity = vParams.z;
     float endFade = smoothstep(0.0, 0.14, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
     float crossEdge = sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265);
-    float crossShape = pow(max(0.0001, crossEdge), 1.35);
+    float crossShape = pow(max(0.0001, crossEdge), 1.25);
+
+    vec3 N = normalize(vNormalView + vec3(1e-5));
+    vec3 V = normalize(vViewPos + vec3(1e-5));
+    float ndv = clamp(abs(dot(N, V)), 0.0, 1.0);
 
     vec2 uv1 = vec2(vUv.x * 2.6 - uTime * uSpeed, vUv.y * 1.15);
-    vec2 uv2 = vec2(vUv.x * 4.4 - uTime * (uSpeed * 1.45), vUv.y * 1.65 + 0.37);
-    vec4 n1 = sampleAdvectedNoise(uNoiseTex, uFlowTex, uv1, vec2(vUv.x * 1.4, vUv.y), uTime * 1.1, 0.10);
-    vec4 n2 = texture2D(uNoiseTex, uv2);
+    vec4 n1 = sampleAdvectedNoise(uNoiseTex, uFlowTex, uv1, vec2(vUv.x * 1.4, vUv.y), uTime * 1.1, 0.09);
 
-    float streaks = smoothstep(0.20, 0.84, n1.g * 0.62 + n2.b * 0.38);
-    float brightSpine = smoothstep(0.60, 0.96, crossEdge) * smoothstep(0.42, 0.90, n1.g);
+    // 3-band quantized stylized jade/cyan cel wind streaks + calligraphic ink outline
+    float streakWave = sin(vUv.x * 26.0 - vUv.y * 6.5 - uTime * uSpeed * 4.5 + n1.g * 2.4);
+    float speedStreak = smoothstep(0.54, 0.72, streakWave);
+    float darkGroove = smoothstep(0.80, 0.92, -streakWave);
+
+    float celTone = clamp(crossEdge * 0.65 + n1.g * 0.45, 0.0, 1.0);
+    vec3 cDeep = vBaseColor * vec3(0.42, 0.56, 0.58);
+    vec3 cMid  = vBaseColor * 1.05;
+    vec3 cHigh = vCrestColor;
+    vec3 celCol = mix(cDeep, cMid, smoothstep(0.28, 0.38, celTone));
+    celCol = mix(celCol, cHigh, smoothstep(0.66, 0.76, celTone));
+    celCol = mix(celCol, cHigh * 1.18, speedStreak * 0.62);
+    celCol = mix(celCol, cDeep * 0.50, darkGroove * 0.45);
+
     float depthDiff = getSceneDepthDiff();
     float groundCollar = (1.0 - smoothstep(0.0, 0.55, depthDiff)) * 0.45;
-    float depthSoft = smoothstep(0.0, 0.32, depthDiff);
+    float depthSoft = smoothstep(0.0, 0.30, depthDiff);
+    celCol += vCrestColor * groundCollar * 0.65;
 
-    vec3 col = mix(vBaseColor, vCrestColor, clamp(brightSpine * 0.85 + streaks * 0.34 + groundCollar, 0.0, 1.0));
-    col = clamp(col, vec3(0.0), vec3(3.5));
+    // Calligraphic Fresnel + ribbon edge ink border so wind pops over green meadow
+    float fresnelInk = smoothstep(0.62, 0.80, 1.0 - ndv);
+    float edgeInk = (1.0 - smoothstep(0.08, 0.26, crossEdge)) * smoothstep(0.02, 0.10, crossEdge);
+    float inkMask = max(fresnelInk * 0.75, edgeInk * 0.85);
+    vec3 col = mix(celCol, vec3(0.03, 0.11, 0.13), inkMask * 0.82);
+    col = clamp(col, vec3(0.0), vec3(3.3));
 
-    float alpha = (0.18 + streaks * 0.52 + brightSpine * 0.30) * crossShape * endFade * mix(0.65, 1.0, depthSoft) * clamp(uOpacity, 0.0, 1.0);
-    alpha = clamp(alpha, 0.0, 0.86);
+    float alpha = (0.20 + speedStreak * 0.46 + crossEdge * 0.28 + edgeInk * 0.22) * crossShape * endFade * mix(0.65, 1.0, depthSoft) * clamp(uOpacity, 0.0, 1.0);
+    alpha = clamp(alpha, 0.0, 0.84);
     if (alpha < 0.01) discard;
 
     gl_FragColor = vec4(col, alpha);
@@ -491,6 +897,7 @@ const BATCHED_RIBBON_TRAIL_VERT = /* glsl */ `
   }
 `;
 
+// 3-band stylized jade/cyan/gold calligraphic cel boomerang/wind ribbon trails
 const BATCHED_RIBBON_TRAIL_FRAG = /* glsl */ `
   uniform sampler2D uNoiseTex;
   varying vec2 vUv;
@@ -503,116 +910,30 @@ const BATCHED_RIBBON_TRAIL_FRAG = /* glsl */ `
     float uOpacity = vParams.y;
     float alongFade = pow(max(0.0001, vUv.x), 1.35) * (1.0 - smoothstep(0.92, 1.0, vUv.x));
     float centerDist = abs(vUv.y * 2.0 - 1.0);
-    float widthShape = 1.0 - smoothstep(0.14, 1.0, centerDist);
-    float coreLine = 1.0 - smoothstep(0.0, 0.34, centerDist);
-    float inkBorder = smoothstep(0.62, 0.90, centerDist) * (1.0 - smoothstep(0.90, 1.0, centerDist));
+    vec4 n = texture2D(uNoiseTex, vec2(vUv.x * 2.6 - uTime * 3.0, vUv.y * 0.9));
 
-    vec4 n = texture2D(uNoiseTex, vec2(vUv.x * 2.4 - uTime * 2.6, vUv.y));
-    float streaks = 0.56 + 0.44 * n.g;
+    // Calligraphic tapered edge with slight wind-shred erosion
+    float erodedDist = centerDist + (0.48 - n.g) * 0.22 * (1.0 - vUv.x * 0.5);
+    float widthShape = 1.0 - smoothstep(0.74, 0.96, erodedDist);
+    if (widthShape < 0.01) discard;
 
-    vec3 col = mix(vEdgeColor, vCoreColor, clamp(coreLine * 0.85 + n.b * 0.24, 0.0, 1.0));
-    col = mix(col, vec3(0.04, 0.06, 0.14), inkBorder * 0.55);
-    col = clamp(col, vec3(0.0), vec3(3.5));
+    // Crisp 3-band cel ramp: deep outer tint -> vibrant edge -> sharp white-hot core spine
+    float bandMid = 1.0 - smoothstep(0.56, 0.66, erodedDist);
+    float bandCore = 1.0 - smoothstep(0.18, 0.30, erodedDist);
+    float inkBorder = smoothstep(0.68, 0.86, erodedDist) * widthShape;
 
-    float alpha = alongFade * (widthShape + inkBorder * 0.25) * streaks * clamp(uOpacity, 0.0, 1.0);
-    alpha = clamp(alpha, 0.0, 0.90);
+    vec3 col = mix(vEdgeColor * 0.55, vEdgeColor, bandMid);
+    col = mix(col, vCoreColor, clamp(bandCore + smoothstep(0.62, 0.90, n.b) * 0.35, 0.0, 1.0));
+    col = mix(col, vec3(0.03, 0.09, 0.14), inkBorder * 0.68);
+    col = clamp(col, vec3(0.0), vec3(3.2));
+
+    float alpha = alongFade * (widthShape * 0.78 + bandCore * 0.25) * clamp(uOpacity, 0.0, 1.0);
+    alpha = clamp(alpha, 0.0, 0.86);
     if (alpha < 0.01) discard;
 
     gl_FragColor = vec4(col, alpha);
   }
 `;
-
-// ============================================================================
-// PROCEDURAL RUNE TEXTURE GENERATOR (Smoke/Star/Noise/Flowmap live in VfxAtlas)
-// ============================================================================
-
-/** Crisp BotW Sheikah concentric rune seal / strike reticle / scorch texture (256x256). */
-function createSheikahRuneTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const cx = size * 0.5;
-    const cy = size * 0.5;
-    ctx.clearRect(0, 0, size, size);
-
-    const grad = ctx.createRadialGradient(cx, cy, size * 0.24, cx, cy, size * 0.48);
-    grad.addColorStop(0.0, 'rgba(255,255,255,0.0)');
-    grad.addColorStop(0.68, 'rgba(255,255,255,0.12)');
-    grad.addColorStop(0.84, 'rgba(255,255,255,0.28)');
-    grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.48, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.96)';
-    ctx.lineCap = 'butt';
-
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.43, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.34, 0, Math.PI * 2);
-    ctx.stroke();
-
-    const glyphCount = 16;
-    for (let i = 0; i < glyphCount; i++) {
-      const a0 = (i / glyphCount) * Math.PI * 2 + 0.04;
-      const a1 = ((i + 0.62) / glyphCount) * Math.PI * 2;
-      ctx.lineWidth = i % 2 === 0 ? 5.5 : 3.2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, size * 0.385, a0, a1);
-      ctx.stroke();
-
-      const am = (a0 + a1) * 0.5;
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(am) * size * 0.34, cy + Math.sin(am) * size * 0.34);
-      ctx.lineTo(cx + Math.cos(am) * size * 0.43, cy + Math.sin(am) * size * 0.43);
-      ctx.stroke();
-    }
-
-    ctx.fillStyle = 'rgba(255,255,255,0.98)';
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2;
-      ctx.save();
-      ctx.translate(cx + Math.cos(a) * size * 0.25, cy + Math.sin(a) * size * 0.25);
-      ctx.rotate(a);
-      ctx.beginPath();
-      ctx.moveTo(11, 0);
-      ctx.lineTo(0, 6);
-      ctx.lineTo(-9, 0);
-      ctx.lineTo(0, -6);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
-
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
-      const px = cx + Math.cos(a) * size * 0.16;
-      const py = cy + Math.sin(a) * size * 0.16;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.needsUpdate = true;
-  return tex;
-}
 
 // ============================================================================
 // POOLED TRANSIENT PARTICLE & EFFECT STRUCTS (Fixed capacities, 0 runtime alloc)
@@ -821,6 +1142,7 @@ interface TransientCharDecal {
   z: number;
   scale: number;
   baseOpacity: number;
+  isFire: boolean;
 }
 
 interface TransientThinRing {
@@ -894,13 +1216,13 @@ export class WeaponVFX {
 
   private readonly ownedGeos: THREE.BufferGeometry[] = [];
   private readonly ownedMats: THREE.Material[] = [];
+  private readonly ownedInstancedMeshes: THREE.InstancedMesh[] = [];
 
   // Shared procedural VFX textures (atlas textures live in VfxAtlas and are disposed by Game)
   public readonly smokePuffTex: THREE.Texture;
   public readonly starGlintTex: THREE.Texture;
   public readonly energyNoiseTex: THREE.Texture;
   public readonly flowmapTex: THREE.Texture;
-  public readonly sheikahRuneTex: THREE.CanvasTexture;
 
   // InstancedMesh pools for ALL transient VFX & active projectiles
   private readonly starMesh: THREE.InstancedMesh;
@@ -935,8 +1257,10 @@ export class WeaponVFX {
 
   private readonly coreSphereMesh: THREE.InstancedMesh;
   private readonly coreSphereColorAttr: THREE.InstancedBufferAttribute;
+  private readonly coreSphereAgeAttr: THREE.InstancedBufferAttribute;
   private readonly plasmaDomeMesh: THREE.InstancedMesh;
   private readonly plasmaDomeColorAttr: THREE.InstancedBufferAttribute;
+  private readonly plasmaDomeAgeAttr: THREE.InstancedBufferAttribute;
 
   private readonly slashArcMesh: THREE.InstancedMesh;
   private readonly slashFillAttr: THREE.InstancedBufferAttribute;
@@ -1062,19 +1386,19 @@ export class WeaponVFX {
   constructor(scene: THREE.Scene, options: WeaponVfxOptions = {}) {
     this.scene = scene;
     this.vfxRootGroup.name = 'WeaponVFXGroup';
+    this.vfxRootGroup.userData.skipDepthPrepass = true;
     this.scene.add(this.vfxRootGroup);
     this.lightPool = options.lightPool;
     this.onShockwave = options.onShockwave;
     this.onHeatHaze = options.onHeatHaze;
     this.depthUniforms = options.depthUniforms ?? createDepthSharedUniforms();
 
-    // 1. Acquire shared procedural VFX atlas ONCE + rune stencil
+    // 1. Acquire shared procedural VFX atlas ONCE
     const atlas = getSharedVfxAtlas();
     this.smokePuffTex = atlas.smokePuff;
     this.starGlintTex = atlas.starGlint;
     this.energyNoiseTex = atlas.noise;
     this.flowmapTex = atlas.flowmap;
-    this.sheikahRuneTex = createSheikahRuneTexture();
 
     // 2. Build base procedural geometries ONCE (disposed after baking merged meshes if temporary)
     const slashArcGeo = createCrescentRibbonGeometry(1.0, 0.46, Math.PI * 0.94, 26);
@@ -1127,7 +1451,7 @@ export class WeaponVFX {
         new THREE.ShaderMaterial({
           uniforms: {
             uMap: { value: this.starGlintTex },
-            uMaxHdr: { value: 3.5 },
+            uMaxHdr: { value: 2.15 },
           },
           vertexShader: INSTANCED_BILLBOARD_VERT,
           fragmentShader: INSTANCED_BILLBOARD_FRAG,
@@ -1174,7 +1498,7 @@ export class WeaponVFX {
       this.smokeMesh = this.createInstanced(geo, mat, MAX_SMOKES, 5, true);
     }
 
-    // 3c. Flying Angular HDR Shards (bomb shards + hit-spark shards, 1 draw call)
+    // 3c. Flying Angular HDR Shards (cel-shaded Fresnel crystal shards, 1 draw call)
     {
       const geo = this.trackGeo(octaBase.clone());
       this.shardColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SHARDS * 4), 4);
@@ -1183,8 +1507,8 @@ export class WeaponVFX {
       const mat = this.trackMat(
         new THREE.ShaderMaterial({
           uniforms: { uMaxHdr: { value: 3.5 } },
-          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
-          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          vertexShader: CEL_COLOR_ALPHA_VERT,
+          fragmentShader: CEL_COLOR_ALPHA_FRAG,
           transparent: true,
           depthWrite: false,
           toneMapped: false,
@@ -1193,7 +1517,7 @@ export class WeaponVFX {
       this.shardMesh = this.createInstanced(geo, mat, MAX_SHARDS, 4);
     }
 
-    // 3d. Lightning / Chain Arc / Guardian Arc / Storm Pillar Cylinders (2 draw calls: core + additive glow)
+    // 3d. Crackling Plasma Lightning / Chain Arc / Guardian Arc / Storm Pillar Cylinders (2 draw calls: core + additive sheath)
     {
       const coreGeo = this.trackGeo(cylinderBase.clone());
       this.boltCoreColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_BOLT_SEGS * 4), 4);
@@ -1201,9 +1525,13 @@ export class WeaponVFX {
       coreGeo.setAttribute('aColorAlpha', this.boltCoreColorAttr);
       const coreMat = this.trackMat(
         new THREE.ShaderMaterial({
-          uniforms: { uMaxHdr: { value: 3.5 } },
-          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
-          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          uniforms: {
+            uTime: this.timeUniform,
+            uMaxHdr: { value: 3.5 },
+            uIsGlow: { value: 0.0 },
+          },
+          vertexShader: PLASMA_BOLT_VERT,
+          fragmentShader: PLASMA_BOLT_FRAG,
           transparent: true,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -1218,9 +1546,13 @@ export class WeaponVFX {
       glowGeo.setAttribute('aColorAlpha', this.boltGlowColorAttr);
       const glowMat = this.trackMat(
         new THREE.ShaderMaterial({
-          uniforms: { uMaxHdr: { value: 3.5 } },
-          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
-          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          uniforms: {
+            uTime: this.timeUniform,
+            uMaxHdr: { value: 1.55 },
+            uIsGlow: { value: 1.0 },
+          },
+          vertexShader: PLASMA_BOLT_VERT,
+          fragmentShader: PLASMA_BOLT_FRAG,
           transparent: true,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -1231,7 +1563,7 @@ export class WeaponVFX {
       this.boltGlowMesh = this.createInstanced(glowGeo, glowMat, MAX_BOLT_SEGS, 5);
     }
 
-    // 3e. Sheikah Rune Decals (bomb reticles, scorch seals, lightning reticles, orbiter halos: 1 draw call)
+    // 3e. Analytical fwidth-AA Procedural SDF Sheikah Rune Decals (1 draw call, infinite resolution!)
     {
       const geo = this.trackGeo(groundQuadBase.clone());
       this.runeDecalColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_RUNE_DECALS * 4), 4);
@@ -1240,11 +1572,11 @@ export class WeaponVFX {
       const mat = this.trackMat(
         new THREE.ShaderMaterial({
           uniforms: {
-            uMap: { value: this.sheikahRuneTex },
-            uMaxHdr: { value: 3.5 },
+            uTime: this.timeUniform,
+            uMaxHdr: { value: 1.38 },
           },
-          vertexShader: INSTANCED_DECAL_VERT,
-          fragmentShader: INSTANCED_DECAL_FRAG,
+          vertexShader: SDF_RUNE_DECAL_VERT,
+          fragmentShader: SDF_RUNE_DECAL_FRAG,
           transparent: true,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -1255,7 +1587,7 @@ export class WeaponVFX {
       this.runeDecalMesh = this.createInstanced(geo, mat, MAX_RUNE_DECALS, 2);
     }
 
-    // 3f. Bomb Aftermath Dark Char Ground Decals (1 draw call)
+    // 3f. Bomb / Lightning Aftermath Cooling Voronoi Blackbody Ember Scorch Decals (1 draw call)
     {
       const geo = this.trackGeo(groundQuadBase.clone());
       this.charDecalColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CHAR_DECALS * 4), 4);
@@ -1263,12 +1595,8 @@ export class WeaponVFX {
       geo.setAttribute('aColorAlpha', this.charDecalColorAttr);
       const mat = this.trackMat(
         new THREE.ShaderMaterial({
-          uniforms: {
-            uMap: { value: this.smokePuffTex },
-            uMaxHdr: { value: 1.0 },
-          },
-          vertexShader: INSTANCED_DECAL_VERT,
-          fragmentShader: INSTANCED_DECAL_FRAG,
+          vertexShader: SCORCH_CRACK_VERT,
+          fragmentShader: SCORCH_CRACK_FRAG,
           transparent: true,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -1278,7 +1606,7 @@ export class WeaponVFX {
       this.charDecalMesh = this.createInstanced(geo, mat, MAX_CHAR_DECALS, 1);
     }
 
-    // 3g. Thin Additive Rings (sword anticipation, catch rings, bomb charge rings, projectile halos, whirlwind base ring: 1 draw call)
+    // 3g. Softly Feathered Additive Energy Rings (1 draw call)
     {
       const geo = this.trackGeo(thinRingBase.clone());
       this.thinRingColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_THIN_RINGS * 4), 4);
@@ -1286,9 +1614,12 @@ export class WeaponVFX {
       geo.setAttribute('aColorAlpha', this.thinRingColorAttr);
       const mat = this.trackMat(
         new THREE.ShaderMaterial({
-          uniforms: { uMaxHdr: { value: 3.5 } },
-          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
-          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          uniforms: {
+            uTime: this.timeUniform,
+            uMaxHdr: { value: 3.5 },
+          },
+          vertexShader: THIN_RING_VERT,
+          fragmentShader: THIN_RING_FRAG,
           transparent: true,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -1299,17 +1630,27 @@ export class WeaponVFX {
       this.thinRingMesh = this.createInstanced(geo, mat, MAX_THIN_RINGS, 3);
     }
 
-    // 3h. Bomb Detonation Core Sphere + Additive Plasma Dome (2 draw calls)
+    // 3h. Planck Blackbody Cel-Combustion Core Sphere + Exact Geodesic Hex Shield Dome (2 draw calls)
     {
       const coreGeo = this.trackGeo(sphereBase.clone());
       this.coreSphereColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CORES * 4), 4);
       this.coreSphereColorAttr.setUsage(THREE.DynamicDrawUsage);
+      this.coreSphereAgeAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CORES), 1);
+      this.coreSphereAgeAttr.setUsage(THREE.DynamicDrawUsage);
       coreGeo.setAttribute('aColorAlpha', this.coreSphereColorAttr);
+      coreGeo.setAttribute('aAge', this.coreSphereAgeAttr);
       const coreMat = this.trackMat(
         new THREE.ShaderMaterial({
-          uniforms: { uMaxHdr: { value: 3.5 } },
-          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
-          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          uniforms: {
+            uTime: this.timeUniform,
+            tDepth: this.depthUniforms.tDepth,
+            uResolution: this.depthUniforms.uResolution,
+            uCameraNear: this.depthUniforms.uCameraNear,
+            uCameraFar: this.depthUniforms.uCameraFar,
+            uHasDepth: this.depthUniforms.uHasDepth,
+          },
+          vertexShader: FIREBALL_CORE_VERT,
+          fragmentShader: FIREBALL_CORE_FRAG,
           transparent: true,
           depthWrite: false,
           toneMapped: false,
@@ -1320,12 +1661,13 @@ export class WeaponVFX {
       const plasmaGeo = this.trackGeo(sphereBase.clone());
       this.plasmaDomeColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CORES * 4), 4);
       this.plasmaDomeColorAttr.setUsage(THREE.DynamicDrawUsage);
+      this.plasmaDomeAgeAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CORES), 1);
+      this.plasmaDomeAgeAttr.setUsage(THREE.DynamicDrawUsage);
       plasmaGeo.setAttribute('aColorAlpha', this.plasmaDomeColorAttr);
+      plasmaGeo.setAttribute('aAge', this.plasmaDomeAgeAttr);
       const plasmaMat = this.trackMat(
         new THREE.ShaderMaterial({
           uniforms: {
-            uNoiseTex: { value: this.energyNoiseTex },
-            uFlowTex: { value: this.flowmapTex },
             uTime: this.timeUniform,
             tDepth: this.depthUniforms.tDepth,
             uResolution: this.depthUniforms.uResolution,
@@ -1460,14 +1802,14 @@ export class WeaponVFX {
       }),
     );
 
-    // 4a. Skyward Master Blade Wave (4 merged crescent layers -> 1 draw call!)
+    // 4a. Skyward Master Blade Wave (4 merged crescent layers -> 1 draw call; toned inner alpha for hero readability)
     {
       const geo = this.trackGeo(
         mergeVertexColorParts([
-          { geo: waveBladeGeo, color: createHdrColor(0xffd24a, 0.86), alpha: 0.30 },
-          { geo: waveBladeGeo, color: createHdrColor(0x38d8ff, 0.90), alpha: 0.32, pos: [0, 0.06, 0], scale: [0.90, 1, 0.90] },
-          { geo: waveRimGeo, color: createHdrColor(0xeefbff, 2.05), alpha: 0.90, pos: [0, 0.02, 0] },
-          { geo: waveRimGeo, color: createHdrColor(0x3ee4ff, 1.70), alpha: 0.82, pos: [0, 0.14, -0.18], scale: [0.78, 1, 0.78] },
+          { geo: waveBladeGeo, color: createHdrColor(0xffd24a, 0.84), alpha: 0.18 },
+          { geo: waveBladeGeo, color: createHdrColor(0x38d8ff, 0.88), alpha: 0.20, pos: [0, 0.06, 0], scale: [0.90, 1, 0.90] },
+          { geo: waveRimGeo, color: createHdrColor(0xeefbff, 2.05), alpha: 0.88, pos: [0, 0.02, 0] },
+          { geo: waveRimGeo, color: createHdrColor(0x3ee4ff, 1.65), alpha: 0.74, pos: [0, 0.14, -0.18], scale: [0.78, 1, 0.78] },
         ]),
       );
       this.skywardWaveMesh = this.createInstanced(geo, translucentVertColorMat, MAX_SKYWARD_WAVES, 4);
@@ -1618,9 +1960,21 @@ export class WeaponVFX {
         return this.trackGeo(mergeVertexColorParts(parts));
       };
 
-      this.bombT1Mesh = this.createInstanced(buildBombGeo(1), solidVertColorMat, MAX_BOMBS, 0, false);
-      this.bombT2Mesh = this.createInstanced(buildBombGeo(2), solidVertColorMat, MAX_BOMBS, 0, false);
-      this.bombT3Mesh = this.createInstanced(buildBombGeo(3), solidVertColorMat, MAX_BOMBS, 0, false);
+      const bombOrbMat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: { uTime: this.timeUniform },
+          vertexShader: BOMB_ORB_VERT,
+          fragmentShader: BOMB_ORB_FRAG,
+          transparent: false,
+          depthWrite: true,
+          side: THREE.DoubleSide,
+          toneMapped: false,
+        }),
+      );
+
+      this.bombT1Mesh = this.createInstanced(buildBombGeo(1), bombOrbMat, MAX_BOMBS, 0, false);
+      this.bombT2Mesh = this.createInstanced(buildBombGeo(2), bombOrbMat, MAX_BOMBS, 0, false);
+      this.bombT3Mesh = this.createInstanced(buildBombGeo(3), bombOrbMat, MAX_BOMBS, 0, false);
     }
 
     // 4e. Spirit Orbiters T1, T2 & Guardian Sentinels T3 (1 draw call for active tier!)
@@ -1720,7 +2074,7 @@ export class WeaponVFX {
       this.wwInnerParamsAttr = wi.paramsAttr;
     }
 
-    // 4g. Instanced Korok Leaves & Glowing Rito Feathers (orbiting + aftermath: 2 draw calls!)
+    // 4g. Instanced Korok Leaves & Glowing Rito Feathers (cel-shaded Fresnel: 2 draw calls!)
     {
       const lGeo = this.trackGeo(korokLeafGeo);
       this.leafColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_LEAVES * 4), 4);
@@ -1728,9 +2082,9 @@ export class WeaponVFX {
       lGeo.setAttribute('aColorAlpha', this.leafColorAttr);
       const lMat = this.trackMat(
         new THREE.ShaderMaterial({
-          uniforms: { uMaxHdr: { value: 1.0 } },
-          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
-          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          uniforms: { uMaxHdr: { value: 1.15 } },
+          vertexShader: CEL_COLOR_ALPHA_VERT,
+          fragmentShader: CEL_COLOR_ALPHA_FRAG,
           transparent: false,
           depthWrite: true,
           side: THREE.DoubleSide,
@@ -1746,8 +2100,8 @@ export class WeaponVFX {
       const fMat = this.trackMat(
         new THREE.ShaderMaterial({
           uniforms: { uMaxHdr: { value: 3.5 } },
-          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
-          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          vertexShader: CEL_COLOR_ALPHA_VERT,
+          fragmentShader: CEL_COLOR_ALPHA_FRAG,
           transparent: false,
           depthWrite: true,
           side: THREE.DoubleSide,
@@ -1837,7 +2191,7 @@ export class WeaponVFX {
     for (let i = 0; i < MAX_CHAR_DECALS; i++) {
       this.charDecals.push({
         active: false, age: 0, maxAge: 1.35,
-        x: 0, y: 0, z: 0, scale: 2, baseOpacity: 0.48,
+        x: 0, y: 0, z: 0, scale: 2, baseOpacity: 0.48, isFire: true,
       });
     }
     for (let i = 0; i < MAX_THIN_RINGS; i++) {
@@ -1887,8 +2241,10 @@ export class WeaponVFX {
     mesh.frustumCulled = false;
     mesh.castShadow = false;
     mesh.receiveShadow = false;
+    mesh.userData.skipDepthPrepass = true;
     if (renderOrder > 0) mesh.renderOrder = renderOrder;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.ownedInstancedMeshes.push(mesh);
     if (inVfxGroup) {
       this.vfxRootGroup.add(mesh);
     } else {
@@ -1951,7 +2307,7 @@ export class WeaponVFX {
       // Tier 2 glowing cyan spin halo via shared thinRingMesh
       this.pushThinRing(
         pos.x, pos.y, pos.z, 0, 0.92 * scale,
-        this.colCyanGlow.r, this.colCyanGlow.g, this.colCyanGlow.b, 0.58,
+        this.colCyanGlow.r, this.colCyanGlow.g, this.colCyanGlow.b, 0.36,
       );
     } else {
       if (this.chakramT3Count < MAX_BOOMERANGS) {
@@ -1960,11 +2316,11 @@ export class WeaponVFX {
       // Tier 3 crisp gold halo & inner cyan rune ring via shared thinRingMesh
       this.pushThinRing(
         pos.x, pos.y + 0.02, pos.z, 0, 0.96 * scale,
-        this.colChakramGold.r, this.colChakramGold.g, this.colChakramGold.b, 0.48,
+        this.colChakramGold.r, this.colChakramGold.g, this.colChakramGold.b, 0.32,
       );
       this.pushThinRing(
         pos.x, pos.y + 0.04, pos.z, 0, 0.56 * scale,
-        this.colCyanGlow.r, this.colCyanGlow.g, this.colCyanGlow.b, 0.58,
+        this.colCyanGlow.r, this.colCyanGlow.g, this.colCyanGlow.b, 0.36,
       );
     }
   }
@@ -2135,15 +2491,15 @@ export class WeaponVFX {
         const sc = setHdrRgb(0x6af4ff, 1.90);
         this.orbiterSdfColorAttr.setXYZW(sIdx, sc.r, sc.g, sc.b, 0.95);
       }
-      // Tier 2 rotating vertical cyan Sheikah rune halo
-      const rc = setHdrRgb(0x4cf0ff, 1.85);
-      this.pushRuneDecal(x, y, z, Math.PI * 0.5, yaw + runeHaloYaw, 0.56 * scale, rc.r, rc.g, rc.b, 0.82);
+      // Tier 2 rotating vertical cyan Sheikah rune halo (restrained opacity for hero readability)
+      const rc = setHdrRgb(0x4cf0ff, 1.65);
+      this.pushRuneDecal(x, y, z, Math.PI * 0.5, yaw + runeHaloYaw, 0.54 * scale, rc.r, rc.g, rc.b, 0.50);
     } else {
       if (this.guardianT3Count < MAX_ORBITERS) this.guardianT3Mesh.setMatrixAt(this.guardianT3Count++, TMP_MAT4);
       // Tier 3 rotating horizontal champion-tinted Sheikah halo beneath turret
       const orbColor = CHAMPION_COLORS[index % 4];
-      const rc = setHdrRgb(orbColor, 1.95);
-      this.pushRuneDecal(x, y - 0.26 * scale, z, 0, yaw + runeHaloYaw, 0.68 * scale, rc.r, rc.g, rc.b, 0.85);
+      const rc = setHdrRgb(orbColor, 1.72);
+      this.pushRuneDecal(x, y - 0.26 * scale, z, 0, yaw + runeHaloYaw, 0.64 * scale, rc.r, rc.g, rc.b, 0.54);
     }
 
     // Curved trailing light arc behind the orbiter
@@ -2157,14 +2513,14 @@ export class WeaponVFX {
       TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
       this.orbiterTrailMesh.setMatrixAt(idx, TMP_MAT4);
 
-      const edgeBoost = tier === 3 ? 1.95 : 1.55;
-      const fill = setHdrRgb(tier === 3 ? 0xff9838 : 0x2ec8ff, 0.78);
+      const edgeBoost = tier === 3 ? 1.75 : 1.45;
+      const fill = setHdrRgb(tier === 3 ? 0xff9838 : 0x2ec8ff, 0.65);
       this.orbTrailFillAttr.setXYZ(idx, fill.r, fill.g, fill.b);
       const edge = setHdrRgb(tier === 3 ? 0x52f2ff : 0x80f8ff, edgeBoost);
       this.orbTrailEdgeAttr.setXYZ(idx, edge.r, edge.g, edge.b);
-      const core = setHdrRgb(0xffffff, Math.min(3.1, edgeBoost * 1.25));
+      const core = setHdrRgb(0xffffff, Math.min(2.9, edgeBoost * 1.25));
       this.orbTrailCoreAttr.setXYZ(idx, core.r, core.g, core.b);
-      this.orbTrailParamsAttr.setXY(idx, trailProgress, tier === 3 ? 0.72 : tier === 2 ? 0.60 : 0.48);
+      this.orbTrailParamsAttr.setXY(idx, trailProgress, tier === 3 ? 0.46 : tier === 2 ? 0.38 : 0.32);
     }
   }
 
@@ -2223,7 +2579,7 @@ export class WeaponVFX {
     const ringCol = tier === 3 ? this.colCyanGlow : this.colEmeraldGlow;
     this.pushThinRing(
       x, y + 0.14 * lifeScale, z, 0, radius * 0.94 * lifeScale,
-      ringCol.r, ringCol.g, ringCol.b, tier === 3 ? 0.82 : 0.76,
+      ringCol.r, ringCol.g, ringCol.b, tier === 3 ? 0.54 : 0.48,
     );
 
     // 4. Orbiting fluttering Korok leaves & glowing Rito feathers via shared InstancedMeshes!
@@ -2338,15 +2694,15 @@ export class WeaponVFX {
     s1.radius = radius;
     s1.startYaw = startYaw; s1.sweepDelta = sweepDelta; s1.rollZ = rollZ;
     s1.extraYawDelta = 0; s1.scaleMult = 1.0; s1.scaleStart = 0.86; s1.scaleGrow = 0.24;
-    s1.progressMult = 1.0; s1.baseOpacity = 0.94;
-    const f1 = setHdrRgb(fillHex, 0.78); s1.fillR = f1.r; s1.fillG = f1.g; s1.fillB = f1.b;
+    s1.progressMult = 1.0; s1.baseOpacity = isSpin ? 0.78 : 0.90;
+    const f1 = setHdrRgb(fillHex, 0.74); s1.fillR = f1.r; s1.fillG = f1.g; s1.fillB = f1.b;
     const e1 = setHdrRgb(edgeHex, edgeBoost); s1.edgeR = e1.r; s1.edgeG = e1.g; s1.edgeB = e1.b;
     const c1 = setHdrRgb(coreHex, Math.min(3.1, edgeBoost * 1.25)); s1.coreR = c1.r; s1.coreG = c1.g; s1.coreB = c1.b;
 
-    // Tier 2+: Twin layered crescent shimmer
+    // Tier 2+: Twin layered crescent shimmer (restrained opacity on spin so hero center stays clear)
     if (tier >= 2) {
       const s2 = this.allocSlash();
-      const boost2 = tier === 3 ? 2.25 : 1.85;
+      const boost2 = tier === 3 ? 2.15 : 1.80;
       s2.isSpin = isSpin;
       s2.age = 0; s2.maxAge = maxAge;
       s2.x = origin.x; s2.y = origin.y + 1.05 + (tier === 3 ? 0.14 : 0.08); s2.z = origin.z;
@@ -2356,7 +2712,7 @@ export class WeaponVFX {
       s2.scaleMult = tier === 3 ? 1.12 : 1.07;
       s2.scaleStart = 0.82; s2.scaleGrow = 0.30;
       s2.progressMult = 1.08;
-      s2.baseOpacity = tier === 3 ? 0.90 : 0.72;
+      s2.baseOpacity = isSpin ? (tier === 3 ? 0.56 : 0.48) : (tier === 3 ? 0.78 : 0.64);
       const f2 = setHdrRgb(tier === 3 ? 0x38e4ff : 0x52f2ff, 0.78); s2.fillR = f2.r; s2.fillG = f2.g; s2.fillB = f2.b;
       const e2 = setHdrRgb(tier === 3 ? 0x8efaff : 0xc0fbff, boost2); s2.edgeR = e2.r; s2.edgeG = e2.g; s2.edgeB = e2.b;
       const c2 = setHdrRgb(0xffffff, Math.min(3.1, boost2 * 1.25)); s2.coreR = c2.r; s2.coreG = c2.g; s2.coreB = c2.b;
@@ -2586,31 +2942,35 @@ export class WeaponVFX {
       );
     }
 
-    // 3. Rising soft billowing painterly smoke puffs (via InstancedMesh!)
-    const puffCount = tier === 3 ? 12 : tier === 2 ? 10 : 8;
+    // 3. Rising stylized BotW cel-combustion soot billows & incandescent inner puffs (ref-011!)
+    const puffCount = tier === 3 ? 11 : tier === 2 ? 9 : 7;
     for (let i = 0; i < puffCount; i++) {
       const a = (i / puffCount) * Math.PI * 2 + rngRange(-0.24, 0.24);
-      const radialDist = radius * rngRange(0.16, 0.56);
+      const radialDist = radius * rngRange(0.14, 0.52);
       const isWarmCorePuff = i % 3 === 0;
       const puffHex =
         tier === 3
-          ? isWarmCorePuff ? 0xffb36c : 0x5c5358
-          : isWarmCorePuff ? 0xa8e8f8 : 0x4b5c6e;
-      TMP_COLOR.setHex(puffHex);
+          ? isWarmCorePuff ? 0xff9230 : 0x2a2934
+          : isWarmCorePuff ? 0x6ef4ff : 0x263547;
+      if (isWarmCorePuff) {
+        setHdrRgb(puffHex, 1.55);
+      } else {
+        TMP_COLOR.setHex(puffHex);
+      }
 
       const sm = this.allocSmoke();
-      sm.age = 0; sm.maxAge = 0.88; sm.delay = rngRange(0.0, 0.06);
+      sm.age = 0; sm.maxAge = 0.82; sm.delay = rngRange(0.0, 0.05);
       sm.x = center.x + Math.cos(a) * radialDist;
-      sm.y = center.y + 0.35 + rngRange(0.0, 0.45);
+      sm.y = center.y + 0.36 + rngRange(0.0, 0.42);
       sm.z = center.z + Math.sin(a) * radialDist;
-      sm.vx = Math.cos(a) * radius * rngRange(0.45, 0.95);
-      sm.vy = rngRange(1.8, 3.6);
-      sm.vz = Math.sin(a) * radius * rngRange(0.45, 0.95);
-      sm.dragXZ = 2.6; sm.dragY = 1.5; sm.liftY = 0.45;
+      sm.vx = Math.cos(a) * radius * rngRange(0.42, 0.88);
+      sm.vy = rngRange(1.8, 3.5);
+      sm.vz = Math.sin(a) * radius * rngRange(0.42, 0.88);
+      sm.dragXZ = 2.7; sm.dragY = 1.5; sm.liftY = 0.45;
       sm.r = TMP_COLOR.r; sm.g = TMP_COLOR.g; sm.b = TMP_COLOR.b;
-      sm.peakOpacity = isWarmCorePuff ? 0.62 : 0.54;
-      sm.startScale = radius * rngRange(0.28, 0.44);
-      sm.endScale = radius * rngRange(0.68, 0.98);
+      sm.peakOpacity = isWarmCorePuff ? 0.62 : 0.56;
+      sm.startScale = radius * rngRange(0.26, 0.40);
+      sm.endScale = radius * rngRange(0.62, 0.88);
       sm.rot = rngRange(0, Math.PI * 2);
       sm.rotSpeed = rngRange(-1.1, 1.1);
       sm.fadeMode = 0;
@@ -2640,12 +3000,13 @@ export class WeaponVFX {
       sh.minY = center.y + 0.05;
     }
 
-    // 5. Aftermath: dark char backing + cooling Sheikah rune scorch seal + rising embers
+    // 5. Aftermath: dark char backing + cooling Voronoi ember cracks + Sheikah rune scorch seal
     const ch = this.allocCharDecal();
-    ch.age = 0; ch.maxAge = 1.35;
+    ch.age = 0; ch.maxAge = 1.45;
     ch.x = center.x; ch.y = center.y + 0.11; ch.z = center.z;
-    ch.scale = radius * 0.72;
-    ch.baseOpacity = 0.48;
+    ch.scale = radius * 0.84;
+    ch.baseOpacity = 0.62;
+    ch.isFire = tier === 3;
 
     const rc = setHdrRgb(tier === 3 ? 0xff7c28 : 0x38e4ff, 1.75);
     const rd = this.allocRuneDecal();
@@ -2848,17 +3209,17 @@ export class WeaponVFX {
       pillar.flickerFreq = 0; pillar.flickerThresh = -2; pillar.flickerLow = 1;
     }
 
-    // Ground impact star-flare
-    const fc = setHdrRgb(tier === 3 ? 0xffe86b : 0xfff4b0, 2.9);
+    // Ground impact star-flare (restrained HDR + radius so stacked lightning never white-outs the hero)
+    const fc = setHdrRgb(tier === 3 ? 0xffe86b : 0xfff4b0, 1.85);
     const flare = this.allocStar();
-    flare.age = 0; flare.maxAge = maxAge * 0.5;
+    flare.age = 0; flare.maxAge = maxAge * 0.45;
     flare.x = targetPos.x; flare.y = targetPos.y + 0.55; flare.z = targetPos.z;
     flare.vx = 0; flare.vy = 0; flare.vz = 0; flare.dragY = 0;
     flare.r = fc.r; flare.g = fc.g; flare.b = fc.b;
-    flare.baseOpacity = 1.0;
-    const fBase = radius * (tier === 3 ? 1.6 : 1.18);
-    flare.scaleX0 = fBase * 0.7; flare.scaleY0 = fBase * 0.7;
-    flare.scaleX1 = fBase * 1.3; flare.scaleY1 = fBase * 1.3;
+    flare.baseOpacity = 0.78;
+    const fBase = radius * (tier === 3 ? 0.96 : 0.78);
+    flare.scaleX0 = fBase * 0.65; flare.scaleY0 = fBase * 0.65;
+    flare.scaleX1 = fBase * 1.12; flare.scaleY1 = fBase * 1.12;
     flare.rot = 0; flare.rotSpeed = 3.0;
     flare.mode = 4;
 
@@ -2876,7 +3237,8 @@ export class WeaponVFX {
     scChar.age = 0; scChar.maxAge = 0.95;
     scChar.x = targetPos.x; scChar.y = targetPos.y + 0.11; scChar.z = targetPos.z;
     scChar.scale = radius * 0.56;
-    scChar.baseOpacity = 0.40;
+    scChar.baseOpacity = 0.48;
+    scChar.isFire = false;
 
     this.emitShockwave(
       targetPos.x, targetPos.y + 0.16, targetPos.z, radius * 1.15, maxAge, 0,
@@ -3585,7 +3947,7 @@ export class WeaponVFX {
         ch.active = false;
         continue;
       }
-      const alpha = ch.baseOpacity * Math.pow(Math.max(0.0001, 1 - t), 1.4);
+      const alpha = ch.baseOpacity * Math.pow(Math.max(0.0001, 1 - t), 1.35);
       if (alpha > 0.01 && charCount < MAX_CHAR_DECALS) {
         const idx = charCount++;
         TMP_POS.set(ch.x, ch.y, ch.z);
@@ -3593,7 +3955,11 @@ export class WeaponVFX {
         TMP_SCALE.set(ch.scale, 1, ch.scale);
         TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
         this.charDecalMesh.setMatrixAt(idx, TMP_MAT4);
-        this.charDecalColorAttr.setXYZW(idx, 0.008, 0.011, 0.016, alpha);
+        if (ch.isFire) {
+          this.charDecalColorAttr.setXYZW(idx, 1.0, 0.36, 0.08, alpha);
+        } else {
+          this.charDecalColorAttr.setXYZW(idx, 0.14, 0.72, 1.0, alpha);
+        }
       }
     }
 
@@ -3615,7 +3981,7 @@ export class WeaponVFX {
       }
     }
 
-    // 9. Update bomb detonation core spheres & plasma domes
+    // 9. Update bomb detonation core spheres & geodesic hex plasma domes
     let coreCount = 0;
     let plasmaCount = 0;
     for (let i = 0; i < this.coreSpheres.length; i++) {
@@ -3642,11 +4008,13 @@ export class WeaponVFX {
           const idx = plasmaCount++;
           this.plasmaDomeMesh.setMatrixAt(idx, TMP_MAT4);
           this.plasmaDomeColorAttr.setXYZW(idx, cs.r, cs.g, cs.b, alpha);
+          this.plasmaDomeAgeAttr.setX(idx, t);
         }
       } else if (coreCount < MAX_CORES) {
         const idx = coreCount++;
         this.coreSphereMesh.setMatrixAt(idx, TMP_MAT4);
         this.coreSphereColorAttr.setXYZW(idx, cs.r, cs.g, cs.b, alpha);
+        this.coreSphereAgeAttr.setX(idx, t);
       }
     }
 
@@ -3697,7 +4065,9 @@ export class WeaponVFX {
     this.flushInstanced(this.charDecalMesh, charCount, this.charDecalColorAttr);
     this.flushInstanced(this.thinRingMesh, this.thinRingFrameCount, this.thinRingColorAttr);
     this.flushInstanced(this.coreSphereMesh, coreCount, this.coreSphereColorAttr);
+    if (coreCount > 0) this.coreSphereAgeAttr.needsUpdate = true;
     this.flushInstanced(this.plasmaDomeMesh, plasmaCount, this.plasmaDomeColorAttr);
+    if (plasmaCount > 0) this.plasmaDomeAgeAttr.needsUpdate = true;
 
     this.flushSlash(this.slashArcMesh, slashCount, this.slashFillAttr, this.slashEdgeAttr, this.slashCoreAttr, this.slashParamsAttr);
     this.flushSlash(this.spinRingMesh, spinCount, this.spinFillAttr, this.spinEdgeAttr, this.spinCoreAttr, this.spinParamsAttr);
@@ -3841,8 +4211,9 @@ export class WeaponVFX {
       this.scene.remove(opaqueMeshes[i]);
     }
 
-    this.sheikahRuneTex.dispose();
-
+    for (let i = 0; i < this.ownedInstancedMeshes.length; i++) {
+      this.ownedInstancedMeshes[i].dispose();
+    }
     for (let i = 0; i < this.ownedGeos.length; i++) this.ownedGeos[i].dispose();
     for (let i = 0; i < this.ownedMats.length; i++) this.ownedMats[i].dispose();
   }
@@ -3872,6 +4243,7 @@ function mergeVertexColorParts(parts: MergePartSpec[]): THREE.BufferGeometry {
   }
 
   const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
   const colors = new Float32Array(totalVerts * 4);
   const indices = new Uint32Array(totalIndices);
 
@@ -3880,7 +4252,11 @@ function mergeVertexColorParts(parts: MergePartSpec[]): THREE.BufferGeometry {
 
   for (let p = 0; p < parts.length; p++) {
     const part = parts[p];
+    if (!part.geo.getAttribute('normal')) {
+      part.geo.computeVertexNormals();
+    }
     const srcPos = part.geo.getAttribute('position');
+    const srcNorm = part.geo.getAttribute('normal');
     const srcIdx = part.geo.getIndex();
     const alpha = part.alpha ?? 1.0;
 
@@ -3895,6 +4271,9 @@ function mergeVertexColorParts(parts: MergePartSpec[]): THREE.BufferGeometry {
     else TMP_SCALE.set(1, 1, 1);
 
     TMP_MAT4.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+    const invSx = Math.abs(TMP_SCALE.x) > 1e-4 ? 1 / TMP_SCALE.x : 1;
+    const invSy = Math.abs(TMP_SCALE.y) > 1e-4 ? 1 / TMP_SCALE.y : 1;
+    const invSz = Math.abs(TMP_SCALE.z) > 1e-4 ? 1 / TMP_SCALE.z : 1;
 
     for (let i = 0; i < srcPos.count; i++) {
       TMP_POS2.set(srcPos.getX(i), srcPos.getY(i), srcPos.getZ(i)).applyMatrix4(TMP_MAT4);
@@ -3903,6 +4282,18 @@ function mergeVertexColorParts(parts: MergePartSpec[]): THREE.BufferGeometry {
       positions[o3 + 0] = TMP_POS2.x;
       positions[o3 + 1] = TMP_POS2.y;
       positions[o3 + 2] = TMP_POS2.z;
+
+      if (srcNorm) {
+        TMP_NORM.set(srcNorm.getX(i) * invSx, srcNorm.getY(i) * invSy, srcNorm.getZ(i) * invSz)
+          .applyQuaternion(TMP_QUAT)
+          .normalize();
+      } else {
+        TMP_NORM.set(0, 1, 0);
+      }
+      normals[o3 + 0] = TMP_NORM.x;
+      normals[o3 + 1] = TMP_NORM.y;
+      normals[o3 + 2] = TMP_NORM.z;
+
       colors[o4 + 0] = part.color.r;
       colors[o4 + 1] = part.color.g;
       colors[o4 + 2] = part.color.b;
@@ -3923,6 +4314,7 @@ function mergeVertexColorParts(parts: MergePartSpec[]): THREE.BufferGeometry {
 
   const merged = new THREE.BufferGeometry();
   merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   merged.setAttribute('aVertColor', new THREE.BufferAttribute(colors, 4));
   merged.setIndex(new THREE.BufferAttribute(indices, 1));
   return merged;

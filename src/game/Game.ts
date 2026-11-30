@@ -245,7 +245,8 @@ export class Game {
       antialias: false,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.lowQuality ? 1.25 : 2));
+    const initialDpr = Math.min(window.devicePixelRatio || 1, this.lowQuality ? 1.25 : 2);
+    this.renderer.setPixelRatio(initialDpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NoToneMapping;
@@ -297,6 +298,7 @@ export class Game {
       lightPool: this.vfxLightPool,
       onShockwave,
     });
+    this.world.setPixelRatio?.(initialDpr);
     if (this.lowQuality) {
       this.world.setLowQuality?.(true);
     }
@@ -406,8 +408,8 @@ export class Game {
     this.waveCallbacks = {
       onBanner: (title, subtitle, accent, dur) => this.showBanner(title, subtitle, accent, dur),
       onBiomeChange: (biome) => {
-        this.world.setBiomePhase(biome);
         this.world.setBloodMoonIntensity(biome === 'bloodmoon' ? 1.0 : 0.0);
+        this.world.setBiomePhase(biome);
         this.audio.setPhaseMusic('playing', biome);
       },
       onBloodMoonStart: () => {
@@ -815,19 +817,21 @@ export class Game {
     this.enemies.clearAll();
     this.pickups.clearAll();
     this.weapons.reset();
+    this.world.reset?.();
     this.vfxLightPool.reset();
     this.postProcessing.resetOpticalEffects();
     this.waveDirector.reset();
     this.resetPlayerState();
     this.cachedRelics = this.progression.getRelicSlots();
 
-    this.world.setBiomePhase('morning', true);
     this.world.setBloodMoonIntensity(0);
+    this.world.setBiomePhase('morning', true);
     this.world.setShowcaseLighting(false);
     this.bloodMoonIntensity = 0;
     this.enemies.setBloodMoonIntensity?.(0);
     this.hero.setBloodMoonIntensity?.(0);
     this.postProcessing.snapToBiome('morning', 0);
+    this.syncSceneLightingAndFlashes();
 
     const gy = this.world.getGroundHeight(0, 0);
     this.player.pos.set(0, gy, 0);
@@ -871,6 +875,7 @@ export class Game {
 
     this.enemies.clearAll();
     this.pickups.clearAll();
+    this.world.reset?.();
     this.vfxLightPool.reset();
     this.postProcessing.resetOpticalEffects();
     this.waveDirector.reset();
@@ -880,13 +885,14 @@ export class Game {
     this.cachedRelics = this.progression.getRelicSlots();
     this.input.clearTransient();
 
-    this.world.setBiomePhase('morning', true);
     this.world.setBloodMoonIntensity(0);
+    this.world.setBiomePhase('morning', true);
     this.world.setShowcaseLighting(false);
     this.bloodMoonIntensity = 0;
     this.enemies.setBloodMoonIntensity?.(0);
     this.hero.setBloodMoonIntensity?.(0);
     this.postProcessing.snapToBiome('morning', 0);
+    this.syncSceneLightingAndFlashes();
 
     this.hero.forceState(null);
     this.hero.setWeaponVisual('broadsword', false);
@@ -920,6 +926,7 @@ export class Game {
     this.hero.setBloodMoonIntensity?.(0);
     this.postProcessing.snapToBiome('morning', 0);
     this.showcase.enter();
+    this.syncSceneLightingAndFlashes();
     this.audio.setPhaseMusic('showcase', 'morning');
   }
 
@@ -927,23 +934,41 @@ export class Game {
     const next = Boolean(enabled);
     if (this.lowQuality === next) return;
     this.lowQuality = next;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, next ? 1.25 : 2));
+    const dpr = Math.min(window.devicePixelRatio || 1, next ? 1.25 : 2);
+    this.renderer.setPixelRatio(dpr);
     this.postProcessing.setLowQuality(next);
-    this.postProcessing.setSize(window.innerWidth, window.innerHeight);
     this.vfxLightPool.setLowQuality(next);
+    this.world.setPixelRatio?.(dpr);
     this.world.setLowQuality?.(next);
   }
 
   public setBiome(biome: BiomePhase, instant = true): void {
-    this.world.setBiomePhase(biome, instant);
     const bm = biome === 'bloodmoon' ? 1.0 : 0.0;
     this.world.setBloodMoonIntensity(bm);
+    this.world.setBiomePhase(biome, instant);
     if (instant) {
       this.bloodMoonIntensity = bm;
       this.enemies.setBloodMoonIntensity?.(bm);
       this.hero.setBloodMoonIntensity?.(bm);
       this.postProcessing.snapToBiome(biome, bm);
+      this.syncSceneLightingAndFlashes();
     }
+  }
+
+  private syncSceneLightingAndFlashes(): void {
+    const lit = this.world.getLightingSnapshot?.();
+    if (lit) {
+      this.hero.setLighting?.(lit.sunDir, lit.sunColor, lit.ambientColor, lit.rimColor);
+      this.enemies.setLighting?.(lit.sunDir, lit.sunColor, lit.ambientColor);
+    }
+    this.world.setFlashLights?.(
+      this.vfxLightPool.shaderLightPos,
+      this.vfxLightPool.shaderLightCol,
+    );
+    this.hero.setFlashLights?.(
+      this.vfxLightPool.shaderLightPos,
+      this.vfxLightPool.shaderLightCol,
+    );
   }
 
   public exitShowcase(): void {
@@ -1530,6 +1555,7 @@ export class Game {
     this.enemies.setBloodMoonIntensity?.(this.bloodMoonIntensity);
     this.hero.setBloodMoonIntensity?.(this.bloodMoonIntensity);
     this.vfxLightPool.update(rawDt);
+    this.syncSceneLightingAndFlashes();
     this.postProcessing.update(rawDt, activeBiome, this.bloodMoonIntensity);
 
     // Low-HP audio heartbeat state (active strictly when hp/maxHp <= 0.30 during active gameplay)
@@ -1545,7 +1571,9 @@ export class Game {
   private handleResize(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.lowQuality ? 1.25 : 2));
+    const dpr = Math.min(window.devicePixelRatio || 1, this.lowQuality ? 1.25 : 2);
+    this.renderer.setPixelRatio(dpr);
+    this.world.setPixelRatio?.(dpr);
     this.postProcessing.setSize(w, h);
     this.cameraController.resize(w, h);
   }
@@ -1651,8 +1679,8 @@ export class Game {
         this.waveDirector.forceBloodMoon({
           onBanner: (t, s, a, d) => this.showBanner(t, s, a, d),
           onBiomeChange: (b) => {
-            this.world.setBiomePhase(b);
             this.world.setBloodMoonIntensity(b === 'bloodmoon' ? 1.0 : 0);
+            this.world.setBiomePhase(b);
             this.audio.setPhaseMusic('playing', b);
           },
           onBloodMoonStart: () => {

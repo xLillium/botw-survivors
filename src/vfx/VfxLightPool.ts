@@ -21,6 +21,16 @@ export class VfxLightPool {
   private cursor = 0;
   private lowQuality = false;
 
+  /**
+   * Zero-allocation preallocated uniform buffers (length 3) updated every frame
+   * so custom world/terrain/grass/prop/hero ShaderMaterials can sample dynamic
+   * explosion, lightning, and level-up flashes without extra PointLight loops.
+   * - shaderLightPos[i]: (x, y, z, radius)
+   * - shaderLightCol[i]: (r, g, b, intensity) in linear space
+   */
+  public readonly shaderLightPos: THREE.Vector4[] = [];
+  public readonly shaderLightCol: THREE.Vector4[] = [];
+
   constructor(scene: THREE.Scene, lowQuality = false) {
     this.scene = scene;
     this.lowQuality = lowQuality;
@@ -37,6 +47,8 @@ export class VfxLightPool {
         duration: 0.35,
         peakIntensity: 0,
       });
+      this.shaderLightPos.push(new THREE.Vector4(0, -1000, 0, 1));
+      this.shaderLightCol.push(new THREE.Vector4(0, 0, 0, 0));
     }
   }
 
@@ -58,45 +70,71 @@ export class VfxLightPool {
   ): void {
     if (this.lowQuality) return;
 
-    let slot: LightSlot | null = null;
+    let slotIdx = -1;
     for (let i = 0; i < this.slots.length; i++) {
       if (!this.slots[i].active) {
-        slot = this.slots[i];
+        slotIdx = i;
         break;
       }
     }
-    if (!slot) {
-      slot = this.slots[this.cursor];
+    if (slotIdx < 0) {
+      slotIdx = this.cursor;
       this.cursor = (this.cursor + 1) % this.slots.length;
     }
+
+    const slot = this.slots[slotIdx];
+    const safeDist = Math.max(0.5, distance);
+    const startIntensity = peakIntensity * 0.4;
 
     slot.active = true;
     slot.age = 0;
     slot.duration = Math.max(0.08, duration);
     slot.peakIntensity = peakIntensity;
     slot.light.color.setHex(colorHex);
-    slot.light.distance = distance;
+    slot.light.distance = safeDist;
     slot.light.position.set(x, y, z);
-    slot.light.intensity = peakIntensity * 0.4;
+    slot.light.intensity = startIntensity;
     slot.light.visible = true;
+
+    this.shaderLightPos[slotIdx].set(x, y, z, safeDist);
+    this.shaderLightCol[slotIdx].set(
+      slot.light.color.r,
+      slot.light.color.g,
+      slot.light.color.b,
+      startIntensity,
+    );
   }
 
   public update(dt: number): void {
     const safeDt = Math.min(Math.max(dt, 0), 0.1);
     for (let i = 0; i < this.slots.length; i++) {
       const s = this.slots[i];
-      if (!s.active) continue;
+      if (!s.active) {
+        this.shaderLightCol[i].w = 0;
+        continue;
+      }
       s.age += safeDt;
       const t = s.age / s.duration;
       if (t >= 1) {
         s.active = false;
         s.light.intensity = 0;
         s.light.visible = false;
+        this.shaderLightPos[i].set(0, -1000, 0, 1);
+        this.shaderLightCol[i].set(0, 0, 0, 0);
         continue;
       }
-      // Fast snap-up in first 12% then asymmetric quadratic cool-down
-      const env = t < 0.12 ? t / 0.12 : Math.pow(1 - (t - 0.12) / 0.88, 1.85);
-      s.light.intensity = s.peakIntensity * Math.max(0, env);
+      // Fast snap-up in first 12% (from initial 0.4x peak) then asymmetric quadratic cool-down
+      const env =
+        t < 0.12 ? 0.4 + 0.6 * (t / 0.12) : Math.pow(1 - (t - 0.12) / 0.88, 1.85);
+      const intensity = s.peakIntensity * Math.max(0, env);
+      s.light.intensity = intensity;
+      this.shaderLightPos[i].set(
+        s.light.position.x,
+        s.light.position.y,
+        s.light.position.z,
+        Math.max(0.5, s.light.distance),
+      );
+      this.shaderLightCol[i].set(s.light.color.r, s.light.color.g, s.light.color.b, intensity);
     }
   }
 
@@ -107,6 +145,8 @@ export class VfxLightPool {
       s.age = 0;
       s.light.intensity = 0;
       s.light.visible = false;
+      this.shaderLightPos[i].set(0, -1000, 0, 1);
+      this.shaderLightCol[i].set(0, 0, 0, 0);
     }
   }
 

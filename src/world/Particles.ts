@@ -3,6 +3,7 @@ import { sampleGroundHeight } from './TerrainMath';
 import type { BotWLightingUniforms } from './ToonShaders';
 import { rng } from '../utils/rng';
 import {
+  ARCANE_RUNE_SDF_GLSL,
   createDepthSharedUniforms,
   DEPTH_FADE_GLSL,
   type DepthSharedUniforms,
@@ -28,8 +29,9 @@ const MOTE_VERT = /* glsl */ `
   attribute float aPhase;
 
   uniform float uTime;
+  uniform float uPixelRatio;
   uniform vec3 uFocusPos;
-  uniform vec2 uWindDir;
+  uniform vec2 uWindScroll;
 
   varying float vAlpha;
 
@@ -37,9 +39,9 @@ const MOTE_VERT = /* glsl */ `
     // Wrap lazily inside a 50x14x50 volume around focusPos
     vec3 boxSize = vec3(50.0, 14.0, 50.0);
     vec3 drift = vec3(
-      uWindDir.x * uTime * 1.1 + sin(uTime * 0.7 + aPhase) * 1.4,
+      uWindScroll.x * 1.1 + sin(uTime * 0.7 + aPhase) * 1.4,
       sin(uTime * 0.9 + aPhase * 2.1) * 0.8 + uTime * 0.18,
-      uWindDir.y * uTime * 1.1 + cos(uTime * 0.65 + aPhase) * 1.4
+      uWindScroll.y * 1.1 + cos(uTime * 0.65 + aPhase) * 1.4
     );
     vec3 rel = mod(position + drift - uFocusPos + boxSize * 0.5, boxSize) - boxSize * 0.5;
     vec3 worldPos = uFocusPos + rel;
@@ -47,11 +49,11 @@ const MOTE_VERT = /* glsl */ `
 
     vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
     gl_Position = projectionMatrix * mvPos;
-    gl_PointSize = clamp((aScale * 110.0) / max(-mvPos.z, 1.0), 1.5, 6.5);
+    gl_PointSize = clamp((aScale * 120.0) / max(-mvPos.z, 1.0), 2.0, 7.5) * uPixelRatio;
 
     float twinkle = 0.55 + 0.45 * sin(uTime * 2.4 + aPhase * 5.0);
     float edgeFade = 1.0 - smoothstep(18.0, 25.0, length(rel.xz));
-    vAlpha = twinkle * edgeFade * 0.42;
+    vAlpha = twinkle * edgeFade * 0.44;
   }
 `;
 
@@ -64,7 +66,7 @@ const MOTE_FRAG = /* glsl */ `
     vec2 uv = gl_PointCoord - vec2(0.5);
     float d = length(uv);
     if (d > 0.5) discard;
-    float glow = pow(max(1.0 - d * 2.0, 0.0), 1.6);
+    float glow = pow(max(1.0 - d * 2.0, 1e-4), 1.6);
     vec3 col = clamp(uColor, vec3(0.0), vec3(0.85));
     gl_FragColor = vec4(col, clamp(glow * vAlpha * uOpacity, 0.0, 0.85));
     #include <tonemapping_fragment>
@@ -78,8 +80,9 @@ const ASH_VERT = /* glsl */ `
   attribute float aPhase;
 
   uniform float uTime;
+  uniform float uPixelRatio;
   uniform vec3 uFocusPos;
-  uniform vec2 uWindDir;
+  uniform vec2 uWindScroll;
   uniform float uBloodMoon;
 
   varying float vAlpha;
@@ -88,29 +91,30 @@ const ASH_VERT = /* glsl */ `
 
   void main() {
     float bmRamp = smoothstep(0.08, 0.42, uBloodMoon);
-    vec3 boxSize = vec3(24.0, 12.0, 24.0);
-    float speed = 1.45 + fract(aPhase * 1.37) * 1.35;
+    vec3 boxSize = vec3(28.0, 13.0, 28.0);
+    float speed = 1.45 + fract(aPhase * 1.37) * 1.45;
     vec3 rise = vec3(
-      uWindDir.x * uTime * 1.15 + sin(uTime * 1.6 + aPhase) * 1.1,
+      uWindScroll.x * 1.25 + sin(uTime * 1.6 + aPhase) * 1.35,
       uTime * speed,
-      uWindDir.y * uTime * 1.15 + cos(uTime * 1.3 + aPhase * 1.7) * 1.1
+      uWindScroll.y * 1.25 + cos(uTime * 1.3 + aPhase * 1.7) * 1.35
     );
     vec3 rel = mod(position + rise - uFocusPos + boxSize * 0.5, boxSize) - boxSize * 0.5;
     vec3 worldPos = uFocusPos + rel;
-    worldPos.y = uFocusPos.y + mod(position.y + rise.y, 12.0) - 0.15;
+    worldPos.y = uFocusPos.y + mod(position.y + rise.y, 13.0) - 0.15;
 
     vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
     gl_Position = projectionMatrix * mvPos;
-    float baseSize = clamp((aScale * 255.0) / max(-mvPos.z, 1.0), 5.0, 14.5);
+    // Larger iconic BotW rising black ash flakes (1.6x) clearly readable over Blood Moon ground & sky (ref-013/15)
+    float baseSize = clamp((aScale * 490.0) / max(-mvPos.z, 1.0), 10.5, 30.0) * uPixelRatio;
     gl_PointSize = bmRamp > 0.001 ? baseSize : 0.0;
 
     float h = worldPos.y - uFocusPos.y;
-    float hFade = smoothstep(0.0, 1.1, h) * (1.0 - smoothstep(9.0, 11.8, h));
-    float edgeFade = 1.0 - smoothstep(9.5, 12.0, length(rel.xz));
+    float hFade = smoothstep(0.0, 0.85, h) * (1.0 - smoothstep(9.5, 12.6, h));
+    float edgeFade = 1.0 - smoothstep(11.0, 14.0, length(rel.xz));
     // Keep immediate hero silhouette uncluttered while filling the crimson air around combat
-    float heroClear = mix(0.32, 1.0, smoothstep(1.1, 2.8, length(rel.xz)));
+    float heroClear = mix(0.36, 1.0, smoothstep(1.0, 2.4, length(rel.xz)));
     vAlpha = hFade * edgeFade * heroClear * bmRamp;
-    vRot = aPhase * 3.1 + uTime * (1.4 + fract(aPhase * 2.3) * 1.8);
+    vRot = aPhase * 3.1 + uTime * (1.5 + fract(aPhase * 2.3) * 1.9);
     vShapeSeed = fract(aPhase * 4.71);
   }
 `;
@@ -126,17 +130,21 @@ const ASH_FRAG = /* glsl */ `
     float c = cos(vRot);
     float s = sin(vRot);
     vec2 rp = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
-    // Chunky tumbling angular obsidian ash flake (clearly readable over plum-crimson ground)
-    float aspect = mix(1.25, 1.75, vShapeSeed);
-    vec2 q = vec2(rp.x * aspect, rp.y);
-    float dist = max(abs(q.x) * 0.82 + abs(q.y) * 0.58, length(q));
-    float jagged = 0.44 + 0.06 * sin(atan(q.y, q.x + 0.0001) * 3.0 + vShapeSeed * 6.283);
+    // Torn fluttering papery charred-obsidian ash flake silhouette
+    float aspect = mix(1.22, 1.88, vShapeSeed);
+    vec2 q = vec2(rp.x * aspect, rp.y + sin(rp.x * 5.4 + vShapeSeed * 6.283) * 0.065);
+    float ang = dot(q, q) > 1e-8 ? atan(q.y, q.x) : 0.0;
+    float dist = max(abs(q.x) * 0.78 + abs(q.y) * 0.54, length(q));
+    float jagged = 0.45 + 0.08 * sin(ang * 3.0 + vShapeSeed * 6.283) + 0.038 * cos(ang * 5.0 - vShapeSeed * 4.1);
     if (dist > jagged) discard;
 
-    float edge = 1.0 - smoothstep(jagged * 0.68, jagged, dist);
-    // Crisp obsidian #080308 charcoal fleck against crimson haze (ref-013/15)
-    vec3 ashCol = vec3(0.008, 0.002, 0.008);
-    gl_FragColor = vec4(ashCol, clamp(edge * vAlpha * 0.90, 0.0, 0.90));
+    float edge = 1.0 - smoothstep(jagged * 0.74, jagged, dist);
+    // Razor-thin dark-crimson backlight edge so black ash flakes read unmistakably over dark crimson ground & sky!
+    float backlightRim = smoothstep(jagged * 0.64, jagged * 0.94, dist);
+    float emberSpark = smoothstep(jagged * 0.70, jagged * 0.96, dist) * step(0.84, vShapeSeed);
+    vec3 ashCol = mix(vec3(0.005, 0.002, 0.006), vec3(0.32, 0.04, 0.05), backlightRim * 0.90);
+    ashCol = mix(ashCol, vec3(0.92, 0.14, 0.08), emberSpark * 0.68);
+    gl_FragColor = vec4(ashCol, clamp(edge * vAlpha * 0.96, 0.0, 0.96));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -148,8 +156,9 @@ const EMBER_VERT = /* glsl */ `
   attribute float aPhase;
 
   uniform float uTime;
+  uniform float uPixelRatio;
   uniform vec3 uFocusPos;
-  uniform vec2 uWindDir;
+  uniform vec2 uWindScroll;
   uniform float uBloodMoon;
 
   varying float vHeat;
@@ -159,9 +168,9 @@ const EMBER_VERT = /* glsl */ `
     float bmRamp = smoothstep(0.08, 0.48, uBloodMoon);
     vec3 boxSize = vec3(50.0, 17.0, 50.0);
     vec3 rise = vec3(
-      uWindDir.x * uTime * 1.7 + sin(uTime * 2.1 + aPhase) * 1.5,
+      uWindScroll.x * 1.7 + sin(uTime * 2.1 + aPhase) * 1.5,
       uTime * (2.3 + fract(aPhase) * 1.7),
-      uWindDir.y * uTime * 1.7 + cos(uTime * 1.8 + aPhase) * 1.5
+      uWindScroll.y * 1.7 + cos(uTime * 1.8 + aPhase) * 1.5
     );
     vec3 rel = mod(position + rise - uFocusPos + boxSize * 0.5, boxSize) - boxSize * 0.5;
     vec3 worldPos = uFocusPos + rel;
@@ -169,14 +178,14 @@ const EMBER_VERT = /* glsl */ `
 
     vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
     gl_Position = projectionMatrix * mvPos;
-    float baseSize = clamp((aScale * 135.0) / max(-mvPos.z, 1.0), 2.2, 8.2);
+    float baseSize = clamp((aScale * 170.0) / max(-mvPos.z, 1.0), 3.0, 10.5) * uPixelRatio;
     gl_PointSize = bmRamp > 0.001 ? baseSize : 0.0;
 
     vHeat = 0.5 + 0.5 * sin(uTime * 5.6 + aPhase * 8.0);
     float h = worldPos.y - uFocusPos.y;
     float hFade = smoothstep(0.0, 1.6, h) * (1.0 - smoothstep(12.5, 16.5, h));
     float heroClear = mix(0.42, 1.0, smoothstep(1.4, 4.2, length(rel.xz)));
-    vAlpha = hFade * heroClear * (0.68 + 0.32 * vHeat) * bmRamp;
+    vAlpha = hFade * heroClear * (0.72 + 0.28 * vHeat) * bmRamp;
   }
 `;
 
@@ -189,11 +198,11 @@ const EMBER_FRAG = /* glsl */ `
     vec2 uv = gl_PointCoord - vec2(0.5);
     float d = length(uv);
     if (d > 0.5) discard;
-    float core = pow(max(1.0 - d * 2.0, 0.0), 1.8);
-    // HDR crimson-scarlet outer spark to white-hot rose core (exceeds 1.05 bloom cleanly)
-    vec3 col = mix(vec3(2.8, 0.24, 0.22), vec3(3.6, 2.25, 2.2), smoothstep(0.28, 0.92, core * (0.65 + 0.35 * vHeat)));
+    float core = pow(max(1.0 - d * 2.0, 1e-4), 1.8);
+    // HDR crimson-scarlet outer spark to white-hot rose core (exceeds 1.08 bloom cleanly)
+    vec3 col = mix(vec3(2.8, 0.28, 0.18), vec3(3.8, 2.35, 2.05), smoothstep(0.28, 0.92, core * (0.65 + 0.35 * vHeat)));
     col = clamp(col, vec3(0.0), vec3(5.0));
-    gl_FragColor = vec4(col, clamp(core * vAlpha * 0.92, 0.0, 1.0));
+    gl_FragColor = vec4(col, clamp(core * vAlpha * 0.94, 0.0, 1.0));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -214,22 +223,33 @@ const WIND_RIBBON_VERT = /* glsl */ `
   }
 `;
 
+// Graceful painterly BotW wind gusts with flow-eroded alpha, soft depth fade & sub-bloom cream-sage tint
 const WIND_RIBBON_FRAG = /* glsl */ `
+  ${DEPTH_FADE_GLSL}
+  uniform sampler2D uNoiseTex;
+  uniform float uTime;
   uniform float uBloodMoon;
   varying vec2 vUv;
   varying float vRibbonAlpha;
 
   void main() {
     float along = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
-    float across = 1.0 - smoothstep(0.15, 1.0, abs(vUv.y * 2.0 - 1.0));
-    float alpha = along * along * across * vRibbonAlpha;
+    float acrossDist = abs(vUv.y * 2.0 - 1.0);
+    vec4 n = texture2D(uNoiseTex, vec2(vUv.x * 1.85 - uTime * 0.42, vUv.y * 0.72 + 0.15));
+    // Softly flow-eroded painterly brush edge (never a hard 1px wire!)
+    float across = 1.0 - smoothstep(0.18, 0.96, acrossDist + (0.48 - n.g) * 0.34);
+    float wispBreakup = smoothstep(0.22, 0.78, n.r * 0.45 + n.g * 0.55);
+    float depthSoft = smoothstep(0.0, 0.95, getSceneDepthDiff());
+
+    float alpha = pow(max(0.0001, along), 1.65) * across * mix(0.45, 1.0, wispBreakup) * depthSoft * vRibbonAlpha;
     if (alpha < 0.008) discard;
 
-    vec3 dayCol = mix(vec3(0.92, 0.96, 0.78), vec3(1.18, 1.15, 0.92), across);
-    vec3 bmCol = mix(vec3(0.75, 0.08, 0.18), vec3(1.15, 0.22, 0.30), across);
-    vec3 col = mix(dayCol, bmCol, uBloodMoon);
+    // Gentle sub-bloom cream-sage tint in daytime; smoky rose-ash tint under Blood Moon
+    vec3 dayCol = mix(vec3(0.74, 0.83, 0.70), vec3(0.88, 0.91, 0.80), across * 0.8);
+    vec3 bmCol  = mix(vec3(0.56, 0.12, 0.18), vec3(0.78, 0.22, 0.28), across * 0.8);
+    vec3 col = clamp(mix(dayCol, bmCol, uBloodMoon), vec3(0.0), vec3(0.92));
 
-    gl_FragColor = vec4(col, clamp(alpha * mix(0.28, 0.22, uBloodMoon), 0.0, 0.45));
+    gl_FragColor = vec4(col, clamp(alpha * mix(0.24, 0.18, uBloodMoon), 0.0, 0.34));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -248,6 +268,8 @@ const LEVELUP_BEAM_VERT = /* glsl */ `
   }
 `;
 
+// Volumetric-style 4-tier plasma column + counter-rotating double-helix filaments
+// Adapted from glsl-studies/vfx_palette/lib/06_arcane_channeling_beam.glsl (ref-005)
 const LEVELUP_BEAM_FRAG = /* glsl */ `
   ${DEPTH_FADE_GLSL}
   uniform float uProgress;
@@ -259,18 +281,41 @@ const LEVELUP_BEAM_FRAG = /* glsl */ `
   void main() {
     vec3 N = normalize(vWorldNormal + vec3(1e-5));
     vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
-    float rim = pow(max(0.0001, abs(dot(N, V))), 1.35);
+    float ndotv = abs(dot(N, V));
+    float dAxis = clamp(1.0 - ndotv, 0.0, 1.0);
 
-    float vFade = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.45, 1.0, vUv.y));
-    float streak = 0.72 + 0.28 * sin(vUv.x * 24.0 + uTime * 6.5 - vUv.y * 10.0);
+    // 4-tier analytical plasma falloff across cylinder profile
+    float core   = exp(-dAxis * dAxis / 0.035);
+    float inner  = exp(-dAxis * dAxis / 0.14);
+    float sheath = exp(-dAxis / 0.36);
+
+    // Counter-rotating double-helix light filaments wrapping the blessing column
+    float theta = vUv.x * 6.2831853;
+    float h1 = abs(sin(theta * 2.0 - vUv.y * 16.0 + uTime * 7.8));
+    float h2 = abs(sin(theta * 2.0 + vUv.y * 12.5 - uTime * 6.0 + 1.57));
+    float strand1 = exp(-h1 * h1 * 18.0) * smoothstep(0.05, 0.38, ndotv);
+    float strand2 = exp(-h2 * h2 * 16.0) * smoothstep(0.05, 0.38, ndotv);
+
+    float flow = 0.84 + 0.16 * sin(vUv.y * 22.0 - uTime * 11.0);
+    // Gently relieve lower hero-body overlap so Kael stays cleanly readable inside the blessing column
+    float heroClear = mix(0.28, 1.0, smoothstep(0.06, 0.24, vUv.y));
+    float vFade = smoothstep(0.0, 0.12, vUv.y) * (1.0 - smoothstep(0.48, 1.0, vUv.y));
     float env = sin(clamp(uProgress, 0.0, 1.0) * 3.14159265);
-    float depthSoft = smoothstep(0.0, 0.95, getSceneDepthDiff());
+    float depthSoft = smoothstep(0.0, 0.90, getSceneDepthDiff());
 
-    float alpha = rim * vFade * streak * env * depthSoft * 0.38;
+    vec3 colCyan = vec3(0.12, 1.05, 1.55);
+    vec3 colGold = vec3(1.55, 1.24, 0.42);
+    vec3 colWhite = vec3(1.85, 1.80, 1.60);
+
+    vec3 beamCol = colWhite * (core * 0.45 + strand1 * strand2 * 0.85)
+                 + colCyan  * (inner * 0.44 + sheath * 0.22 + strand1 * 1.15)
+                 + colGold  * (strand2 * 1.20 + inner * smoothstep(0.15, 0.72, vUv.y) * 0.40);
+    beamCol *= flow * heroClear;
+
+    float alpha = (sheath * 0.18 + inner * 0.20 + strand1 * 0.34 + strand2 * 0.32) * vFade * env * depthSoft * heroClear;
     if (alpha < 0.01) discard;
 
-    vec3 col = mix(vec3(0.14, 1.25, 1.85), vec3(1.85, 1.60, 0.62), smoothstep(0.1, 0.75, vUv.y) * 0.55 + rim * 0.35);
-    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.68));
+    gl_FragColor = vec4(clamp(beamCol, vec3(0.0), vec3(1.65)), clamp(alpha, 0.0, 0.50));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -286,6 +331,7 @@ const LEVELUP_RING_VERT = /* glsl */ `
 
 const LEVELUP_RING_FRAG = /* glsl */ `
   ${SHEIKAH_SDF_GLSL}
+  ${ARCANE_RUNE_SDF_GLSL}
   uniform float uProgress;
   uniform float uTime;
   uniform float uTintFlip;
@@ -294,21 +340,22 @@ const LEVELUP_RING_FRAG = /* glsl */ `
   void main() {
     vec2 p = vUv * 2.0 - 1.0;
     float r = length(p);
+    // Evaluate sigil (uses fwidth(p) inside vfxEvalSheikahSigil) BEFORE any spatial discard
+    vec2 sigil = vfxEvalSheikahSigil(p, uTime * (1.0 - 2.0 * uTintFlip));
     if (r > 0.99) discard;
 
     float env = sin(clamp(uProgress, 0.0, 1.0) * 3.14159265);
-    float ring = glowLine(r - 0.86, 32.0);
-    float hex = glowLine(sdPolygon(p, 0.68, 6.0), 36.0);
-    float ang = atan(p.y, p.x + 1e-5);
-    float ticks = smoothstep(0.85, 0.98, cos(ang * 12.0 + uTime * 4.0)) * glowLine(r - 0.77, 26.0);
+    // Clear inner center window around hero's feet so stacked rune rings frame Kael cleanly
+    float centerRelief = smoothstep(0.20, 0.48, r);
+    float hex = glowLine(sdPolygon(p, 0.62, 6.0), 34.0);
 
-    float intensity = clamp(ring + hex * 0.75 + ticks * 0.85, 0.0, 1.4) * env;
+    float intensity = clamp((sigil.x * 0.95 + sigil.y * 0.45 + hex * 0.35) * centerRelief, 0.0, 1.2) * env;
     if (intensity < 0.015) discard;
 
-    vec3 cCyan = vec3(0.18, 1.75, 2.65);
-    vec3 cGold = vec3(2.65, 2.15, 0.68);
-    vec3 col = mix(cCyan, cGold, uTintFlip) * intensity;
-    gl_FragColor = vec4(col, clamp(intensity * 0.88, 0.0, 0.92));
+    vec3 cCyan = vec3(0.14, 1.15, 1.65);
+    vec3 cGold = vec3(1.65, 1.32, 0.44);
+    vec3 col = clamp(mix(cCyan, cGold, uTintFlip) * intensity, vec3(0.0), vec3(1.45));
+    gl_FragColor = vec4(col, clamp(intensity * 0.66, 0.0, 0.66));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -320,6 +367,7 @@ const WISP_VERT = /* glsl */ `
   attribute float aPhase;
 
   uniform float uTime;
+  uniform float uPixelRatio;
 
   varying float vAlpha;
   varying float vHeightT;
@@ -327,7 +375,8 @@ const WISP_VERT = /* glsl */ `
 
   void main() {
     float cycle = fract(aPhase * 0.15915 + uTime * (0.26 + fract(aPhase * 1.73) * 0.16));
-    float swirlAngle = atan(position.z, position.x) + uTime * 0.42 + cycle * 1.15;
+    float baseAngle = dot(position.xz, position.xz) > 1e-8 ? atan(position.z, position.x) : 0.0;
+    float swirlAngle = baseAngle + uTime * 0.42 + cycle * 1.15;
     float radius = length(position.xz) + sin(uTime * 2.1 + aPhase) * 0.15;
     vec3 worldPos = vec3(
       cos(swirlAngle) * radius,
@@ -337,7 +386,7 @@ const WISP_VERT = /* glsl */ `
 
     vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
     gl_Position = projectionMatrix * mvPos;
-    gl_PointSize = clamp((aScale * 175.0) / max(-mvPos.z, 1.0), 3.5, 11.0);
+    gl_PointSize = clamp((aScale * 185.0) / max(-mvPos.z, 1.0), 4.0, 12.0) * uPixelRatio;
 
     vHeightT = cycle;
     vTilt = sin(uTime * 2.4 + aPhase) * 0.35;
@@ -361,7 +410,7 @@ const WISP_FRAG = /* glsl */ `
     vec2 st = vec2(curveX * 2.3, uv.y * 0.85);
     float d = length(st);
     if (d > 0.5) discard;
-    float core = pow(max(1.0 - d * 2.0, 0.0), 1.55);
+    float core = pow(max(1.0 - d * 2.0, 1e-4), 1.55);
 
     vec3 dayCyan = mix(vec3(0.04, 1.55, 2.55), vec3(0.72, 2.45, 3.1), smoothstep(0.45, 0.96, core));
     vec3 bmCyan = mix(vec3(0.22, 1.45, 2.45), vec3(0.95, 2.15, 2.9), smoothstep(0.45, 0.96, core));
@@ -384,9 +433,12 @@ const BUTTERFLY_VERT = /* glsl */ `
   uniform float uTime;
 
   varying vec3 vColor;
+  varying vec2 vWingUv;
 
   void main() {
     vColor = aWingColor;
+    // Normalized wing-local coordinates for subtle painterly spot markings
+    vWingUv = vec2(clamp(abs(position.x) / 0.22, 0.0, 1.0), clamp((position.z + 0.20) / 0.34, 0.0, 1.0));
     vec3 pos = position;
 
     // Hinge left/right wing vertices around x = 0 spine
@@ -406,11 +458,21 @@ const BUTTERFLY_VERT = /* glsl */ `
 const BUTTERFLY_FRAG = /* glsl */ `
   uniform float uBloodMoon;
   varying vec3 vColor;
+  varying vec2 vWingUv;
 
   void main() {
-    vec3 col = mix(vColor, vColor * vec3(0.75, 0.34, 0.42), uBloodMoon * 0.65);
+    // Subtle low-contrast painterly wingtip margin, forewing/hindwing eye-spots & fine vein
+    float tipBorder = smoothstep(0.68, 0.96, vWingUv.x);
+    float spotFore = 1.0 - smoothstep(0.09, 0.18, length(vWingUv - vec2(0.58, 0.66)));
+    float spotHind = 1.0 - smoothstep(0.07, 0.14, length(vWingUv - vec2(0.40, 0.28)));
+    float vein = 1.0 - smoothstep(0.02, 0.06, abs(vWingUv.y - 0.50 - vWingUv.x * 0.12));
+
+    vec3 wingCol = mix(vColor, vColor * vec3(0.58, 0.54, 0.48), tipBorder * 0.58 + vein * 0.16);
+    wingCol = mix(wingCol, vColor * vec3(1.18, 1.12, 0.96), clamp(spotFore * 0.55 + spotHind * 0.45, 0.0, 0.65));
+
+    vec3 col = mix(wingCol, wingCol * vec3(0.75, 0.34, 0.42), uBloodMoon * 0.65);
     float alpha = mix(0.62, 0.22, uBloodMoon);
-    gl_FragColor = vec4(col * 0.78, alpha);
+    gl_FragColor = vec4(clamp(col * 0.78, vec3(0.0), vec3(0.85)), alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -617,6 +679,9 @@ export class WorldParticles {
   private glintCursor = 0;
 
   private readonly uFocusPos = { value: new THREE.Vector3(0, 0, 0) };
+  private readonly uPixelRatio = {
+    value: Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 2),
+  };
   private readonly dummy = new THREE.Object3D();
   private readonly tmpColor = new THREE.Color();
 
@@ -658,8 +723,9 @@ export class WorldParticles {
       blending: THREE.NormalBlending,
       uniforms: {
         uTime: lighting.uTime,
+        uPixelRatio: this.uPixelRatio,
         uFocusPos: this.uFocusPos,
-        uWindDir: lighting.uWindDir,
+        uWindScroll: lighting.uWindScroll,
         uColor: { value: new THREE.Color('#d4ceb0') },
         uOpacity: { value: 0.34 },
       },
@@ -674,9 +740,9 @@ export class WorldParticles {
     const ashScales = new Float32Array(BLOOD_ASH_COUNT);
     const ashPhases = new Float32Array(BLOOD_ASH_COUNT);
     for (let i = 0; i < BLOOD_ASH_COUNT; i++) {
-      ashPos[i * 3 + 0] = (rng() - 0.5) * 24;
-      ashPos[i * 3 + 1] = rng() * 12;
-      ashPos[i * 3 + 2] = (rng() - 0.5) * 24;
+      ashPos[i * 3 + 0] = (rng() - 0.5) * 28;
+      ashPos[i * 3 + 1] = rng() * 13;
+      ashPos[i * 3 + 2] = (rng() - 0.5) * 28;
       ashScales[i] = 0.72 + rng() * 0.95;
       ashPhases[i] = rng() * Math.PI * 2;
     }
@@ -692,14 +758,16 @@ export class WorldParticles {
       blending: THREE.NormalBlending,
       uniforms: {
         uTime: lighting.uTime,
+        uPixelRatio: this.uPixelRatio,
         uFocusPos: this.uFocusPos,
-        uWindDir: lighting.uWindDir,
+        uWindScroll: lighting.uWindScroll,
         uBloodMoon: lighting.uBloodMoon,
       },
     });
     this.ashPoints = new THREE.Points(ashGeo, this.ashMat);
     this.ashPoints.frustumCulled = false;
     this.ashPoints.renderOrder = 3;
+    this.ashPoints.visible = false;
     this.group.add(this.ashPoints);
 
     // 3. Rising Blood Moon HDR Crimson & White-Hot Ember Sparks (ref-013/14/15)
@@ -727,14 +795,16 @@ export class WorldParticles {
       blending: THREE.AdditiveBlending,
       uniforms: {
         uTime: lighting.uTime,
+        uPixelRatio: this.uPixelRatio,
         uFocusPos: this.uFocusPos,
-        uWindDir: lighting.uWindDir,
+        uWindScroll: lighting.uWindScroll,
         uBloodMoon: lighting.uBloodMoon,
       },
     });
     this.emberPoints = new THREE.Points(emberGeo, this.emberMat);
     this.emberPoints.frustumCulled = false;
     this.emberPoints.renderOrder = 4;
+    this.emberPoints.visible = false;
     this.group.add(this.emberPoints);
 
     // 4. Localized Rising Cyan Sheikah Spark Wisps around the Spawn Circle (ref-006)
@@ -764,6 +834,7 @@ export class WorldParticles {
       blending: THREE.AdditiveBlending,
       uniforms: {
         uTime: lighting.uTime,
+        uPixelRatio: this.uPixelRatio,
         uBloodMoon: lighting.uBloodMoon,
       },
     });
@@ -925,13 +996,13 @@ export class WorldParticles {
       this.windRibbons.push({
         offsetX: (rng() - 0.5) * 44,
         offsetZ: (rng() - 0.5) * 44,
-        baseY: 0.65 + rng() * 1.45,
-        length: 5.2 + rng() * 3.8,
-        halfWidth: 0.048 + rng() * 0.032,
-        speed: 4.5 + rng() * 2.8,
+        baseY: 0.72 + rng() * 1.45,
+        length: 5.6 + rng() * 4.0,
+        halfWidth: 0.115 + rng() * 0.065,
+        speed: 4.2 + rng() * 2.5,
         phase: rng() * Math.PI * 2,
-        curlAmp: 0.35 + rng() * 0.45,
-        alpha: 0.65 + rng() * 0.35,
+        curlAmp: 0.42 + rng() * 0.48,
+        alpha: 0.58 + rng() * 0.34,
       });
     }
 
@@ -955,7 +1026,14 @@ export class WorldParticles {
       blending: THREE.NormalBlending,
       toneMapped: false,
       uniforms: {
+        uNoiseTex: { value: atlas.noise },
+        uTime: lighting.uTime,
         uBloodMoon: lighting.uBloodMoon,
+        tDepth: depthUniforms.tDepth,
+        uResolution: depthUniforms.uResolution,
+        uCameraNear: depthUniforms.uCameraNear,
+        uCameraFar: depthUniforms.uCameraFar,
+        uHasDepth: depthUniforms.uHasDepth,
       },
     });
     this.windRibbonMesh = new THREE.Mesh(this.windRibbonGeo, this.windRibbonMat);
@@ -1007,6 +1085,7 @@ export class WorldParticles {
       },
     });
     this.lvlRingBMat = this.lvlRingAMat.clone();
+    this.lvlRingBMat.uniforms.uTime = lighting.uTime;
     this.lvlRingBMat.uniforms.uTintFlip.value = 1.0;
 
     this.lvlRingAMesh = new THREE.Mesh(ringPlane, this.lvlRingAMat);
@@ -1284,13 +1363,44 @@ export class WorldParticles {
     }
   }
 
+  setPixelRatio(dpr: number): void {
+    this.uPixelRatio.value = Math.min(Math.max(dpr || 1, 1), 2);
+  }
+
+  reset(): void {
+    this.lvlAge = -1;
+    this.lvlBeamMesh.visible = false;
+    this.lvlRingAMesh.visible = false;
+    this.lvlRingBMesh.visible = false;
+    this.lvlBeamMat.uniforms.uProgress.value = 0;
+    this.lvlRingAMat.uniforms.uProgress.value = 0;
+    this.lvlRingBMat.uniforms.uProgress.value = 0;
+
+    for (let i = 0; i < this.puffPool.length; i++) {
+      this.puffPool[i].active = false;
+    }
+    this.puffCursor = 0;
+    this.puffMesh.count = 0;
+    this.puffMesh.visible = false;
+
+    for (let i = 0; i < this.glintPool.length; i++) {
+      this.glintPool[i].active = false;
+    }
+    this.glintCursor = 0;
+    this.glintMesh.count = 0;
+    this.glintMesh.visible = false;
+  }
+
   update(dt: number, elapsed: number, focusPos: THREE.Vector3): void {
     const safeDt = Math.min(dt, 0.05);
     this.uFocusPos.value.copy(focusPos);
 
-    // Dim soft daytime pollen during Blood Moon
+    // Dim soft daytime pollen during Blood Moon and hide ash/embers when inactive
     const bm = this.lighting.uBloodMoon.value;
     this.moteMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(0.34, 0.08, bm);
+    const bmVisible = bm > 0.08;
+    this.ashPoints.visible = bmVisible;
+    this.emberPoints.visible = bmVisible;
 
     // 1. Update Fluttering Hyrule Butterflies smoothly around focus area
     for (let i = 0; i < BUTTERFLY_COUNT; i++) {
@@ -1334,12 +1444,18 @@ export class WorldParticles {
 
     for (let r = 0; r < WIND_RIBBON_COUNT; r++) {
       const rb = this.windRibbons[r];
-      const travel = elapsed * rb.speed;
-      // Wrap lazily around focusPos
-      let cx = rb.offsetX + wx * travel - focusPos.x;
-      let cz = rb.offsetZ + wz * travel - focusPos.z;
-      cx = (((cx + wrapHalf) % wrapSpan) + wrapSpan) % wrapSpan - wrapHalf + focusPos.x;
-      cz = (((cz + wrapHalf) % wrapSpan) + wrapSpan) % wrapSpan - wrapHalf + focusPos.z;
+      const step = safeDt * rb.speed;
+      rb.offsetX += wx * step;
+      rb.offsetZ += wz * step;
+      // Wrap lazily around focusPos and keep offsets bounded over multi-minute runs
+      let relX = rb.offsetX - focusPos.x;
+      let relZ = rb.offsetZ - focusPos.z;
+      relX = (((relX + wrapHalf) % wrapSpan) + wrapSpan) % wrapSpan - wrapHalf;
+      relZ = (((relZ + wrapHalf) % wrapSpan) + wrapSpan) % wrapSpan - wrapHalf;
+      rb.offsetX = focusPos.x + relX;
+      rb.offsetZ = focusPos.z + relZ;
+      const cx = rb.offsetX;
+      const cz = rb.offsetZ;
 
       const edgeFade = 1.0 - THREE.MathUtils.smoothstep(Math.hypot(cx - focusPos.x, cz - focusPos.z), 16.0, 23.0);
       const baseV = r * WIND_RIBBON_SEGS * 2;
@@ -1350,16 +1466,18 @@ export class WorldParticles {
         const sx = cx + wx * along + px * sway;
         const sz = cz + wz * along + pz * sway;
         const sy = sampleGroundHeight(sx, sz) + rb.baseY + Math.cos(u * 4.0 + elapsed * 2.6 + rb.phase) * 0.25;
-        const hw = rb.halfWidth * (0.4 + 0.6 * Math.sin(u * Math.PI));
+        const taper = Math.pow(Math.sin(u * Math.PI), 1.35);
+        const hw = rb.halfWidth * (0.12 + 0.88 * taper);
+        const tiltY = hw * 0.55;
 
         const v0 = baseV + s * 2;
         const p3 = v0 * 3;
-        this.windRibbonPosArr[p3 + 0] = sx - px * hw;
-        this.windRibbonPosArr[p3 + 1] = sy;
-        this.windRibbonPosArr[p3 + 2] = sz - pz * hw;
-        this.windRibbonPosArr[p3 + 3] = sx + px * hw;
-        this.windRibbonPosArr[p3 + 4] = sy;
-        this.windRibbonPosArr[p3 + 5] = sz + pz * hw;
+        this.windRibbonPosArr[p3 + 0] = sx - px * hw * 0.84;
+        this.windRibbonPosArr[p3 + 1] = sy - tiltY;
+        this.windRibbonPosArr[p3 + 2] = sz - pz * hw * 0.84;
+        this.windRibbonPosArr[p3 + 3] = sx + px * hw * 0.84;
+        this.windRibbonPosArr[p3 + 4] = sy + tiltY;
+        this.windRibbonPosArr[p3 + 5] = sz + pz * hw * 0.84;
 
         const aVal = rb.alpha * edgeFade;
         this.windRibbonAlphaArr[v0] = aVal;
@@ -1432,10 +1550,13 @@ export class WorldParticles {
     this.emberMat.dispose();
     this.wispPoints.geometry.dispose();
     this.wispMat.dispose();
+    this.butterflyMesh.dispose();
     this.butterflyMesh.geometry.dispose();
     this.butterflyMat.dispose();
+    this.puffMesh.dispose();
     this.puffMesh.geometry.dispose();
     this.puffMat.dispose();
+    this.glintMesh.dispose();
     this.glintMesh.geometry.dispose();
     this.glintMat.dispose();
     this.windRibbonGeo.dispose();

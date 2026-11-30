@@ -3,6 +3,7 @@ import {
   BlendFunction,
   BloomEffect,
   Effect,
+  EffectAttribute,
   EffectComposer,
   EffectPass,
   RenderPass,
@@ -14,6 +15,7 @@ import {
 } from 'postprocessing';
 import type { BiomePhase } from '../types';
 import { createDepthSharedUniforms, type DepthSharedUniforms } from '../vfx/VfxAtlas';
+import type { SkyAtmosphereSnapshot } from './SkyAndLighting';
 
 interface BotWGradePreset {
   exposure: number;
@@ -22,6 +24,9 @@ interface BotWGradePreset {
   highlightTint: THREE.Color;
   gradeColor: THREE.Color;
   hazeColor: THREE.Color;
+  horizonColor: THREE.Color;
+  sunDir: THREE.Vector3;
+  sunColor: THREE.Color;
   hazeStrength: number;
   hazeStartY: number;
   vignetteTint: THREE.Color;
@@ -29,57 +34,69 @@ interface BotWGradePreset {
 }
 
 const GRADE_PRESETS: Record<BiomePhase, BotWGradePreset> = {
-  // ref-001 / ref-002 / ref-006: warm golden sunlit morning, grounded shadows, subtle top-edge blue-grey aerial haze
+  // ref-001 / ref-002 / ref-006: warm golden sunlit morning, grounded shadows, crisp blue-grey aerial perspective
   morning: {
     exposure: 1.05,
     contrast: 1.04,
     saturation: 1.06,
     highlightTint: new THREE.Color('#fff3d6'),
     gradeColor: new THREE.Color('#fffaf0'),
-    hazeColor: new THREE.Color('#7ca8b5'),
-    hazeStrength: 0.055,
+    hazeColor: new THREE.Color('#7ca8b8'),
+    horizonColor: new THREE.Color('#f2e5c4'),
+    sunDir: new THREE.Vector3(0.58, 0.56, 0.50).normalize(),
+    sunColor: new THREE.Color('#fff0c8'),
+    hazeStrength: 0.14,
     hazeStartY: 0.78,
     vignetteTint: new THREE.Color('#5f7082'),
-    vignetteStrength: 0.16,
+    vignetteStrength: 0.15,
   },
-  // ref-003: crisp bright sunlit noon, clean highlights, subtle azure-grey top-edge haze
+  // ref-003: crisp bright sunlit noon, clean highlights, azure-grey aerial veil
   noon: {
-    exposure: 1.09,
+    exposure: 1.08,
     contrast: 1.05,
     saturation: 1.07,
     highlightTint: new THREE.Color('#fffdf4'),
     gradeColor: new THREE.Color('#ffffff'),
-    hazeColor: new THREE.Color('#86b4c2'),
-    hazeStrength: 0.045,
+    hazeColor: new THREE.Color('#86b4c4'),
+    horizonColor: new THREE.Color('#f0e8ca'),
+    sunDir: new THREE.Vector3(0.36, 0.86, 0.35).normalize(),
+    sunColor: new THREE.Color('#fff8e2'),
+    hazeStrength: 0.12,
     hazeStartY: 0.80,
     vignetteTint: new THREE.Color('#6a7b8c'),
-    vignetteStrength: 0.14,
+    vignetteStrength: 0.13,
   },
-  // Akkala Amber Dusk: warm amber-apricot sun, rich contrast, warm peach-lavender top-edge haze
+  // Akkala Amber Dusk: warm amber-apricot sun, rich contrast, golden-lavender distance haze
   dusk: {
     exposure: 1.03,
     contrast: 1.06,
-    saturation: 1.09,
+    saturation: 1.08,
     highlightTint: new THREE.Color('#ffd096'),
     gradeColor: new THREE.Color('#ffe8d4'),
-    hazeColor: new THREE.Color('#c7818b'),
-    hazeStrength: 0.085,
+    hazeColor: new THREE.Color('#b87c84'),
+    horizonColor: new THREE.Color('#f49e54'),
+    sunDir: new THREE.Vector3(-0.68, 0.30, -0.66).normalize(),
+    sunColor: new THREE.Color('#ffb264'),
+    hazeStrength: 0.18,
     hazeStartY: 0.73,
-    vignetteTint: new THREE.Color('#5a3d62'),
-    vignetteStrength: 0.21,
+    vignetteTint: new THREE.Color('#4c3354'),
+    vignetteStrength: 0.20,
   },
-  // ref-013 / ref-014 / ref-015: deep cool twilight plum-crimson Blood Moon with dramatic contrast
+  // ref-013 / ref-014 / ref-015: dramatic crimson-charcoal + smoky ember Blood Moon (NOT washed-out magenta!)
   bloodmoon: {
-    exposure: 0.98,
-    contrast: 1.08,
-    saturation: 1.08,
-    highlightTint: new THREE.Color('#ffbbc4'),
-    gradeColor: new THREE.Color('#e6c2d0'),
-    hazeColor: new THREE.Color('#7a1226'),
-    hazeStrength: 0.22,
-    hazeStartY: 0.62,
-    vignetteTint: new THREE.Color('#220919'),
-    vignetteStrength: 0.36,
+    exposure: 0.96,
+    contrast: 1.10,
+    saturation: 1.04,
+    highlightTint: new THREE.Color('#ffc8b4'),
+    gradeColor: new THREE.Color('#dac6c2'),
+    hazeColor: new THREE.Color('#3a0d12'),
+    horizonColor: new THREE.Color('#8b1716'),
+    sunDir: new THREE.Vector3(-0.34, 0.44, -0.83).normalize(),
+    sunColor: new THREE.Color('#e8483a'),
+    hazeStrength: 0.24,
+    hazeStartY: 0.65,
+    vignetteTint: new THREE.Color('#14080c'),
+    vignetteStrength: 0.34,
   },
 };
 
@@ -96,6 +113,21 @@ uniform vec3 uVignetteTint;
 uniform float uVignetteStrength;
 uniform float uBloodMoon;
 
+// Real depth-aware aerial perspective uniforms
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+uniform highp sampler2D tSceneDepth;
+#else
+uniform mediump sampler2D tSceneDepth;
+#endif
+uniform float uHasDepth;
+uniform mat4 uInvProjectionMatrix;
+uniform mat4 uCameraMatrixWorld;
+uniform vec3 uCameraPos;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uHorizonColor;
+uniform float uAtmosphereTime;
+
 // Portable GLSL ES 1.00 / 3.00 NaN & Inf guard
 vec3 botwSanitizeHdr(const in vec3 col) {
   float r = (col.r >= 0.0 && col.r < 1e20) ? col.r : 0.0;
@@ -110,11 +142,12 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   c *= uExposure;
 
   float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  float hdrKeep = 1.0 / (1.0 + max(0.0, luma - 0.9) * 1.45);
+  float hdrKeep = 1.0 / (1.0 + max(0.0, luma - 0.92) * 1.45);
 
-  c *= mix(vec3(1.0), uGradeColor, 0.22 * hdrKeep);
+  // Subtle BotW color grade & sunlit highlight warmth
+  c *= mix(vec3(1.0), uGradeColor, 0.20 * hdrKeep);
   float hiWeight = smoothstep(0.28, 1.05, luma) * hdrKeep;
-  c *= mix(vec3(1.0), uHighlightTint, 0.16 * hiWeight);
+  c *= mix(vec3(1.0), uHighlightTint, 0.15 * hiWeight);
 
   vec3 contrasted = max(vec3(0.0), (c - 0.18) * uContrast + 0.18);
   c = mix(c, contrasted, 0.65 * hdrKeep);
@@ -122,15 +155,61 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   float postLuma = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = max(vec3(0.0), mix(vec3(postLuma), c, mix(1.0, uSaturation, 0.75 + 0.25 * hdrKeep)));
 
-  float topMask = smoothstep(uHazeStartY, 1.0, uv.y);
-  float hazeFactor = clamp(topMask * topMask * uHazeStrength * hdrKeep, 0.0, 0.30);
-  vec3 hazeTarget = uHazeColor * (1.0 + uBloodMoon * 0.18);
-  c = mix(c, hazeTarget, hazeFactor);
+  // Real depth-aware aerial perspective haze coupled to sun direction & world elevation
+  if (uHasDepth > 0.5) {
+    float rawDepth = texture2D(tSceneDepth, uv).r;
+    // Skip cleared background (sky dome & distant mountain rings have their own full atmospheric scatter)
+    if (rawDepth < 0.99985) {
+      vec4 ndc = vec4(uv * 2.0 - 1.0, rawDepth * 2.0 - 1.0, 1.0);
+      vec4 viewPos = uInvProjectionMatrix * ndc;
+      float wSafe = abs(viewPos.w) < 0.0001 ? 0.0001 : viewPos.w;
+      viewPos.xyz /= wSafe;
+      float viewDist = length(viewPos.xyz);
+
+      vec3 worldPos = (uCameraMatrixWorld * vec4(viewPos.xyz, 1.0)).xyz;
+      vec3 toWorld = worldPos - uCameraPos;
+      vec3 rayDir = toWorld / max(length(toWorld), 0.0001);
+
+      // Keep foreground gameplay arena razor crisp (zero haze within 19..22m of camera)
+      float hazeNear = mix(22.0, 19.0, uBloodMoon);
+      float hazeFar = mix(118.0, 68.0, uBloodMoon);
+      float distT = smoothstep(hazeNear, hazeFar, viewDist);
+      float aerialCurve = 1.0 - exp(-distT * distT * mix(1.45, 1.85, uBloodMoon));
+
+      // Soft low-lying valley mist pooling in outer terrain hollows (volumes/lib/04_valley_inversion.glsl)
+      float mistDrift = 0.85 + 0.15 * sin(worldPos.x * 0.07 + uAtmosphereTime * 0.35 + worldPos.z * 0.05);
+      float valleyMist = exp(-max(worldPos.y + 1.0, 0.0) * 0.24) * smoothstep(20.0, 64.0, viewDist) * mistDrift;
+
+      // Sun-coupled Mie forward scatter: warm sunlit golden haze toward sun, cool blue-grey veil away
+      vec3 sunD = normalize(uSunDir + vec3(0.0, 0.00001, 0.0));
+      float sunDay = 1.0 - smoothstep(0.18, 0.82, uBloodMoon);
+      float s = max(dot(rayDir, sunD), 0.0);
+      float sunAlign = s * s * s * sunDay;
+
+      vec3 warmMie = mix(uHorizonColor, uSunColor, 0.32);
+      vec3 dayHaze = mix(uHazeColor, warmMie, clamp(0.18 + sunAlign * 0.65, 0.0, 0.82));
+      // Valley mist carries slightly softer sunlit sky bounce in daylight
+      dayHaze = mix(dayHaze, mix(uHorizonColor, uHazeColor, 0.48), valleyMist * 0.35 * sunDay);
+
+      // Blood Moon smoky crimson-charcoal ember mist (no magenta wash)
+      vec3 bmEmber = mix(uHazeColor, vec3(0.28, 0.05, 0.04), clamp(valleyMist * 0.55, 0.0, 0.65));
+      vec3 hazeTarget = mix(dayHaze, bmEmber, uBloodMoon);
+
+      float rawMix = (aerialCurve * 0.88 + valleyMist * 0.24) * uHazeStrength * 2.4;
+      float hazeFactor = clamp(rawMix * (0.25 + 0.75 * hdrKeep), 0.0, mix(0.38, 0.48, uBloodMoon));
+      c = mix(c, hazeTarget, hazeFactor);
+    }
+  } else {
+    // Low-quality / WebGL1 fallback: gentle top-of-screen atmospheric veil
+    float topMask = smoothstep(uHazeStartY, 1.0, uv.y);
+    float hazeFactor = clamp(topMask * topMask * uHazeStrength * 0.5 * hdrKeep, 0.0, 0.22);
+    c = mix(c, uHazeColor, hazeFactor);
+  }
 
   vec2 centered = (uv - 0.5) * vec2(1.12, 1.0);
   float radial = dot(centered, centered);
-  float vigMask = smoothstep(0.22, 0.78, radial);
-  float vigAmount = clamp(vigMask * uVignetteStrength, 0.0, 0.58);
+  float vigMask = smoothstep(0.24, 0.80, radial);
+  float vigAmount = clamp(vigMask * uVignetteStrength, 0.0, 0.54);
   c *= mix(vec3(1.0), uVignetteTint, vigAmount * (0.45 + 0.55 * hdrKeep));
 
   c = botwSanitizeHdr(c);
@@ -140,7 +219,8 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
 
 // ============================================================================
 // Unified Optical ImpactPostPass (Shockwave Refraction + Heat-Haze + Impact Frame)
-// Placed AFTER EffectPass (ToneMapping) with a 1-fetch dormant fast-path.
+// Runs as an interior linear-LDR pass AFTER ToneMappingEffect and BEFORE SMAAEffect.
+// Completely disabled (`pass.enabled = false`) whenever dormant -> ZERO extra blit/draw!
 // ============================================================================
 
 const IMPACT_POST_VERT = /* glsl */ `
@@ -181,8 +261,9 @@ float hash11(float p) {
 }
 
 vec2 hash22(vec2 p) {
-  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
-  return fract(sin(p) * 43758.5453);
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.xx + p3.yz) * p3.zy);
 }
 
 float angularNoise(float ang, float freq, float seed) {
@@ -229,17 +310,10 @@ float speedLines(float ang, float r, float seed) {
   float l1 = angularNoise(ang, 140.0, 2.0 + seed);
   float l2 = angularNoise(ang, 280.0, 8.0 + seed);
   float base = clamp(l1 * 0.5 + l2 * 0.65, 0.0, 1.0);
-  return pow(max(0.0001, base), 3.0) * smoothstep(0.14, 0.42, r);
+  return base * base * base * smoothstep(0.14, 0.42, r);
 }
 
 void main() {
-  float activeSum = uShockwaveStrength + uHeatHaze + uImpactFrame + uFlash;
-  if (activeSum <= 0.001) {
-    gl_FragColor = texture2D(tDiffuse, vUv);
-    #include <colorspace_fragment>
-    return;
-  }
-
   vec2 uv = vUv;
   vec2 toTarget = uv - uTargetUV;
   vec2 toAspect = vec2(toTarget.x * uAspect, toTarget.y);
@@ -297,7 +371,7 @@ void main() {
       float ticks = smoothstep(0.93, 0.99, cos(ang * 12.0)) * smoothstep(0.28, 0.32, r) * (1.0 - smoothstep(0.38, 0.42, r));
       impactCol += uWashColorA * (dial * 0.65 + ticks * 0.7 + lines * 0.45);
     } else if (uImpactMode < 1.5) {
-      // Mode 1: Crisp diagonal Skyward blade cut + speed lines (zero half-screen color wash)
+      // Mode 1: Crisp diagonal Skyward blade cut + speed lines
       float ca = cos(uImpactAngle), sa = sin(uImpactAngle);
       vec2 rot = vec2(toAspect.x * ca - toAspect.y * sa, toAspect.x * sa + toAspect.y * ca);
       float cut = exp(-abs(rot.y) * 64.0);
@@ -311,9 +385,9 @@ void main() {
     col = mix(col, impactCol, clamp(uImpactFrame, 0.0, 0.44));
   }
 
+  // Renders to linear HalfFloat ping-pong buffer before SMAA pass; final sRGB encode happens in smaaPass
   col = clamp(col, vec3(0.0), vec3(4.0));
   gl_FragColor = vec4(col, 1.0);
-  #include <colorspace_fragment>
 }
 `;
 
@@ -324,6 +398,9 @@ interface BotWGradeState {
   highlightTint: THREE.Color;
   gradeColor: THREE.Color;
   hazeColor: THREE.Color;
+  horizonColor: THREE.Color;
+  sunDir: THREE.Vector3;
+  sunColor: THREE.Color;
   hazeStrength: number;
   hazeStartY: number;
   vignetteTint: THREE.Color;
@@ -340,6 +417,9 @@ function createInitialGradeState(): BotWGradeState {
     highlightTint: m.highlightTint.clone(),
     gradeColor: m.gradeColor.clone(),
     hazeColor: m.hazeColor.clone(),
+    horizonColor: m.horizonColor.clone(),
+    sunDir: m.sunDir.clone(),
+    sunColor: m.sunColor.clone(),
     hazeStrength: m.hazeStrength,
     hazeStartY: m.hazeStartY,
     vignetteTint: m.vignetteTint.clone(),
@@ -348,11 +428,19 @@ function createInitialGradeState(): BotWGradeState {
   };
 }
 
+type GradeUniformValue =
+  | number
+  | THREE.Color
+  | THREE.Vector3
+  | THREE.Matrix4
+  | THREE.Texture
+  | null;
+
 export class BotWGradeEffect extends Effect {
-  constructor(initialState: BotWGradeState) {
+  constructor(initialState: BotWGradeState, depthUniforms?: DepthSharedUniforms) {
     super('BotWGradeEffect', BOTW_GRADE_FRAGMENT, {
       blendFunction: BlendFunction.SRC,
-      uniforms: new Map<string, THREE.Uniform<number | THREE.Color>>([
+      uniforms: new Map<string, THREE.Uniform<GradeUniformValue>>([
         ['uExposure', new THREE.Uniform(initialState.exposure)],
         ['uContrast', new THREE.Uniform(initialState.contrast)],
         ['uSaturation', new THREE.Uniform(initialState.saturation)],
@@ -364,6 +452,15 @@ export class BotWGradeEffect extends Effect {
         ['uVignetteTint', new THREE.Uniform(initialState.vignetteTint.clone())],
         ['uVignetteStrength', new THREE.Uniform(initialState.vignetteStrength)],
         ['uBloodMoon', new THREE.Uniform(initialState.bloodMoon)],
+        ['tSceneDepth', new THREE.Uniform<GradeUniformValue>(depthUniforms?.tDepth.value ?? null)],
+        ['uHasDepth', new THREE.Uniform(depthUniforms?.uHasDepth.value ?? 0)],
+        ['uInvProjectionMatrix', new THREE.Uniform(new THREE.Matrix4())],
+        ['uCameraMatrixWorld', new THREE.Uniform(new THREE.Matrix4())],
+        ['uCameraPos', new THREE.Uniform(new THREE.Vector3())],
+        ['uSunDir', new THREE.Uniform(initialState.sunDir.clone())],
+        ['uSunColor', new THREE.Uniform(initialState.sunColor.clone())],
+        ['uHorizonColor', new THREE.Uniform(initialState.horizonColor.clone())],
+        ['uAtmosphereTime', new THREE.Uniform(0)],
       ]),
     });
   }
@@ -380,6 +477,52 @@ export class BotWGradeEffect extends Effect {
     (this.uniforms.get('uVignetteTint') as THREE.Uniform<THREE.Color>).value.copy(state.vignetteTint);
     (this.uniforms.get('uVignetteStrength') as THREE.Uniform<number>).value = state.vignetteStrength;
     (this.uniforms.get('uBloodMoon') as THREE.Uniform<number>).value = state.bloodMoon;
+    (this.uniforms.get('uSunDir') as THREE.Uniform<THREE.Vector3>).value.copy(state.sunDir);
+    (this.uniforms.get('uSunColor') as THREE.Uniform<THREE.Color>).value.copy(state.sunColor);
+    (this.uniforms.get('uHorizonColor') as THREE.Uniform<THREE.Color>).value.copy(state.horizonColor);
+  }
+
+  public syncDepthAndCamera(
+    camera: THREE.PerspectiveCamera,
+    depthUniforms: DepthSharedUniforms,
+    atmosphereTime: number,
+  ): void {
+    (this.uniforms.get('tSceneDepth') as THREE.Uniform<THREE.Texture | null>).value =
+      depthUniforms.tDepth.value;
+    (this.uniforms.get('uHasDepth') as THREE.Uniform<number>).value = depthUniforms.uHasDepth.value;
+    (this.uniforms.get('uInvProjectionMatrix') as THREE.Uniform<THREE.Matrix4>).value.copy(
+      camera.projectionMatrixInverse,
+    );
+    (this.uniforms.get('uCameraMatrixWorld') as THREE.Uniform<THREE.Matrix4>).value.copy(
+      camera.matrixWorld,
+    );
+    (this.uniforms.get('uCameraPos') as THREE.Uniform<THREE.Vector3>).value.setFromMatrixPosition(
+      camera.matrixWorld,
+    );
+    (this.uniforms.get('uAtmosphereTime') as THREE.Uniform<number>).value = atmosphereTime;
+  }
+}
+
+function isNonDepthWriteMaterial(material: THREE.Material | THREE.Material[]): boolean {
+  if (Array.isArray(material)) {
+    if (material.length === 0) return false;
+    for (let i = 0; i < material.length; i++) {
+      const m = material[i];
+      if (m.depthWrite !== false && m.type !== 'ShadowMaterial') {
+        return false;
+      }
+    }
+    return true;
+  }
+  return material.depthWrite === false || material.type === 'ShadowMaterial';
+}
+
+class ColorOnlySMAAEffect extends SMAAEffect {
+  constructor(options?: ConstructorParameters<typeof SMAAEffect>[0]) {
+    super(options);
+    // Color-mode SMAA does not sample depth; clearing EffectAttribute.DEPTH avoids
+    // EffectComposer allocating unused FloatType DepthTextures and per-frame depth blits.
+    this.setAttributes(EffectAttribute.CONVOLUTION);
   }
 }
 
@@ -396,18 +539,25 @@ export class PostProcessingPipeline {
   private readonly impactPass: ShaderPass;
 
   private effectPass: EffectPass | null = null;
+  private smaaPass: EffectPass | null = null;
   private bloomEffect: BloomEffect | null = null;
   private gradeEffect: BotWGradeEffect | null = null;
-  private smaaEffect: SMAAEffect | null = null;
-  private toneMappingEffect: ToneMappingEffect | null = null;
 
   private beforeDepthPass: (() => void) | null = null;
   private afterDepthPass: (() => void) | null = null;
+
+  // Cached live reference to SkyAndLighting atmosphere snapshot (zero-alloc lookup)
+  private cachedSkyAtmosphere: SkyAtmosphereSnapshot | null = null;
+
+  // Pre-allocated scratch buffers for zero-alloc depth pre-pass culling
+  private readonly depthTraverseStack: THREE.Object3D[] = [];
+  private readonly depthHiddenObjects: THREE.Object3D[] = [];
 
   private lowQuality = false;
   private reducedMotion = false;
   private width = 1;
   private height = 1;
+  private elapsedTime = 0;
 
   // Active optical impact state timers (zero-alloc)
   private shockAge = 0;
@@ -425,6 +575,7 @@ export class PostProcessingPipeline {
 
   private readonly gradeState: BotWGradeState = createInitialGradeState();
   private readonly tmpColor = new THREE.Color();
+  private readonly tmpVec3 = new THREE.Vector3();
   private readonly tmpDrawBuf = new THREE.Vector2();
   private readonly tmpProj = new THREE.Vector3();
 
@@ -473,7 +624,7 @@ export class PostProcessingPipeline {
     this.renderPass = new RenderPass(this.scene, this.camera);
     this.composer.addPass(this.renderPass);
 
-    // 3. Unified Optical ImpactPostPass (inserted after EffectPass)
+    // 3. Unified Optical ImpactPostPass (interior linear-LDR pass; disabled when dormant!)
     this.impactMat = new THREE.ShaderMaterial({
       uniforms: {
         tDiffuse: { value: null },
@@ -498,6 +649,7 @@ export class PostProcessingPipeline {
       toneMapped: false,
     });
     this.impactPass = new ShaderPass(this.impactMat, 'tDiffuse');
+    this.impactPass.enabled = false;
 
     this.width = Math.max(1, window.innerWidth);
     this.height = Math.max(1, window.innerHeight);
@@ -518,7 +670,22 @@ export class PostProcessingPipeline {
       this.impactDur = 0;
       this.impactPeakStrength = 0;
       this.impactMat.uniforms.uImpactFrame.value = 0;
+      this.syncImpactPassEnabled();
     }
+  }
+
+  private syncImpactPassEnabled(): void {
+    if (this.lowQuality) {
+      this.impactPass.enabled = false;
+      return;
+    }
+    const u = this.impactMat.uniforms;
+    const activeSum =
+      (u.uShockwaveStrength.value as number) +
+      (u.uHeatHaze.value as number) +
+      (u.uImpactFrame.value as number) +
+      (u.uFlash.value as number);
+    this.impactPass.enabled = activeSum > 0.001;
   }
 
   private projectToImpactUv(
@@ -548,6 +715,9 @@ export class PostProcessingPipeline {
     this.flashAge = 0;
     this.flashDur = Math.min(0.22, duration * 0.55);
     this.flashPeakStrength = Math.min(0.65, strength * 0.45);
+    this.impactMat.uniforms.uShockwaveStrength.value = this.shockPeakStrength;
+    this.impactMat.uniforms.uFlash.value = this.flashPeakStrength;
+    this.syncImpactPassEnabled();
   }
 
   public triggerHeatHaze(
@@ -561,6 +731,8 @@ export class PostProcessingPipeline {
     this.heatAge = 0;
     this.heatDur = Math.max(0.2, duration);
     this.heatPeakStrength = THREE.MathUtils.clamp(strength, 0, 1.2);
+    this.impactMat.uniforms.uHeatHaze.value = this.heatPeakStrength;
+    this.syncImpactPassEnabled();
   }
 
   public triggerImpactFrame(
@@ -580,32 +752,38 @@ export class PostProcessingPipeline {
     this.impactPeakStrength = THREE.MathUtils.clamp(strength, 0, 0.85);
     this.impactMat.uniforms.uImpactMode.value = mode;
     this.impactMat.uniforms.uImpactAngle.value = angle;
+    this.impactMat.uniforms.uImpactFrame.value = this.impactPeakStrength;
     (this.impactMat.uniforms.uWashColorA.value as THREE.Color).setHex(colorA);
     (this.impactMat.uniforms.uWashColorB.value as THREE.Color).setHex(colorB);
+    this.syncImpactPassEnabled();
   }
 
   private rebuildEffectPass(): void {
     this.composer.removePass(this.impactPass);
+    if (this.smaaPass !== null) {
+      this.composer.removePass(this.smaaPass);
+      this.smaaPass.dispose();
+      this.smaaPass = null;
+    }
     if (this.effectPass !== null) {
       this.composer.removePass(this.effectPass);
       this.effectPass.dispose();
       this.effectPass = null;
       this.bloomEffect = null;
       this.gradeEffect = null;
-      this.smaaEffect = null;
-      this.toneMappingEffect = null;
     }
 
     const isLow = this.lowQuality;
 
-    // Disciplined selective HDR bloom: threshold 1.08 keeps sunlit cel world & outlines razor crisp
+    // Disciplined selective HDR bloom: threshold 1.08 keeps sunlit cel world & meadow razor crisp
+    // while Sheikah cyan (>1.5), sun/Blood Moon (>2.0), blade gleam, and VFX cores bloom cleanly.
     const bloom = new BloomEffect({
       blendFunction: BlendFunction.ADD,
       mipmapBlur: true,
       luminanceThreshold: 1.08,
-      luminanceSmoothing: 0.12,
-      intensity: isLow ? 0.44 : 0.50,
-      radius: isLow ? 0.34 : 0.38,
+      luminanceSmoothing: 0.14,
+      intensity: isLow ? 0.42 : 0.48,
+      radius: isLow ? 0.34 : 0.40,
       levels: isLow ? 4 : 5,
       resolutionScale: isLow ? 0.5 : 1.0,
     });
@@ -613,7 +791,7 @@ export class PostProcessingPipeline {
       bloom.luminancePass.resolution.scale = 0.5;
     }
 
-    const grade = new BotWGradeEffect(this.gradeState);
+    const grade = new BotWGradeEffect(this.gradeState, this.depthUniforms);
     const toneMode =
       ToneMappingMode.NEUTRAL !== undefined
         ? ToneMappingMode.NEUTRAL
@@ -622,25 +800,30 @@ export class PostProcessingPipeline {
       mode: toneMode,
     });
 
-    let effectPass: EffectPass;
-    if (isLow) {
-      effectPass = new EffectPass(this.camera, bloom, grade, toneMapping);
-      this.smaaEffect = null;
-    } else {
-      const smaa = new SMAAEffect({
-        preset: SMAAPreset.MEDIUM,
-      });
-      effectPass = new EffectPass(this.camera, smaa, bloom, grade, toneMapping);
-      this.smaaEffect = smaa;
-    }
+    // Pass 1: HDR Bloom -> Depth-Aware Aerial Haze & BotW Grade -> ToneMapping (HDR -> linear LDR)
+    const effectPass = new EffectPass(this.camera, bloom, grade, toneMapping);
 
     this.bloomEffect = bloom;
     this.gradeEffect = grade;
-    this.toneMappingEffect = toneMapping;
     this.effectPass = effectPass;
 
     this.composer.addPass(effectPass);
-    this.composer.addPass(this.impactPass);
+
+    if (!isLow) {
+      // Pass 2: Conditional interior optical impact pass (bypassed completely when dormant!)
+      this.composer.addPass(this.impactPass);
+
+      // Pass 3: SMAA runs STRICTLY AFTER ToneMapping in post-tonemapped LDR space,
+      // and owns the final sRGB encode (renderToScreen = true permanently -> zero shader recompiles!)
+      const smaa = new ColorOnlySMAAEffect({
+        preset: SMAAPreset.MEDIUM,
+      });
+      const smaaPass = new EffectPass(this.camera, smaa);
+      this.smaaPass = smaaPass;
+      this.composer.addPass(smaaPass);
+    }
+
+    this.syncImpactPassEnabled();
   }
 
   public isLowQuality(): boolean {
@@ -678,6 +861,7 @@ export class PostProcessingPipeline {
     u.uHeatHaze.value = 0;
     u.uImpactFrame.value = 0;
     u.uFlash.value = 0;
+    this.impactPass.enabled = false;
   }
 
   public snapToBiome(biome: BiomePhase, bloodMoonIntensity = 0): void {
@@ -686,6 +870,7 @@ export class PostProcessingPipeline {
 
   public update(dt: number, biome: BiomePhase, bloodMoonIntensity: number): void {
     const safeDt = Math.min(Math.max(dt, 0), 0.1);
+    this.elapsedTime += safeDt;
     const rate = 1 - Math.exp(-safeDt * 2.2);
     this.applyBiomeBlend(biome, bloodMoonIntensity, rate);
 
@@ -738,6 +923,19 @@ export class PostProcessingPipeline {
         u.uFlash.value = this.flashPeakStrength * (1 - p);
       }
     }
+
+    this.syncImpactPassEnabled();
+  }
+
+  private resolveSkyAtmosphere(): SkyAtmosphereSnapshot | null {
+    if (this.cachedSkyAtmosphere !== null) return this.cachedSkyAtmosphere;
+    const skyGroup = this.scene.getObjectByName('SkyAndLighting');
+    const snap = skyGroup?.userData?.skyAtmosphere as SkyAtmosphereSnapshot | undefined;
+    if (snap) {
+      this.cachedSkyAtmosphere = snap;
+      return snap;
+    }
+    return null;
   }
 
   private lerpScalar(cur: number, a: number, b: number, bmWeight: number, rate: number): number {
@@ -799,34 +997,131 @@ export class PostProcessingPipeline {
     this.lerpColor(s.hazeColor, base.hazeColor, bmPreset.hazeColor, bmWeight, rate);
     this.lerpColor(s.vignetteTint, base.vignetteTint, bmPreset.vignetteTint, bmWeight, rate);
 
+    const skySnap = this.resolveSkyAtmosphere();
+    if (skySnap !== null) {
+      s.sunDir.copy(skySnap.sunDir);
+      s.sunColor.copy(skySnap.sunColor);
+      s.horizonColor.copy(skySnap.horizonColor);
+    } else {
+      this.tmpVec3.copy(base.sunDir).lerp(bmPreset.sunDir, bmWeight).normalize();
+      s.sunDir.lerp(this.tmpVec3, rate).normalize();
+      this.lerpColor(s.sunColor, base.sunColor, bmPreset.sunColor, bmWeight, rate);
+      this.lerpColor(s.horizonColor, base.horizonColor, bmPreset.horizonColor, bmWeight, rate);
+    }
+
     if (this.gradeEffect !== null) {
       this.gradeEffect.syncFromState(s);
     }
 
     if (this.bloomEffect !== null) {
-      const baseIntensity = this.lowQuality ? 0.44 : 0.50;
+      const baseIntensity = this.lowQuality ? 0.42 : 0.48;
       const climaxLift = Math.max(
         this.impactMat.uniforms.uFlash.value as number,
         this.impactMat.uniforms.uShockwaveStrength.value as number,
       );
-      this.bloomEffect.intensity = baseIntensity + s.bloodMoon * 0.05 + climaxLift * 0.08;
+      this.bloomEffect.intensity = baseIntensity + s.bloodMoon * 0.06 + climaxLift * 0.08;
     }
+  }
+
+  /**
+   * Zero-alloc iterative hide of non-depth-prepass objects:
+   * skips any object with `userData.skipDepthPrepass === true` (sky dome, distant mountains, etc.),
+   * plus leaf renderables with `material.depthWrite === false` or `ShadowMaterial` (51k-tri overlay).
+   */
+  private hideNonDepthPassObjects(): void {
+    const stack = this.depthTraverseStack;
+    const hidden = this.depthHiddenObjects;
+    stack.length = 0;
+    hidden.length = 0;
+
+    const rootChildren = this.scene.children;
+    for (let i = 0; i < rootChildren.length; i++) {
+      const child = rootChildren[i];
+      if (child.visible) {
+        stack.push(child);
+      }
+    }
+
+    while (stack.length > 0) {
+      const obj = stack.pop()!;
+      if (!obj.visible) continue;
+
+      if (obj.userData && obj.userData.skipDepthPrepass === true) {
+        obj.visible = false;
+        hidden.push(obj);
+        continue;
+      }
+
+      const renderable = obj as THREE.Mesh | THREE.Points | THREE.Line;
+      if (
+        ((renderable as THREE.Mesh).isMesh ||
+          (renderable as THREE.Points).isPoints ||
+          (renderable as THREE.Line).isLine) &&
+        renderable.material &&
+        obj.children.length === 0 &&
+        isNonDepthWriteMaterial(renderable.material)
+      ) {
+        obj.visible = false;
+        hidden.push(obj);
+        continue;
+      }
+
+      const children = obj.children;
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (child.visible) {
+          stack.push(child);
+        }
+      }
+    }
+  }
+
+  private restoreNonDepthPassObjects(): void {
+    const hidden = this.depthHiddenObjects;
+    for (let i = 0; i < hidden.length; i++) {
+      hidden[i].visible = true;
+    }
+    hidden.length = 0;
   }
 
   public render(dt: number): void {
     this.renderer.info.reset();
+    this.camera.updateMatrixWorld();
 
-    // Opaque depth pre-pass (skipped on lowQuality; hides transparent VFX & grass to prevent feedback loops)
+    // Opaque depth pre-pass (skipped on lowQuality; excludes VFX, grass, sky, distant ridges & shadow overlay)
     if (this.depthUniforms.uHasDepth.value > 0.5 && this.beforeDepthPass && this.afterDepthPass) {
       const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
+      const prevDepthTex = this.depthUniforms.tDepth.value;
+      const prevHasDepth = this.depthUniforms.uHasDepth.value;
+      let beforeCalled = false;
       this.renderer.shadowMap.autoUpdate = false;
-      this.beforeDepthPass();
-      this.renderer.setRenderTarget(this.depthTarget);
-      this.renderer.clear();
-      this.renderer.render(this.scene, this.camera);
-      this.renderer.setRenderTarget(null);
-      this.afterDepthPass();
-      this.renderer.shadowMap.autoUpdate = prevShadowAuto;
+      this.depthUniforms.tDepth.value = null;
+      this.depthUniforms.uHasDepth.value = 0;
+      try {
+        this.beforeDepthPass();
+        beforeCalled = true;
+        this.hideNonDepthPassObjects();
+        this.renderer.setRenderTarget(this.depthTarget);
+        this.renderer.state.buffers.color.setMask(false);
+        this.renderer.state.buffers.color.setLocked(true);
+        this.renderer.clear(false, true, false);
+        this.renderer.render(this.scene, this.camera);
+      } finally {
+        this.renderer.state.buffers.color.setLocked(false);
+        this.renderer.state.buffers.color.setMask(true);
+        this.renderer.setRenderTarget(null);
+        this.restoreNonDepthPassObjects();
+        if (beforeCalled) {
+          this.afterDepthPass();
+        }
+        this.depthUniforms.tDepth.value = prevDepthTex;
+        this.depthUniforms.uHasDepth.value = prevHasDepth;
+        this.renderer.shadowMap.autoUpdate = prevShadowAuto;
+      }
+    }
+
+    if (this.gradeEffect !== null) {
+      this.gradeEffect.syncDepthAndCamera(this.camera, this.depthUniforms, this.elapsedTime);
     }
 
     this.composer.render(dt);
@@ -852,9 +1147,11 @@ export class PostProcessingPipeline {
     this.depthTarget.dispose();
     this.impactMat.dispose();
     this.effectPass = null;
+    this.smaaPass = null;
     this.bloomEffect = null;
     this.gradeEffect = null;
-    this.smaaEffect = null;
-    this.toneMappingEffect = null;
+    this.cachedSkyAtmosphere = null;
+    this.depthTraverseStack.length = 0;
+    this.depthHiddenObjects.length = 0;
   }
 }

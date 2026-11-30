@@ -7,7 +7,6 @@ export {
   createBotWToonMaterial,
   getBarkTexture,
   getGrassBrushTexture,
-  getShrineRuneTexture,
   getStoneBlockTexture,
   getToonGradientMap,
 } from './ToonShaders';
