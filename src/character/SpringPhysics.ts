@@ -1,7 +1,109 @@
 import * as THREE from 'three';
 
+const TWO_PI = Math.PI * 2;
+
 /**
- * Critically-damped 1D spring for organic secondary motion (ears, bangs, tunic flaps, squash/stretch).
+ * Wraps an angle in radians cleanly into [-PI, PI].
+ */
+export function wrapAngleRad(angle: number): number {
+  let a = (angle + Math.PI) % TWO_PI;
+  if (a < 0) a += TWO_PI;
+  return a - Math.PI;
+}
+
+/**
+ * Analytical critically-damped 1D spring (zeta = 1) for zero-overshoot, frame-rate-independent
+ * pose blending and secondary motion.
+ */
+export class CritSpringValue {
+  public value: number;
+  public velocity: number = 0;
+
+  constructor(initial: number = 0) {
+    this.value = initial;
+  }
+
+  public reset(val: number): void {
+    this.value = val;
+    this.velocity = 0;
+  }
+
+  public update(target: number, omega: number, dt: number): number {
+    const safeDt = Math.min(Math.max(dt, 0.0001), 0.05);
+    const w = Math.max(0.01, omega);
+    const exp = Math.exp(-w * safeDt);
+    const dx = this.value - target;
+    const temp = (this.velocity + w * dx) * safeDt;
+    this.velocity = (this.velocity - w * temp) * exp;
+    this.value = target + (dx + temp) * exp;
+    return this.value;
+  }
+}
+
+/**
+ * Analytical critically-damped 1D angular spring (zeta = 1) wrapping shortest path modulo 2*PI.
+ * Prevents 360-degree backward unwinds on yaw spins or weapon twirls.
+ */
+export class CritSpringAngle {
+  public value: number;
+  public velocity: number = 0;
+
+  constructor(initial: number = 0) {
+    this.value = wrapAngleRad(initial);
+  }
+
+  public reset(val: number): void {
+    this.value = wrapAngleRad(val);
+    this.velocity = 0;
+  }
+
+  public update(target: number, omega: number, dt: number): number {
+    const safeDt = Math.min(Math.max(dt, 0.0001), 0.05);
+    const w = Math.max(0.01, omega);
+    const exp = Math.exp(-w * safeDt);
+    const dx = wrapAngleRad(this.value - target);
+    const temp = (this.velocity + w * dx) * safeDt;
+    this.velocity = (this.velocity - w * temp) * exp;
+    this.value = wrapAngleRad(target + (dx + temp) * exp);
+    return this.value;
+  }
+}
+
+/**
+ * Analytical underdamped 1D spring (0 < zeta < 1) for elastic blade/hair/tunic follow-through
+ * with controlled overshoot.
+ */
+export class ElasticSpringValue {
+  public value: number;
+  public velocity: number = 0;
+
+  constructor(initial: number = 0) {
+    this.value = initial;
+  }
+
+  public reset(val: number): void {
+    this.value = val;
+    this.velocity = 0;
+  }
+
+  public update(target: number, omega: number, zeta: number, dt: number): number {
+    const safeDt = Math.min(Math.max(dt, 0.0001), 0.05);
+    const w = Math.max(0.01, omega);
+    const z = Math.min(Math.max(zeta, 0.05), 0.99);
+    const wd = w * Math.sqrt(1 - z * z);
+    const dx = this.value - target;
+    const b = (this.velocity + z * w * dx) / wd;
+    const exp = Math.exp(-z * w * safeDt);
+    const cos = Math.cos(wd * safeDt);
+    const sin = Math.sin(wd * safeDt);
+    this.value = target + exp * (dx * cos + b * sin);
+    this.velocity = exp * ((-z * w * dx + wd * b) * cos + (-z * w * b - wd * dx) * sin);
+    return this.value;
+  }
+}
+
+/**
+ * Damped 1D spring for organic secondary motion (ears, bangs, tunic flaps, squash/stretch).
  */
 export class SpringValue {
   public value: number;
@@ -89,6 +191,9 @@ export class SpringChain {
   private readonly _vel = new THREE.Vector3();
   private readonly _wind = new THREE.Vector3();
   private readonly _backDir = new THREE.Vector3();
+  private readonly _prevBackDir = new THREE.Vector3(0, 0, -1);
+  private readonly _prevHeroVel = new THREE.Vector3();
+  private readonly _accel = new THREE.Vector3();
   private readonly _sideDir = new THREE.Vector3();
   private readonly _up = new THREE.Vector3(0, 1, 0);
 
@@ -106,6 +211,8 @@ export class SpringChain {
     if (this._backDir.lengthSq() < 0.01) {
       this._backDir.set(0, 0, -1);
     }
+    this._prevBackDir.copy(this._backDir);
+    this._prevHeroVel.set(0, 0, 0);
     for (let i = 0; i < this.points.length; i++) {
       const dist = i * this.config.segmentLength;
       this.points[i].set(
@@ -124,7 +231,8 @@ export class SpringChain {
     forwardWorld: THREE.Vector3,
     heroVelocity: THREE.Vector3,
     colliders: CollisionSphere[],
-    extraTurbulence: number = 0
+    extraTurbulence: number = 0,
+    floorY: number = 0.08
   ): void {
     const safeDt = Math.min(Math.max(dt, 0.0001), 0.04);
     this.time += safeDt;
@@ -150,6 +258,26 @@ export class SpringChain {
     }
     this._sideDir.crossVectors(this._up, this._backDir).normalize();
 
+    // Angular turn rate & horizontal acceleration for centrifugal turn whip and stop/start inertia
+    const crossY = this._prevBackDir.x * this._backDir.z - this._prevBackDir.z * this._backDir.x;
+    const dotBack = THREE.MathUtils.clamp(
+      this._prevBackDir.x * this._backDir.x + this._prevBackDir.z * this._backDir.z,
+      -1,
+      1
+    );
+    const yawDelta = Math.atan2(crossY, dotBack);
+    const turnOmega = THREE.MathUtils.clamp(yawDelta / safeDt, -11, 11);
+    this._prevBackDir.copy(this._backDir);
+
+    this._accel
+      .set(
+        (heroVelocity.x - this._prevHeroVel.x) / safeDt,
+        0,
+        (heroVelocity.z - this._prevHeroVel.z) / safeDt
+      )
+      .clampLength(0, 26);
+    this._prevHeroVel.copy(heroVelocity);
+
     const speed = Math.hypot(heroVelocity.x, heroVelocity.z);
     const dragFactor = Math.exp(-this.config.drag * safeDt);
     const dtSq = safeDt * safeDt;
@@ -158,12 +286,18 @@ export class SpringChain {
     this.points[0].copy(anchorWorld);
     this.prevPoints[0].copy(anchorWorld);
 
-    // Base Hyrule breeze: gentle organic drape at idle, dramatic sweep when running/dashing/spinning!
+    // Base Hyrule breeze: gentle organic drape at idle, dramatic sweep & centrifugal whip in combat/turns!
     const speedNorm = Math.min(1, speed / 6.5);
-    const gust = 0.65 + 0.35 * Math.sin(this.time * 1.35) + 0.16 * Math.sin(this.time * 2.9 + 1.2);
+    const gust =
+      0.72 +
+      0.32 * Math.sin(this.time * 1.45) +
+      0.18 * Math.sin(this.time * 3.1 + 1.2) +
+      0.08 * Math.cos(this.time * 5.2);
     const windBase =
-      this.config.windStrength * (0.42 + speedNorm * 0.95) * gust + extraTurbulence * 4.2;
-    const activeBackBias = this.config.backBias * (0.35 + speedNorm * 1.15);
+      this.config.windStrength * (0.48 + speedNorm * 1.05) * gust + extraTurbulence * 5.2;
+    const activeBackBias = this.config.backBias * (0.42 + speedNorm * 1.22);
+    const maxStep = 0.25 + Math.min(0.12, extraTurbulence * 0.05);
+    const minY = Math.max(0.08, floorY);
 
     for (let i = 1; i < this.points.length; i++) {
       const p = this.points[i];
@@ -172,7 +306,6 @@ export class SpringChain {
 
       // Verlet inertia
       this._vel.subVectors(p, prev).multiplyScalar(dragFactor);
-      const maxStep = 0.22;
       if (this._vel.lengthSq() > maxStep * maxStep) {
         this._vel.setLength(maxStep);
       }
@@ -181,22 +314,30 @@ export class SpringChain {
       p.add(this._vel);
 
       // Traveling wave flutter down the scarf tail
-      const wavePhase = this.time * (4.2 + speed * 0.72) - i * 0.78;
+      const wavePhase = this.time * (4.4 + speed * 0.78) - i * 0.76;
       const sideFlutter =
-        Math.sin(wavePhase) * (0.32 + speed * 0.22 + extraTurbulence * 1.1) * (0.28 + t * 0.85);
+        Math.sin(wavePhase) * (0.38 + speed * 0.26 + extraTurbulence * 1.25) * (0.28 + t * 0.88);
       const liftFlutter =
-        Math.cos(wavePhase * 1.25 + 0.5) * (0.18 + speed * 0.14) * t;
+        Math.cos(wavePhase * 1.25 + 0.5) * (0.22 + speed * 0.16 + extraTurbulence * 0.35) * t;
+
+      // Centrifugal whip throws tail outward/sideways during rapid turns & spinAttack
+      const turnWhipSide = -turnOmega * (0.55 + t * 1.25);
+      const turnWhipOut = Math.abs(turnOmega) * (0.38 + t * 0.75);
 
       // Natural drape downward at calm idle, sweeping back heroically in motion!
-      const gravScale = 1.0 - Math.min(0.62, speedNorm * 0.52 + extraTurbulence * 0.24);
+      const gravScale = 1.0 - Math.min(0.68, speedNorm * 0.54 + extraTurbulence * 0.28);
       this._wind.set(
-        this._backDir.x * (activeBackBias + windBase * (0.35 + t * 0.65)) +
-          this._sideDir.x * (sideFlutter - 0.45 * (1 - speedNorm) + Math.sin(this.time * 0.85) * 0.28) -
-          heroVelocity.x * (0.42 + t * 0.34),
+        this._backDir.x * (activeBackBias + windBase * (0.38 + t * 0.68) + turnWhipOut) +
+          this._sideDir.x *
+            (sideFlutter + turnWhipSide - 0.38 * (1 - speedNorm) + Math.sin(this.time * 0.92) * 0.34) -
+          heroVelocity.x * (0.46 + t * 0.38) -
+          this._accel.x * (0.14 + t * 0.24),
         -this.config.gravity * gravScale + liftFlutter,
-        this._backDir.z * (activeBackBias + windBase * (0.35 + t * 0.65)) +
-          this._sideDir.z * (sideFlutter - 0.45 * (1 - speedNorm) + Math.cos(this.time * 0.7) * 0.28) -
-          heroVelocity.z * (0.42 + t * 0.34)
+        this._backDir.z * (activeBackBias + windBase * (0.38 + t * 0.68) + turnWhipOut) +
+          this._sideDir.z *
+            (sideFlutter + turnWhipSide - 0.38 * (1 - speedNorm) + Math.cos(this.time * 0.78) * 0.34) -
+          heroVelocity.z * (0.46 + t * 0.38) -
+          this._accel.z * (0.14 + t * 0.24)
       );
 
       p.addScaledVector(this._wind, dtSq);
@@ -238,8 +379,8 @@ export class SpringChain {
         }
 
         // Keep above ground
-        if (currP.y < 0.08) {
-          currP.y = 0.08;
+        if (currP.y < minY) {
+          currP.y = minY;
         }
       }
     }

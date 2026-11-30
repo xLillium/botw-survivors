@@ -4,11 +4,23 @@ import {
   applyPoseToRig,
   blendPoseToward,
   createNeutralPose,
+  createPoseSpringState,
   HeroRig,
   layerUpperBodyPose,
+  PoseSpringOmegas,
+  PoseSpringState,
+  resetPoseSpringState,
   RigPose,
+  springPoseToward,
 } from './HeroRig';
-import { CollisionSphere, SpringChain, SpringValue } from './SpringPhysics';
+import {
+  CollisionSphere,
+  CritSpringValue,
+  ElasticSpringValue,
+  SpringChain,
+  SpringValue,
+  wrapAngleRad,
+} from './SpringPhysics';
 import { rng, rngRange } from '../utils/rng';
 
 // Smooth easing curves for expressive, non-mechanical timing
@@ -33,6 +45,11 @@ function clamp01(t: number): number {
 
 function remap(val: number, inMin: number, inMax: number): number {
   return clamp01((val - inMin) / Math.max(0.0001, inMax - inMin));
+}
+
+function smoothstep01(val: number, inMin: number, inMax: number): number {
+  const t = clamp01((val - inMin) / Math.max(0.0001, inMax - inMin));
+  return t * t * (3 - 2 * t);
 }
 
 const DEFAULT_ACTION_DURATIONS: Record<HeroAnimState, number> = {
@@ -95,6 +112,16 @@ export class HeroAnimator {
   private readonly currentPose: RigPose = createNeutralPose();
   private readonly basePose: RigPose = createNeutralPose();
   private readonly actionPose: RigPose = createNeutralPose();
+  private readonly poseSpringState: PoseSpringState = createPoseSpringState();
+  private readonly poseOmegas: PoseSpringOmegas = {
+    body: 20,
+    spine: 22,
+    head: 18,
+    leftArm: 22,
+    rightArm: 24,
+    legs: 22,
+    face: 28,
+  };
 
   // State machine
   private forcedState: HeroAnimState | null = null;
@@ -103,11 +130,15 @@ export class HeroAnimator {
   private activeAction: HeroAnimState | null = null;
   private actionTime: number = 0;
   private actionDuration: number = 0.45;
-  private actionBlend: number = 0;
+  private readonly actionBlendSpring = new CritSpringValue(0);
 
-  // Locomotion accumulators
+  // Locomotion accumulators & critically-damped parameter springs
   private gaitPhase: number = 0;
   private prevGaitPhase: number = 0;
+  private readonly speedSpring = new CritSpringValue(0);
+  private readonly turnSpring = new CritSpringValue(0);
+  private readonly stopSettleSpring = new CritSpringValue(0);
+  private prevTargetSpeed: number = 0;
   private smoothedSpeed: number = 0;
   private smoothedTurn: number = 0;
   private idleTime: number = 0;
@@ -124,12 +155,19 @@ export class HeroAnimator {
   // Footstep callback
   private onFootstep?: (worldPos: THREE.Vector3) => void;
 
-  // Secondary spring physics (scarf Verlet chain + hair/bangs/tunic springs)
+  // Secondary spring physics (scarf Verlet chain + head/sword/hair/bangs/tunic springs)
   private readonly scarfChain: SpringChain;
+  private readonly headLagPitchSpring = new CritSpringValue(0);
+  private readonly headLagYawSpring = new CritSpringValue(0);
+  private readonly headLagRollSpring = new CritSpringValue(0);
+  private readonly swordLagXSpring = new ElasticSpringValue(0);
+  private readonly swordLagZSpring = new ElasticSpringValue(0);
   private readonly hairPitchSpring = new SpringValue(0);
   private readonly hairYawSpring = new SpringValue(0);
+  private readonly hairRollSpring = new SpringValue(0);
   private readonly bangLeftSpring = new SpringValue(0);
   private readonly bangRightSpring = new SpringValue(0);
+  private readonly bangPitchSpring = new SpringValue(0);
   private readonly flapSprings = [
     new SpringValue(0),
     new SpringValue(0),
@@ -137,6 +175,12 @@ export class HeroAnimator {
     new SpringValue(0),
   ];
   private prevPelvisY: number = 0;
+  private prevFacingAngle: number = 0;
+  private prevTorsoYaw: number = 0;
+  private prevRightArmPitch: number = 0;
+  private prevRightArmRoll: number = 0;
+  private hasSecondaryPrev: boolean = false;
+  private readonly prevSimVel = new THREE.Vector3();
 
   // Reusable scratch objects (zero per-frame GC churn)
   private readonly _anchorWorld = new THREE.Vector3();
@@ -189,6 +233,10 @@ export class HeroAnimator {
     if (this.forcedState !== state) {
       this.forcedState = state;
       this.forcedCycleTime = 0;
+      this.hasSecondaryPrev = false;
+      if (state === null) {
+        resetPoseSpringState(this.poseSpringState);
+      }
       if (state && isOneShotAction(state)) {
         this.activeAction = state;
         this.actionTime = 0;
@@ -240,11 +288,20 @@ export class HeroAnimator {
       }
     }
 
-    // Smooth locomotion parameters
-    const speedLerp = 1 - Math.exp(-11 * dt);
-    this.smoothedSpeed += (targetSpeed - this.smoothedSpeed) * speedLerp;
-    const turnLerp = 1 - Math.exp(-8.5 * dt);
-    this.smoothedTurn += (THREE.MathUtils.clamp(targetTurn, -4.5, 4.5) - this.smoothedTurn) * turnLerp;
+    // Critically-damped locomotion parameter springs (no abrupt velocity corners!)
+    const speedOmega = targetSpeed > this.smoothedSpeed ? 20 : 14;
+    this.smoothedSpeed = clamp01(this.speedSpring.update(targetSpeed, speedOmega, dt));
+    this.smoothedTurn = this.turnSpring.update(THREE.MathUtils.clamp(targetTurn, -4.5, 4.5), 18, dt);
+
+    // Momentum plant-step settle when decelerating cleanly from run/sprint into idle
+    const decelGap =
+      targetSpeed < 0.08 && this.smoothedSpeed > 0.10
+        ? clamp01((this.smoothedSpeed - targetSpeed) * 1.8)
+        : 0;
+    const stopSettle = clamp01(
+      this.stopSettleSpring.update(decelGap, decelGap > 0.05 ? 20 : 13, dt)
+    );
+    this.prevTargetSpeed = targetSpeed;
 
     // Advance one-shot action timer cleanly (both live gameplay & ShowcaseMode triggerAction calls!)
     if (this.activeAction !== null) {
@@ -263,7 +320,7 @@ export class HeroAnimator {
     this.resetPoseInPlace(this.basePose);
     if (this.smoothedSpeed < 0.04) {
       this.idleTime += dt;
-      this.evaluateIdlePose(this.basePose, elapsed, this.idleTime);
+      this.evaluateIdlePose(this.basePose, elapsed, this.idleTime, stopSettle);
     } else {
       this.idleTime = 0;
       const cadence = THREE.MathUtils.lerp(1.9, isSprint ? 3.25 : 2.55, this.smoothedSpeed);
@@ -293,88 +350,86 @@ export class HeroAnimator {
     // Apply autonomous blink to base pose
     this.basePose.face.blink = Math.max(this.basePose.face.blink, blinkVal);
 
-    // 2. Evaluate active combat / special action pose & layer smoothly!
+    // 2. Evaluate active combat / special action pose & smooth action blend weight via CritSpringValue
     const targetPose = this.basePose;
     let isDashingPose = false;
     let extraScarfTurbulence = 0;
+    let actionNormT = 0;
 
     if (this.activeAction !== null) {
-      const normT = clamp01(this.actionTime / Math.max(0.05, this.actionDuration));
+      actionNormT = clamp01(this.actionTime / Math.max(0.05, this.actionDuration));
       this.resetPoseInPlace(this.actionPose);
 
       switch (this.activeAction) {
         case 'slash1':
-          this.evaluateSlash1Pose(this.actionPose, normT);
-          extraScarfTurbulence = normT > 0.2 && normT < 0.65 ? 0.65 : 0.1;
+          this.evaluateSlash1Pose(this.actionPose, actionNormT);
+          extraScarfTurbulence = actionNormT > 0.18 && actionNormT < 0.72 ? 0.85 : 0.15;
           break;
         case 'slash2':
-          this.evaluateSlash2Pose(this.actionPose, normT);
-          extraScarfTurbulence = normT > 0.2 && normT < 0.65 ? 0.65 : 0.1;
+          this.evaluateSlash2Pose(this.actionPose, actionNormT);
+          extraScarfTurbulence = actionNormT > 0.18 && actionNormT < 0.72 ? 0.85 : 0.15;
           break;
         case 'bowShot':
-          this.evaluateBowShotPose(this.actionPose, normT);
+          this.evaluateBowShotPose(this.actionPose, actionNormT);
           break;
         case 'dash':
-          this.evaluateDashPose(this.actionPose, normT);
-          isDashingPose = normT > 0.08 && normT < 0.78;
-          extraScarfTurbulence = 1.45;
+          this.evaluateDashPose(this.actionPose, actionNormT);
+          isDashingPose = actionNormT > 0.08 && actionNormT < 0.78;
+          extraScarfTurbulence = 1.65;
           break;
         case 'spinAttack':
-          this.evaluateSpinAttackPose(this.actionPose, normT);
-          extraScarfTurbulence = normT > 0.22 && normT < 0.78 ? 2.1 : 0.3;
+          this.evaluateSpinAttackPose(this.actionPose, actionNormT);
+          extraScarfTurbulence = actionNormT > 0.2 && actionNormT < 0.8 ? 2.4 : 0.35;
           break;
         case 'hurt':
-          this.evaluateHurtPose(this.actionPose, normT);
-          extraScarfTurbulence = 0.5;
+          this.evaluateHurtPose(this.actionPose, actionNormT);
+          extraScarfTurbulence = 0.6;
           break;
         case 'death':
-          this.evaluateHurtPose(this.actionPose, Math.min(1, normT * 1.4));
+          this.evaluateHurtPose(this.actionPose, Math.min(1, actionNormT * 1.4));
           extraScarfTurbulence = 0.25;
           break;
         case 'levelUp':
-          this.evaluateLevelUpPose(this.actionPose, normT, elapsed);
-          extraScarfTurbulence = 0.55;
+          this.evaluateLevelUpPose(this.actionPose, actionNormT, elapsed);
+          extraScarfTurbulence = 0.65;
           break;
       }
 
       if (isUpperBodyAction(this.activeAction)) {
-        // Fast attack snap-in (first 12%), full authority through strike, smooth settle out (last 22%)
-        const inW = remap(normT, 0, 0.12);
-        const outW = 1 - remap(normT, 0.78, 1.0);
-        const upperWeight = Math.min(inW, outW);
-        layerUpperBodyPose(targetPose, this.actionPose, upperWeight);
+        const inW = smoothstep01(actionNormT, 0, 0.14);
+        const outW = 1 - smoothstep01(actionNormT, 0.76, 1.0);
+        const rawWeight = inW * outW;
+        const blendW = clamp01(
+          this.actionBlendSpring.update(rawWeight, actionNormT < 0.55 ? 36 : 20, dt)
+        );
+        layerUpperBodyPose(targetPose, this.actionPose, blendW);
       } else {
-        // Full-body action: smooth blend in/out with base pose
-        const inW = remap(normT, 0, 0.1);
-        const outW = 1 - remap(normT, 0.84, 1.0);
-        const fullWeight = Math.min(inW, outW);
-        blendPoseToward(targetPose, this.actionPose, fullWeight);
+        const inW = smoothstep01(actionNormT, 0, 0.12);
+        const outW = 1 - smoothstep01(actionNormT, 0.82, 1.0);
+        const rawWeight = inW * outW;
+        const blendW = clamp01(
+          this.actionBlendSpring.update(rawWeight, actionNormT < 0.65 ? 30 : 18, dt)
+        );
+        blendPoseToward(targetPose, this.actionPose, blendW);
       }
-      this.actionBlend = Math.min(1, this.actionBlend + dt * 14);
     } else {
-      this.actionBlend = Math.max(0, this.actionBlend - dt * 10);
+      this.actionBlendSpring.update(0, 15, dt);
     }
 
-    // 3. Critically-smooth transition into currentPose (snappier during combat strikes!)
-    const blendRate =
-      this.activeAction === 'slash1' ||
-      this.activeAction === 'slash2' ||
-      this.activeAction === 'spinAttack' ||
-      this.activeAction === 'dash'
-        ? 26
-        : 15;
-    const poseAlpha = 1 - Math.exp(-blendRate * dt);
-    blendPoseToward(this.currentPose, targetPose, poseAlpha);
+    // 3. Critically-damped per-group pose spring transition into currentPose (zeta = 1)
+    this.computePoseOmegas(this.activeAction, actionNormT, this.smoothedSpeed, targetPose.trailStrength);
+    springPoseToward(this.currentPose, targetPose, this.poseSpringState, this.poseOmegas, dt);
 
-    // Keep spinAttack 360° yaw crisp without smoothing backward across 2π!
+    // Keep spinAttack 360° yaw crisp without lagging behind weapon arc
     if (this.activeAction === 'spinAttack') {
       this.currentPose.bodyRot.y = targetPose.bodyRot.y;
+      this.poseSpringState.vel[4] = 0;
     }
 
     // 4. Apply skeletal & facial pose to Three.js rig
     applyPoseToRig(this.rig, this.currentPose);
 
-    // 5. Update world matrices, then drive secondary spring physics (scarf, hair, bangs, ears, tunic flaps!)
+    // 5. Update world matrices, then drive secondary spring physics (head/sword lag, scarf, hair, bangs, ears, tunic flaps)
     this.rig.root.updateMatrixWorld(true);
     this.updateSecondaryPhysics(dt, elapsed, input, extraScarfTurbulence);
 
@@ -387,66 +442,204 @@ export class HeroAnimator {
     };
   }
 
+  private computePoseOmegas(
+    activeAction: HeroAnimState | null,
+    normT: number,
+    speed: number,
+    trailStrength: number
+  ): void {
+    const o = this.poseOmegas;
+    if (activeAction === 'slash1' || activeAction === 'slash2') {
+      if (normT >= 0.18 && normT < 0.56) {
+        // Ultra-snappy whip strike
+        o.body = 26;
+        o.spine = 38;
+        o.head = 26;
+        o.leftArm = 34;
+        o.rightArm = 41;
+        o.legs = 22;
+        o.face = 34;
+      } else if (normT < 0.18) {
+        // Coiled wind-up
+        o.body = 24;
+        o.spine = 30;
+        o.head = 22;
+        o.leftArm = 28;
+        o.rightArm = 32;
+        o.legs = 22;
+        o.face = 30;
+      } else {
+        // Elastic follow-through & settle
+        o.body = 16;
+        o.spine = 16;
+        o.head = 15;
+        o.leftArm = 16;
+        o.rightArm = 16;
+        o.legs = 18;
+        o.face = 24;
+      }
+      return;
+    }
+
+    if (activeAction === 'spinAttack') {
+      const inSpin = normT >= 0.22 && normT < 0.62;
+      o.body = inSpin ? 38 : 18;
+      o.spine = inSpin ? 40 : 18;
+      o.head = inSpin ? 28 : 16;
+      o.leftArm = inSpin ? 36 : 16;
+      o.rightArm = inSpin ? 42 : 16;
+      o.legs = inSpin ? 30 : 18;
+      o.face = 32;
+      return;
+    }
+
+    if (activeAction === 'bowShot') {
+      const isRelease = normT >= 0.44 && normT < 0.66;
+      o.body = 20;
+      o.spine = isRelease ? 34 : 24;
+      o.head = 22;
+      o.leftArm = isRelease ? 36 : 26;
+      o.rightArm = isRelease ? 40 : 28;
+      o.legs = 20;
+      o.face = 28;
+      return;
+    }
+
+    if (activeAction === 'dash') {
+      o.body = 30;
+      o.spine = 28;
+      o.head = 24;
+      o.leftArm = 28;
+      o.rightArm = 28;
+      o.legs = 28;
+      o.face = 30;
+      return;
+    }
+
+    if (activeAction === 'hurt') {
+      o.body = 32;
+      o.spine = 35;
+      o.head = 28;
+      o.leftArm = 32;
+      o.rightArm = 30;
+      o.legs = 26;
+      o.face = 36;
+      return;
+    }
+
+    if (activeAction === 'death') {
+      o.body = 15;
+      o.spine = 16;
+      o.head = 15;
+      o.leftArm = 16;
+      o.rightArm = 16;
+      o.legs = 16;
+      o.face = 22;
+      return;
+    }
+
+    if (activeAction === 'levelUp') {
+      const isBurst = normT >= 0.16 && normT < 0.55;
+      const w = isBurst ? 26 : 14;
+      o.body = w;
+      o.spine = w;
+      o.head = w;
+      o.leftArm = isBurst ? 30 : 14;
+      o.rightArm = isBurst ? 34 : 14;
+      o.legs = w;
+      o.face = 26;
+      return;
+    }
+
+    if (speed > 0.04) {
+      // Locomotion & smooth idle <-> run <-> sprint transitions
+      const w = THREE.MathUtils.lerp(18, 24, clamp01(speed));
+      o.body = w;
+      o.spine = w + 1;
+      o.head = w - 2;
+      o.leftArm = w + 2;
+      o.rightArm = w + 2;
+      o.legs = w + 2;
+      o.face = 24;
+      return;
+    }
+
+    // Calm idle & flourishes (12-16 rad/s)
+    const idleW = trailStrength > 0.2 ? 22 : 14;
+    o.body = idleW;
+    o.spine = 14;
+    o.head = 13;
+    o.leftArm = 14;
+    o.rightArm = 15;
+    o.legs = 15;
+    o.face = 22;
+  }
+
   // =========================================================================
   // IDLE POSE + CHARMING BOTW PERSONALITY FLOURISHES
   // =========================================================================
-  private evaluateIdlePose(p: RigPose, elapsed: number, idleTime: number): void {
-    const breath1 = Math.sin(elapsed * 1.85);
-    const breath2 = Math.sin(elapsed * 0.72 + 0.8);
-    const sway = Math.sin(elapsed * 0.92);
+  private evaluateIdlePose(
+    p: RigPose,
+    elapsed: number,
+    idleTime: number,
+    stopSettle: number = 0
+  ): void {
+    const breath1 = Math.sin(elapsed * 1.95);
+    const breath2 = Math.sin(elapsed * 0.78 + 0.8);
+    const sway = Math.sin(elapsed * 0.96);
 
-    // Heroic relaxed contrapposto: weight shifted slightly to right leg (-X), left foot forward & angled out
-    p.pelvisOffset.x = -0.022 + sway * 0.012;
-    p.pelvisOffset.y = -0.018 + breath1 * 0.006;
-    p.pelvis.y = -0.14 + sway * 0.02;
-    p.pelvis.z = 0.042 - sway * 0.014;
+    // Heroic relaxed contrapposto + momentum plant-step cushion when decelerating from run
+    p.pelvisOffset.x = -0.022 + sway * 0.016;
+    p.pelvisOffset.y = -0.018 + breath1 * 0.009 - stopSettle * 0.055;
+    p.pelvis.y = -0.14 + sway * 0.028;
+    p.pelvis.z = 0.042 - sway * 0.018;
 
     // Counter-balanced S-curve spine
-    p.spineLower.x = 0.02 + breath1 * 0.015;
+    p.spineLower.x = 0.02 + breath1 * 0.02 + stopSettle * 0.08;
     p.spineLower.y = 0.05;
-    p.spineLower.z = -0.028 + sway * 0.01;
+    p.spineLower.z = -0.028 + sway * 0.014;
 
-    p.spineUpper.x = 0.025 - breath1 * 0.02;
+    p.spineUpper.x = 0.025 - breath1 * 0.024 + stopSettle * 0.05;
     p.spineUpper.y = 0.08;
-    p.spineUpper.z = -0.02;
+    p.spineUpper.z = -0.02 + sway * 0.01;
 
-    p.chest.x = -0.02 - breath1 * 0.025;
+    p.chest.x = -0.02 - breath1 * 0.03;
     p.chest.y = 0.14;
 
     // Natural curious head gaze
-    const glance = Math.sin(elapsed * 0.55) * 0.14 + Math.sin(elapsed * 1.15) * 0.05;
-    p.neck.x = 0.03 + Math.sin(elapsed * 1.85 - 0.5) * 0.018;
+    const glance = Math.sin(elapsed * 0.58) * 0.16 + Math.sin(elapsed * 1.18) * 0.06;
+    p.neck.x = 0.03 + Math.sin(elapsed * 1.95 - 0.5) * 0.022;
     p.neck.y = -0.05 + glance * 0.35;
-    p.head.x = -0.02 + breath2 * 0.025;
+    p.head.x = -0.02 + breath2 * 0.03 - stopSettle * 0.06;
     p.head.y = -0.08 + glance * 0.65;
-    p.head.z = Math.sin(elapsed * 0.63) * 0.045;
+    p.head.z = Math.sin(elapsed * 0.66) * 0.055;
 
-    // Grounded contrapposto legs (ZERO sliding, flat boots on ground!)
-    p.leftHip.x = -0.11;
+    // Grounded contrapposto legs + soft deceleration knee cushion
+    p.leftHip.x = -0.11 - stopSettle * 0.12;
     p.leftHip.y = 0.22;
     p.leftHip.z = 0.055;
-    p.leftShin.x = 0.17;
-    p.leftFoot.x = -0.06;
+    p.leftShin.x = 0.17 + stopSettle * 0.24;
+    p.leftFoot.x = -0.06 - stopSettle * 0.12;
     p.leftFoot.z = -0.045;
 
-    p.rightHip.x = 0.05;
+    p.rightHip.x = 0.05 - stopSettle * 0.11;
     p.rightHip.y = -0.12;
     p.rightHip.z = -0.045;
-    p.rightShin.x = 0.06;
-    p.rightFoot.x = -0.10;
+    p.rightShin.x = 0.06 + stopSettle * 0.22;
+    p.rightFoot.x = -0.10 - stopSettle * 0.11;
     p.rightFoot.z = 0.035;
 
     // Relaxed arms: left arm poised casually, right arm holding Traveler's Broadsword heroically
-    p.leftShoulder.z = 0.04 + breath1 * 0.022;
-    p.leftUpperArm.x = 0.08 + breath2 * 0.03;
-    p.leftUpperArm.z = 0.16 + breath1 * 0.018;
-    p.leftForearm.x = -0.34 - breath1 * 0.03;
+    p.leftShoulder.z = 0.04 + breath1 * 0.026;
+    p.leftUpperArm.x = 0.08 + breath2 * 0.038 + stopSettle * 0.14;
+    p.leftUpperArm.z = 0.16 + breath1 * 0.022;
+    p.leftForearm.x = -0.34 - breath1 * 0.04;
     p.leftHand.z = -0.08;
 
-    p.rightShoulder.z = -0.04 - breath1 * 0.022;
-    p.rightUpperArm.x = 0.06 + breath1 * 0.02;
-    p.rightUpperArm.z = -0.26 - breath1 * 0.018;
-    p.rightForearm.x = -0.52 + breath2 * 0.03;
+    p.rightShoulder.z = -0.04 - breath1 * 0.026;
+    p.rightUpperArm.x = 0.06 + breath1 * 0.026 + stopSettle * 0.12;
+    p.rightUpperArm.z = -0.26 - breath1 * 0.022;
+    p.rightForearm.x = -0.52 + breath2 * 0.04;
     p.rightHand.y = 0.09;
     p.swordMount.x = Math.PI * 0.48;
     p.swordMount.z = -0.18;
@@ -459,7 +652,7 @@ export class HeroAnimator {
     p.swordGlow = 0.28 + Math.sin(elapsed * 2.2) * 0.08;
 
     // Charming Idle Personality Flourishes!
-    // Triggers every ~5.2s (and first time around idleTime = 1.6s so Showcase always shows soul!)
+    // Triggers every ~5.4s (and first time around idleTime = 1.6s so Showcase always shows soul!)
     const period = 5.4;
     const localT = (idleTime + 3.6) % period;
     const flourishDur = 2.1;
@@ -470,12 +663,14 @@ export class HeroAnimator {
       this.flourishIndex = which;
 
       if (which === 0) {
-        // Flourish A: Playful heroic broadsword wrist-twirl + proud warm smile!
-        p.rightUpperArm.x = THREE.MathUtils.lerp(p.rightUpperArm.x, -0.58, env);
-        p.rightUpperArm.z = THREE.MathUtils.lerp(p.rightUpperArm.z, -0.36, env);
-        p.rightForearm.x = THREE.MathUtils.lerp(p.rightForearm.x, -0.85, env);
+        // Flourish A: Playful heroic broadsword wrist-twirl lifted clearly away from hip/grass!
+        p.rightShoulder.z = THREE.MathUtils.lerp(p.rightShoulder.z, -0.14, env);
+        p.rightUpperArm.x = THREE.MathUtils.lerp(p.rightUpperArm.x, -0.92, env);
+        p.rightUpperArm.z = THREE.MathUtils.lerp(p.rightUpperArm.z, -0.56, env);
+        p.rightForearm.x = THREE.MathUtils.lerp(p.rightForearm.x, -1.08, env);
         const spinProgress = easeInOutCubic(remap(ft, 0.18, 0.78));
         p.swordMount.x = Math.PI * 0.54 + spinProgress * Math.PI * 2.0;
+        p.swordMount.z = THREE.MathUtils.lerp(-0.18, -0.28, env);
         p.head.z += env * 0.09;
         p.head.y = THREE.MathUtils.lerp(p.head.y, -0.18, env);
         p.face.mouth = env > 0.3 ? 'smile' : 'neutral';
@@ -886,83 +1081,85 @@ export class HeroAnimator {
     p.face.browRightTilt = 0.34;
     p.face.mouth = 'fierce';
 
-    if (t < 0.14) {
+    if (t < 0.15) {
       // Crisp squash anticipation crouch
-      const u = easeOutCubic(t / 0.14);
-      p.pelvisOffset.y = -0.19 * u;
+      const u = easeOutCubic(t / 0.15);
+      p.pelvisOffset.y = -0.16 * u;
       p.spineLower.x = 0.22 * u;
       p.spineUpper.x = 0.22 * u;
-      p.head.x = -0.32 * u;
+      p.head.x = -0.28 * u;
 
-      p.leftHip.x = -0.72 * u;
-      p.leftShin.x = 1.12 * u;
-      p.leftFoot.x = -0.38 * u;
+      p.leftHip.x = -0.68 * u;
+      p.leftShin.x = 1.06 * u;
+      p.leftFoot.x = -0.35 * u;
 
-      p.rightHip.x = -0.58 * u;
-      p.rightShin.x = 0.98 * u;
-      p.rightFoot.x = -0.38 * u;
+      p.rightHip.x = -0.54 * u;
+      p.rightShin.x = 0.92 * u;
+      p.rightFoot.x = -0.35 * u;
 
-      p.leftUpperArm.x = 0.45 * u;
-      p.rightUpperArm.x = 0.55 * u;
-      p.rightUpperArm.z = -0.32 * u;
-      p.swordMount.x = Math.PI * 0.65;
+      p.leftUpperArm.x = 0.38 * u;
+      p.rightUpperArm.x = 0.48 * u;
+      p.rightUpperArm.z = -0.30 * u;
+      p.swordMount.x = Math.PI * 0.64;
     } else if (t < 0.74) {
-      // Explosive aerodynamic wind-step lunge!
-      const u = (t - 0.14) / 0.60;
-      const lift = Math.sin(u * Math.PI);
-      p.bodyOffset.y = 0.11 * lift;
-      p.bodyRot.x = 0.42;
-      p.pelvisOffset.y = -0.04;
-      p.pelvis.y = 0.18;
+      // Explosive aerodynamic wind-step lunge (clean forward drive, zero overhead arm spike!)
+      const u = (t - 0.15) / 0.59;
+      const lungeEnv = Math.sin(u * Math.PI);
+      const easeIn = easeOutCubic(Math.min(1, u * 3.2));
+      p.bodyOffset.y = 0.065 * lungeEnv;
+      p.bodyRot.x = 0.38 * easeIn;
+      p.pelvisOffset.y = -0.05;
+      p.pelvis.y = 0.16 * easeIn;
       p.spineLower.x = 0.14;
       p.spineUpper.x = 0.16;
-      p.chest.y = -0.24;
-      p.neck.x = -0.32;
-      p.head.x = -0.36;
-      p.head.y = 0.12;
+      p.chest.y = -0.22 * easeIn;
+      p.neck.x = -0.28 * easeIn;
+      p.head.x = -0.32 * easeIn;
+      p.head.y = 0.10 * easeIn;
 
-      // Dynamic tucked air-stride: left knee drives forward, right leg streaks back!
-      p.leftHip.x = -1.05;
-      p.leftShin.x = 1.25;
-      p.leftFoot.x = 0.35;
+      // Dynamic tucked air-stride: left knee drives forward, right leg streaks back
+      p.leftHip.x = THREE.MathUtils.lerp(-0.68, -0.96, easeIn);
+      p.leftShin.x = THREE.MathUtils.lerp(1.06, 1.18, easeIn);
+      p.leftFoot.x = 0.30 * easeIn;
 
-      p.rightHip.x = 0.62;
-      p.rightShin.x = 0.48;
-      p.rightFoot.x = 0.45;
+      p.rightHip.x = THREE.MathUtils.lerp(-0.54, 0.58, easeIn);
+      p.rightShin.x = 0.46;
+      p.rightFoot.x = 0.42 * easeIn;
 
-      // Left arm spears forward cutting the wind, right sword arm sweeps sleekly back!
-      p.leftUpperArm.x = -1.32;
-      p.leftUpperArm.z = 0.18;
-      p.leftForearm.x = -0.45;
+      // Left arm drives forward at chest height, right sword arm sweeps sleekly back
+      p.leftUpperArm.x = THREE.MathUtils.lerp(0.38, -0.84, easeIn);
+      p.leftUpperArm.z = 0.22;
+      p.leftForearm.x = -0.78;
 
-      p.rightUpperArm.x = 1.05;
+      p.rightUpperArm.x = THREE.MathUtils.lerp(0.48, 0.98, easeIn);
       p.rightUpperArm.z = -0.38;
-      p.rightForearm.x = -0.24;
-      p.swordMount.x = Math.PI * 0.78;
+      p.rightForearm.x = -0.26;
+      p.swordMount.x = Math.PI * 0.76;
       p.swordMount.z = -0.18;
       p.trailStrength = 0.72;
     } else {
       // Springy knee-absorbing landing recovery
       const u = easeOutCubic((t - 0.74) / 0.26);
       const absorb = Math.sin(u * Math.PI);
-      p.bodyRot.x = THREE.MathUtils.lerp(0.42, 0, u);
-      p.pelvisOffset.y = -0.14 * absorb;
+      p.bodyRot.x = THREE.MathUtils.lerp(0.38, 0, u);
+      p.pelvisOffset.y = -0.13 * absorb;
       p.spineLower.x = THREE.MathUtils.lerp(0.14, 0.04, u);
       p.spineUpper.x = THREE.MathUtils.lerp(0.16, 0.04, u);
-      p.head.x = THREE.MathUtils.lerp(-0.36, -0.04, u);
+      p.head.x = THREE.MathUtils.lerp(-0.32, -0.04, u);
 
-      p.leftHip.x = THREE.MathUtils.lerp(-1.05, -0.14, u);
-      p.leftShin.x = THREE.MathUtils.lerp(1.25, 0.25, u) + absorb * 0.35;
+      p.leftHip.x = THREE.MathUtils.lerp(-0.96, -0.14, u);
+      p.leftShin.x = THREE.MathUtils.lerp(1.18, 0.25, u) + absorb * 0.35;
       p.leftFoot.x = -0.28 * absorb;
 
-      p.rightHip.x = THREE.MathUtils.lerp(0.62, 0.06, u);
-      p.rightShin.x = THREE.MathUtils.lerp(0.48, 0.12, u) + absorb * 0.3;
+      p.rightHip.x = THREE.MathUtils.lerp(0.58, 0.06, u);
+      p.rightShin.x = THREE.MathUtils.lerp(0.46, 0.12, u) + absorb * 0.3;
       p.rightFoot.x = -0.22 * absorb;
 
-      p.leftUpperArm.x = THREE.MathUtils.lerp(-1.32, 0.08, u);
-      p.rightUpperArm.x = THREE.MathUtils.lerp(1.05, 0.14, u);
+      p.leftUpperArm.x = THREE.MathUtils.lerp(-0.84, 0.08, u);
+      p.leftForearm.x = THREE.MathUtils.lerp(-0.78, -0.34, u);
+      p.rightUpperArm.x = THREE.MathUtils.lerp(0.98, 0.14, u);
       p.rightUpperArm.z = THREE.MathUtils.lerp(-0.38, -0.22, u);
-      p.swordMount.x = Math.PI * THREE.MathUtils.lerp(0.78, 0.54, u);
+      p.swordMount.x = Math.PI * THREE.MathUtils.lerp(0.76, 0.54, u);
       p.trailStrength = Math.max(0, 0.5 * (1 - u));
     }
   }
@@ -1222,7 +1419,7 @@ export class HeroAnimator {
   }
 
   // =========================================================================
-  // SECONDARY SPRING PHYSICS: SCARF, HAIR PONYTAIL, BANGS, EARS, TUNIC FLAPS
+  // SECONDARY SPRING PHYSICS: HEAD/SWORD LAG, SCARF, HAIR, BANGS, EARS, TUNIC
   // =========================================================================
   private updateSecondaryPhysics(
     dt: number,
@@ -1230,16 +1427,17 @@ export class HeroAnimator {
     input: AnimatorUpdateInput,
     extraTurbulence: number
   ): void {
+    const safeDt = Math.max(0.001, dt);
     const speed = this.smoothedSpeed;
 
-    // 1. World-space 6-segment Verlet scarf simulation with torso/head collision spheres!
+    // 1. World-space 6-segment Verlet scarf simulation with all 4 torso/head/shield collision spheres
     this.rig.scarfAnchor.getWorldPosition(this._anchorWorld);
     this._forwardWorld.set(Math.sin(input.facingAngle), 0, Math.cos(input.facingAngle));
 
-    // Update world-space body + shield colliders so scarf NEVER clips through Kael's torso or Hylian Shield!
+    const turnGuardBoost = Math.min(0.045, Math.abs(this.smoothedTurn) * 0.015);
     this.rig.chest.getWorldPosition(this._colliders[0].center);
     this._colliders[0].center.y -= 0.02;
-    this._colliders[0].radius = 0.23;
+    this._colliders[0].radius = 0.23 + turnGuardBoost * 0.6;
 
     this.rig.pelvis.getWorldPosition(this._colliders[1].center);
     this._colliders[1].radius = 0.22;
@@ -1249,26 +1447,28 @@ export class HeroAnimator {
     this._colliders[2].radius = 0.18;
 
     this.rig.shieldColliderAnchor.getWorldPosition(this._colliders[3].center);
-    this._colliders[3].radius = 0.25;
+    this._colliders[3].radius = 0.25 + turnGuardBoost;
 
-    // Synthesize aerodynamic velocity during showcase run/sprint/dash (even when hero stands at origin!)
+    // Synthesize aerodynamic velocity during showcase run/sprint/dash (even when hero stands at origin)
     this._simVel.copy(input.worldVelocity);
     if (this._simVel.lengthSq() < 0.15 && (speed > 0.1 || this.activeAction === 'dash')) {
       const virtualSpeed = this.activeAction === 'dash' ? 11.5 : speed * 7.2;
       this._simVel.copy(this._forwardWorld).multiplyScalar(virtualSpeed);
     }
     if (input.windDir) {
-      this._simVel.x -= input.windDir.x * 1.4;
-      this._simVel.z -= input.windDir.y * 1.4;
+      this._simVel.x -= input.windDir.x * 1.65;
+      this._simVel.z -= input.windDir.y * 1.65;
     }
 
+    const scarfFloorY = this.rig.root.position.y + 0.08;
     this.scarfChain.update(
       dt,
       this._anchorWorld,
       this._forwardWorld,
       this._simVel,
       this._colliders,
-      extraTurbulence
+      extraTurbulence,
+      scarfFloorY
     );
 
     // Transform world-space Verlet chain into root-local space & tessellate into a silky 24-step Catmull-Rom ribbon!
@@ -1303,7 +1503,7 @@ export class HeroAnimator {
       this._ribbonNorm.crossVectors(this._ribbonSide, this._ribbonTangent).normalize();
 
       // Gentle cloth flutter roll ripple traveling smoothly down the scarf
-      const roll = Math.sin(elapsed * 4.2 - u * 4.2) * (0.14 + speed * 0.18) * u;
+      const roll = Math.sin(elapsed * 4.4 - u * 4.2) * (0.16 + speed * 0.22 + extraTurbulence * 0.08) * u;
       const cr = Math.cos(roll);
       const sr = Math.sin(roll);
       const sx = this._ribbonSide.x * cr + this._ribbonNorm.x * sr;
@@ -1344,24 +1544,149 @@ export class HeroAnimator {
     posAttr.needsUpdate = true;
     normAttr.needsUpdate = true;
 
-    // 2. Hair ponytail & front bangs spring lag (bounces with footsteps & flutters in breeze!)
-    const pelvisVelY = (this.currentPose.pelvisOffset.y - this.prevPelvisY) / Math.max(0.001, dt);
+    // 2. Derivatives for head/neck overlap & sword wrist/blade lag springs
+    const torsoYaw =
+      this.currentPose.bodyRot.y +
+      this.currentPose.pelvis.y +
+      this.currentPose.spineUpper.y +
+      this.currentPose.chest.y;
+    const rightArmPitch = this.currentPose.rightUpperArm.x + this.currentPose.rightForearm.x;
+    const rightArmRoll = this.currentPose.rightUpperArm.z;
+
+    let torsoYawVel = 0;
+    let rightArmPitchVel = 0;
+    let rightArmRollVel = 0;
+    let localAccelX = 0;
+    let localAccelZ = 0;
+
+    if (this.hasSecondaryPrev) {
+      const facingDelta = wrapAngleRad(input.facingAngle - this.prevFacingAngle);
+      const torsoDelta = wrapAngleRad(torsoYaw - this.prevTorsoYaw);
+      torsoYawVel = THREE.MathUtils.clamp((facingDelta + torsoDelta) / safeDt, -18, 18);
+      rightArmPitchVel = THREE.MathUtils.clamp((rightArmPitch - this.prevRightArmPitch) / safeDt, -24, 24);
+      rightArmRollVel = THREE.MathUtils.clamp((rightArmRoll - this.prevRightArmRoll) / safeDt, -24, 24);
+
+      const ax = THREE.MathUtils.clamp((this._simVel.x - this.prevSimVel.x) / safeDt, -35, 35);
+      const az = THREE.MathUtils.clamp((this._simVel.z - this.prevSimVel.z) / safeDt, -35, 35);
+      const fwdX = this._forwardWorld.x;
+      const fwdZ = this._forwardWorld.z;
+      const rightX = fwdZ;
+      const rightZ = -fwdX;
+      localAccelZ = ax * fwdX + az * fwdZ;
+      localAccelX = ax * rightX + az * rightZ;
+    }
+
+    this.prevFacingAngle = input.facingAngle;
+    this.prevTorsoYaw = torsoYaw;
+    this.prevRightArmPitch = rightArmPitch;
+    this.prevRightArmRoll = rightArmRoll;
+    this.prevSimVel.copy(this._simVel);
+    this.hasSecondaryPrev = true;
+
+    const pelvisVelY = (this.currentPose.pelvisOffset.y - this.prevPelvisY) / safeDt;
     this.prevPelvisY = this.currentPose.pelvisOffset.y;
 
-    const breeze = Math.sin(elapsed * 2.6) * 0.08 + Math.sin(elapsed * 5.1) * 0.04;
-    const hairTargetPitch =
-      0.15 + speed * 0.55 + extraTurbulence * 0.25 - THREE.MathUtils.clamp(pelvisVelY * 0.22, -0.35, 0.35) + breeze;
-    const hairTargetYaw =
-      THREE.MathUtils.clamp(-this.smoothedTurn * 0.22, -0.45, 0.45) + Math.sin(elapsed * 3.1) * (0.08 + speed * 0.12);
+    // 2a. Head / neck critically-damped lag springs (reacting to torso angular vel & horizontal accel)
+    const headPitchTgt = THREE.MathUtils.clamp(-localAccelZ * 0.011 - pelvisVelY * 0.08, -0.26, 0.26);
+    const headYawTgt = THREE.MathUtils.clamp(-torsoYawVel * 0.022, -0.34, 0.34);
+    const headRollTgt = THREE.MathUtils.clamp(-localAccelX * 0.010 - this.smoothedTurn * 0.028, -0.22, 0.22);
 
-    this.rig.hairTuft.rotation.x = this.hairPitchSpring.update(hairTargetPitch, 85, 9.5, dt);
-    this.rig.hairTuft.rotation.y = this.hairYawSpring.update(hairTargetYaw, 75, 9.0, dt);
+    const headLagPitch = this.headLagPitchSpring.update(headPitchTgt, 18, dt);
+    const headLagYaw = this.headLagYawSpring.update(headYawTgt, 17, dt);
+    const headLagRoll = this.headLagRollSpring.update(headRollTgt, 18, dt);
 
-    const bangBounce = THREE.MathUtils.clamp(-pelvisVelY * 0.12, -0.18, 0.18) + breeze * 0.55;
-    this.rig.bangLeft.rotation.z = this.bangLeftSpring.update(0.04 + bangBounce + speed * 0.1, 110, 11, dt);
-    this.rig.bangRight.rotation.z = this.bangRightSpring.update(-0.04 - bangBounce - speed * 0.1, 110, 11, dt);
+    this.rig.neck.rotation.x += headLagPitch * 0.32;
+    this.rig.neck.rotation.y += headLagYaw * 0.30;
+    this.rig.neck.rotation.z += headLagRoll * 0.30;
+    this.rig.head.rotation.x += headLagPitch * 0.68;
+    this.rig.head.rotation.y += headLagYaw * 0.70;
+    this.rig.head.rotation.z += headLagRoll * 0.70;
 
-    // 3. Pointed Hylian Ears (emotion perk + adorable random idle twitches!)
+    // 2b. Sword wrist/blade elastic lag springs (drags on wind-up, whips past with overshoot on follow-through)
+    const swordPitchTarget = this.currentPose.swordInHand
+      ? THREE.MathUtils.clamp(-rightArmPitchVel * 0.026 - torsoYawVel * 0.010, -0.42, 0.42)
+      : 0;
+    const swordRollTarget = this.currentPose.swordInHand
+      ? THREE.MathUtils.clamp(-rightArmRollVel * 0.024 - torsoYawVel * 0.018, -0.38, 0.38)
+      : 0;
+    const swordLagX = THREE.MathUtils.clamp(
+      this.swordLagXSpring.update(swordPitchTarget, 24, 0.56, dt),
+      -0.46,
+      0.46
+    );
+    const swordLagZ = THREE.MathUtils.clamp(
+      this.swordLagZSpring.update(swordRollTarget, 23, 0.56, dt),
+      -0.42,
+      0.42
+    );
+
+    if (this.currentPose.swordInHand) {
+      this.rig.swordMount.rotation.x += swordLagX * 0.78;
+      this.rig.swordMount.rotation.z += swordLagZ * 0.78;
+      this.rig.rightHand.rotation.x += swordLagX * 0.22;
+      this.rig.rightHand.rotation.z += swordLagZ * 0.22;
+    }
+
+    // 3. Expanded hair ponytail (pitch [-0.65, 1.05], yaw [-0.85, 0.85], roll lag) & bangs
+    const breeze = Math.sin(elapsed * 2.7) * 0.10 + Math.sin(elapsed * 5.3) * 0.05;
+    const hairTargetPitch = THREE.MathUtils.clamp(
+      0.16 +
+        speed * 0.68 +
+        extraTurbulence * 0.30 -
+        THREE.MathUtils.clamp(pelvisVelY * 0.28 + localAccelZ * 0.014, -0.52, 0.52) +
+        breeze,
+      -0.65,
+      1.05
+    );
+    const hairTargetYaw = THREE.MathUtils.clamp(
+      -this.smoothedTurn * 0.28 - torsoYawVel * 0.045 + Math.sin(elapsed * 3.1) * (0.10 + speed * 0.15),
+      -0.85,
+      0.85
+    );
+    const hairTargetRoll = THREE.MathUtils.clamp(
+      -localAccelX * 0.015 - this.smoothedTurn * 0.14 + headLagRoll * 0.45 + Math.cos(elapsed * 2.4) * 0.06,
+      -0.55,
+      0.55
+    );
+
+    this.rig.hairTuft.rotation.x = THREE.MathUtils.clamp(
+      this.hairPitchSpring.update(hairTargetPitch, 88, 9.2, dt),
+      -0.65,
+      1.05
+    );
+    this.rig.hairTuft.rotation.y = THREE.MathUtils.clamp(
+      this.hairYawSpring.update(hairTargetYaw, 78, 8.8, dt),
+      -0.85,
+      0.85
+    );
+    this.rig.hairTuft.rotation.z = THREE.MathUtils.clamp(
+      this.hairRollSpring.update(hairTargetRoll, 82, 9.0, dt),
+      -0.55,
+      0.55
+    );
+
+    const bangBounce =
+      THREE.MathUtils.clamp(-pelvisVelY * 0.16 + localAccelX * 0.008, -0.26, 0.26) + breeze * 0.72;
+    const bangPitch = THREE.MathUtils.clamp(
+      -localAccelZ * 0.009 + speed * 0.12 + breeze * 0.45,
+      -0.22,
+      0.25
+    );
+    this.rig.bangLeft.rotation.z = THREE.MathUtils.clamp(
+      this.bangLeftSpring.update(0.05 + bangBounce + speed * 0.14 + extraTurbulence * 0.08, 115, 10.5, dt),
+      -0.38,
+      0.42
+    );
+    this.rig.bangRight.rotation.z = THREE.MathUtils.clamp(
+      this.bangRightSpring.update(-0.05 - bangBounce - speed * 0.14 - extraTurbulence * 0.08, 115, 10.5, dt),
+      -0.42,
+      0.38
+    );
+    const bangX = THREE.MathUtils.clamp(this.bangPitchSpring.update(bangPitch, 105, 10.5, dt), -0.22, 0.25);
+    this.rig.bangLeft.rotation.x = bangX;
+    this.rig.bangRight.rotation.x = bangX;
+
+    // 4. Pointed Hylian Ears (emotion perk + adorable random idle twitches!)
     const basePerk = this.currentPose.face.earPerk * 0.24;
     const twitchL = this.earTwitchSide >= 0 ? this.earTwitchAmount : 0;
     const twitchR = this.earTwitchSide <= 0 ? this.earTwitchAmount : 0;
@@ -1370,23 +1695,45 @@ export class HeroAnimator {
     this.rig.earLeft.rotation.y = -this.currentPose.face.earPerk * 0.12;
     this.rig.earRight.rotation.y = this.currentPose.face.earPerk * 0.12;
 
-    // 4. Dynamic Tunic Skirt Flaps (zero thigh clipping during full sprint/crouch/spin!)
+    // 5. Expanded Dynamic Tunic Skirt Flaps (zero thigh clipping during full sprint/crouch/spin!)
     const frontLegLift = Math.max(0, -this.currentPose.leftHip.x, -this.currentPose.rightHip.x);
     const backLegLift = Math.max(0, this.currentPose.leftHip.x, this.currentPose.rightHip.x);
-    const centrifugal = extraTurbulence * 0.28;
+    const centrifugal = extraTurbulence * 0.34 + Math.min(0.24, Math.abs(torsoYawVel) * 0.022);
+    const stopFlare = THREE.MathUtils.clamp(localAccelZ * 0.010, -0.14, 0.14);
 
     // Flap 0: Front (+Z) -> negative rotation.x swings bottom outward (+Z)
-    const f0 = -Math.min(0.85, frontLegLift * 0.72 + 0.08 + centrifugal * 0.5) - breeze * 0.25;
+    const f0 = THREE.MathUtils.clamp(
+      -Math.min(1.06, frontLegLift * 0.78 + 0.09 + centrifugal * 0.55) - breeze * 0.32 + stopFlare,
+      -1.08,
+      0.16
+    );
     // Flap 1: Back (rotated Y=PI) -> negative local rotation.x swings bottom outward (-Z)
-    const f1 = -Math.min(0.95, backLegLift * 0.75 + speed * 0.34 + 0.1 + centrifugal) + breeze * 0.35;
+    const f1 = THREE.MathUtils.clamp(
+      -Math.min(1.18, backLegLift * 0.82 + speed * 0.40 + 0.12 + centrifugal) + breeze * 0.42 - stopFlare,
+      -1.20,
+      0.16
+    );
     // Flap 2 & 3: Left & Right (rotated Y=±PI/2) -> negative local rotation.x flares bottom outward!
-    const f2 = -Math.min(0.65, 0.12 + speed * 0.18 + centrifugal * 0.9 + Math.max(0, this.currentPose.leftHip.z) * 0.8) - breeze * 0.2;
-    const f3 = -Math.min(0.65, 0.12 + speed * 0.18 + centrifugal * 0.9 + Math.max(0, -this.currentPose.rightHip.z) * 0.8) + breeze * 0.2;
+    const latFlare = THREE.MathUtils.clamp(localAccelX * 0.008, -0.14, 0.14);
+    const f2 = THREE.MathUtils.clamp(
+      -Math.min(0.84, 0.12 + speed * 0.22 + centrifugal * 0.95 + Math.max(0, this.currentPose.leftHip.z) * 0.85) -
+        breeze * 0.24 +
+        latFlare,
+      -0.85,
+      0.16
+    );
+    const f3 = THREE.MathUtils.clamp(
+      -Math.min(0.84, 0.12 + speed * 0.22 + centrifugal * 0.95 + Math.max(0, -this.currentPose.rightHip.z) * 0.85) +
+        breeze * 0.24 -
+        latFlare,
+      -0.85,
+      0.16
+    );
 
-    this.rig.tunicFlaps[0].rotation.x = this.flapSprings[0].update(f0, 120, 12, dt);
-    this.rig.tunicFlaps[1].rotation.x = this.flapSprings[1].update(f1, 110, 11, dt);
-    this.rig.tunicFlaps[2].rotation.x = this.flapSprings[2].update(f2, 115, 11, dt);
-    this.rig.tunicFlaps[3].rotation.x = this.flapSprings[3].update(f3, 115, 11, dt);
+    this.rig.tunicFlaps[0].rotation.x = THREE.MathUtils.clamp(this.flapSprings[0].update(f0, 125, 11.5, dt), -1.08, 0.16);
+    this.rig.tunicFlaps[1].rotation.x = THREE.MathUtils.clamp(this.flapSprings[1].update(f1, 115, 10.5, dt), -1.20, 0.16);
+    this.rig.tunicFlaps[2].rotation.x = THREE.MathUtils.clamp(this.flapSprings[2].update(f2, 120, 11.0, dt), -0.85, 0.16);
+    this.rig.tunicFlaps[3].rotation.x = THREE.MathUtils.clamp(this.flapSprings[3].update(f3, 120, 11.0, dt), -0.85, 0.16);
   }
 
   private updateBlink(dt: number): number {

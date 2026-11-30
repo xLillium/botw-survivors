@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { wrapAngleRad } from './SpringPhysics';
 
 export interface JointEuler {
   x: number;
@@ -168,6 +169,162 @@ function lerpEuler(a: JointEuler, b: JointEuler, t: number, out: JointEuler): vo
   out.x = a.x + (b.x - a.x) * t;
   out.y = a.y + (b.y - a.y) * t;
   out.z = a.z + (b.z - a.z) * t;
+}
+
+export interface PoseSpringOmegas {
+  body: number;
+  spine: number;
+  head: number;
+  leftArm: number;
+  rightArm: number;
+  legs: number;
+  face: number;
+}
+
+export const POSE_SPRING_SCALAR_COUNT = 92;
+
+export interface PoseSpringState {
+  readonly vel: Float64Array;
+}
+
+export function createPoseSpringState(): PoseSpringState {
+  return {
+    vel: new Float64Array(POSE_SPRING_SCALAR_COUNT),
+  };
+}
+
+export function resetPoseSpringState(state: PoseSpringState): void {
+  state.vel.fill(0);
+}
+
+function stepCritScalar(
+  currentVal: number,
+  targetVal: number,
+  vel: Float64Array,
+  idx: number,
+  omega: number,
+  safeDt: number
+): number {
+  const w = omega > 0.01 ? omega : 0.01;
+  const exp = Math.exp(-w * safeDt);
+  const dx = currentVal - targetVal;
+  const v = vel[idx];
+  const temp = (v + w * dx) * safeDt;
+  vel[idx] = (v - w * temp) * exp;
+  return targetVal + (dx + temp) * exp;
+}
+
+function stepCritAngle(
+  currentVal: number,
+  targetVal: number,
+  vel: Float64Array,
+  idx: number,
+  omega: number,
+  safeDt: number
+): number {
+  const w = omega > 0.01 ? omega : 0.01;
+  const exp = Math.exp(-w * safeDt);
+  const dx = wrapAngleRad(currentVal - targetVal);
+  const v = vel[idx];
+  const temp = (v + w * dx) * safeDt;
+  vel[idx] = (v - w * temp) * exp;
+  return wrapAngleRad(targetVal + (dx + temp) * exp);
+}
+
+function springEuler(
+  cur: JointEuler,
+  tgt: JointEuler,
+  vel: Float64Array,
+  baseIdx: number,
+  omega: number,
+  safeDt: number
+): void {
+  cur.x = stepCritScalar(cur.x, tgt.x, vel, baseIdx, omega, safeDt);
+  cur.y = stepCritScalar(cur.y, tgt.y, vel, baseIdx + 1, omega, safeDt);
+  cur.z = stepCritScalar(cur.z, tgt.z, vel, baseIdx + 2, omega, safeDt);
+}
+
+/**
+ * Zero-allocation critically-damped pose spring (zeta = 1) supporting per-group natural
+ * frequencies (omega). Preserves continuous momentum across locomotion & combat transitions.
+ */
+export function springPoseToward(
+  current: RigPose,
+  target: RigPose,
+  springState: PoseSpringState,
+  omega: number | PoseSpringOmegas,
+  dt: number
+): void {
+  const safeDt = Math.min(Math.max(dt, 0.0001), 0.05);
+  const vel = springState.vel;
+
+  const wBody = typeof omega === 'number' ? omega : omega.body;
+  const wSpine = typeof omega === 'number' ? omega : omega.spine;
+  const wHead = typeof omega === 'number' ? omega : omega.head;
+  const wLeftArm = typeof omega === 'number' ? omega : omega.leftArm;
+  const wRightArm = typeof omega === 'number' ? omega : omega.rightArm;
+  const wLegs = typeof omega === 'number' ? omega : omega.legs;
+  const wFace = typeof omega === 'number' ? omega : omega.face;
+
+  current.bodyOffset.x = stepCritScalar(current.bodyOffset.x, target.bodyOffset.x, vel, 0, wBody, safeDt);
+  current.bodyOffset.y = stepCritScalar(current.bodyOffset.y, target.bodyOffset.y, vel, 1, wBody, safeDt);
+  current.bodyOffset.z = stepCritScalar(current.bodyOffset.z, target.bodyOffset.z, vel, 2, wBody, safeDt);
+  current.bodyRot.x = stepCritScalar(current.bodyRot.x, target.bodyRot.x, vel, 3, wBody, safeDt);
+  current.bodyRot.y = stepCritAngle(current.bodyRot.y, target.bodyRot.y, vel, 4, wBody, safeDt);
+  current.bodyRot.z = stepCritScalar(current.bodyRot.z, target.bodyRot.z, vel, 5, wBody, safeDt);
+
+  current.pelvisOffset.x = stepCritScalar(current.pelvisOffset.x, target.pelvisOffset.x, vel, 6, wBody, safeDt);
+  current.pelvisOffset.y = stepCritScalar(current.pelvisOffset.y, target.pelvisOffset.y, vel, 7, wBody, safeDt);
+  current.pelvisOffset.z = stepCritScalar(current.pelvisOffset.z, target.pelvisOffset.z, vel, 8, wBody, safeDt);
+  springEuler(current.pelvis, target.pelvis, vel, 9, wBody, safeDt);
+
+  springEuler(current.spineLower, target.spineLower, vel, 12, wSpine, safeDt);
+  springEuler(current.spineUpper, target.spineUpper, vel, 15, wSpine, safeDt);
+  springEuler(current.chest, target.chest, vel, 18, wSpine, safeDt);
+
+  springEuler(current.neck, target.neck, vel, 21, wHead, safeDt);
+  springEuler(current.head, target.head, vel, 24, wHead, safeDt);
+
+  springEuler(current.leftShoulder, target.leftShoulder, vel, 27, wLeftArm, safeDt);
+  springEuler(current.leftUpperArm, target.leftUpperArm, vel, 30, wLeftArm, safeDt);
+  springEuler(current.leftForearm, target.leftForearm, vel, 33, wLeftArm, safeDt);
+  springEuler(current.leftHand, target.leftHand, vel, 36, wLeftArm, safeDt);
+
+  springEuler(current.rightShoulder, target.rightShoulder, vel, 39, wRightArm, safeDt);
+  springEuler(current.rightUpperArm, target.rightUpperArm, vel, 42, wRightArm, safeDt);
+  springEuler(current.rightForearm, target.rightForearm, vel, 45, wRightArm, safeDt);
+  springEuler(current.rightHand, target.rightHand, vel, 48, wRightArm, safeDt);
+  current.swordMount.x = stepCritAngle(current.swordMount.x, target.swordMount.x, vel, 51, wRightArm, safeDt);
+  current.swordMount.y = stepCritScalar(current.swordMount.y, target.swordMount.y, vel, 52, wRightArm, safeDt);
+  current.swordMount.z = stepCritScalar(current.swordMount.z, target.swordMount.z, vel, 53, wRightArm, safeDt);
+
+  springEuler(current.leftHip, target.leftHip, vel, 54, wLegs, safeDt);
+  springEuler(current.leftShin, target.leftShin, vel, 57, wLegs, safeDt);
+  springEuler(current.leftFoot, target.leftFoot, vel, 60, wLegs, safeDt);
+  springEuler(current.leftToe, target.leftToe, vel, 63, wLegs, safeDt);
+
+  springEuler(current.rightHip, target.rightHip, vel, 66, wLegs, safeDt);
+  springEuler(current.rightShin, target.rightShin, vel, 69, wLegs, safeDt);
+  springEuler(current.rightFoot, target.rightFoot, vel, 72, wLegs, safeDt);
+  springEuler(current.rightToe, target.rightToe, vel, 75, wLegs, safeDt);
+
+  current.face.blink = stepCritScalar(current.face.blink, target.face.blink, vel, 78, wFace * 1.6, safeDt);
+  current.face.eyeSquint = stepCritScalar(current.face.eyeSquint, target.face.eyeSquint, vel, 79, wFace, safeDt);
+  current.face.happyEyes = stepCritScalar(current.face.happyEyes, target.face.happyEyes, vel, 80, wFace, safeDt);
+  current.face.browLeftTilt = stepCritScalar(current.face.browLeftTilt, target.face.browLeftTilt, vel, 81, wFace, safeDt);
+  current.face.browRightTilt = stepCritScalar(current.face.browRightTilt, target.face.browRightTilt, vel, 82, wFace, safeDt);
+  current.face.browHeight = stepCritScalar(current.face.browHeight, target.face.browHeight, vel, 83, wFace, safeDt);
+  current.face.eyeLookX = stepCritScalar(current.face.eyeLookX, target.face.eyeLookX, vel, 84, wFace, safeDt);
+  current.face.eyeLookY = stepCritScalar(current.face.eyeLookY, target.face.eyeLookY, vel, 85, wFace, safeDt);
+  current.face.earPerk = stepCritScalar(current.face.earPerk, target.face.earPerk, vel, 86, wFace, safeDt);
+  current.face.mouth = target.face.mouth;
+
+  current.swordInHand = target.swordInHand;
+  current.bowAmount = stepCritScalar(current.bowAmount, target.bowAmount, vel, 87, wLeftArm * 1.35, safeDt);
+  current.bowDrawPull = stepCritScalar(current.bowDrawPull, target.bowDrawPull, vel, 88, wRightArm * 1.5, safeDt);
+  current.trailStrength = target.trailStrength;
+  current.swordGlow = stepCritScalar(current.swordGlow, target.swordGlow, vel, 89, wFace, safeDt);
+  current.levelUpGlow = stepCritScalar(current.levelUpGlow, target.levelUpGlow, vel, 90, wFace, safeDt);
 }
 
 /**
