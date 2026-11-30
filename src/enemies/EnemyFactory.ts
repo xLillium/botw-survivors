@@ -155,6 +155,7 @@ export interface EnemyRig {
   guardianEye?: THREE.Mesh;
   guardianLegs?: GuardianLegJoints[];
   guardianGlowMat?: THREE.MeshBasicMaterial;
+  hinoxEye?: THREE.Mesh;
   flashMeshes: FlashMeshRef[];
   ownedMaterials: THREE.Material[];
   ownedGeometries: THREE.BufferGeometry[];
@@ -765,7 +766,7 @@ function buildHinox(rig: EnemyRig, res: SharedEnemyResources): void {
     false,
   );
   // HUGE Single Vivid Gold-Violet Cyclops Eye (rotated -PI/2 around Y so texture center faces +Z)
-  addMesh(
+  rig.hinoxEye = addMesh(
     head,
     res.geos.unitSphere,
     res.mats.hinoxEye,

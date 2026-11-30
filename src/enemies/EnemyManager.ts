@@ -89,6 +89,24 @@ type GuardianAttackState =
   | 'pulse_telegraph'
   | 'pulse_recover';
 
+type MeleeAttackState = 'chase' | 'windup' | 'strike' | 'recover';
+
+// Zero-allocation scratch output for stepCritSpring()
+let _spVal = 0;
+let _spVel = 0;
+function stepCritSpring(
+  val: number,
+  vel: number,
+  target: number,
+  omega: number,
+  dt: number,
+): void {
+  const force = omega * omega * (target - val) - 2 * omega * vel;
+  const nextVel = vel + force * dt;
+  _spVel = nextVel;
+  _spVal = val + nextVel * dt;
+}
+
 interface EnemyRecord {
   instance: EnemyInstance;
   /** Articulated rig used ONLY for bosses (Hinox, Guardian); null for instanced regular enemies. */
@@ -111,6 +129,15 @@ interface EnemyRecord {
   deathColor: number;
   facingAngle: number;
   attackCooldown: number;
+  // Close-range melee attack state machine (boko, stalknight, chuchu*, keese) & Wizzrobe cast recoil
+  meleeState: MeleeAttackState;
+  meleeTimer: number;
+  meleeCooldown: number;
+  strikeHitApplied: boolean;
+  strikeDirX: number;
+  strikeDirZ: number;
+  attackPose: number;
+  castRecoilTimer: number;
   // Ease-out knockback impulse
   kbVelX: number;
   kbVelZ: number;
@@ -143,6 +170,28 @@ interface EnemyRecord {
   laserTarget: THREE.Vector3;
   laserSlot: BossLaserSlot | null;
   laserHitApplied: boolean;
+  // Critically-damped boss animation spring states (Hinox & Guardian)
+  bossStompPhase: number;
+  bossLeftArmX: number;
+  bossLeftArmXVel: number;
+  bossRightArmX: number;
+  bossRightArmXVel: number;
+  bossLeftLegX: number;
+  bossLeftLegXVel: number;
+  bossRightLegX: number;
+  bossRightLegXVel: number;
+  bossBodyPitch: number;
+  bossBodyPitchVel: number;
+  bossBodyRoll: number;
+  bossBodyRollVel: number;
+  bossBodyY: number;
+  bossBodyYVel: number;
+  bossHeadYaw: number;
+  bossHeadYawVel: number;
+  bossLegAmp: number;
+  bossLegAmpVel: number;
+  bossStaggerPitch: number;
+  bossStaggerPitchVel: number;
 }
 
 interface PooledProjectile {
@@ -738,6 +787,14 @@ export class EnemyManager implements IEnemyManager {
       deathColor: 0x38c9ff,
       facingAngle: 0,
       attackCooldown: 2,
+      meleeState: 'chase',
+      meleeTimer: 0,
+      meleeCooldown: 0,
+      strikeHitApplied: false,
+      strikeDirX: 0,
+      strikeDirZ: 1,
+      attackPose: 0,
+      castRecoilTimer: 0,
       kbVelX: 0,
       kbVelZ: 0,
       kbTimer: 1,
@@ -765,6 +822,27 @@ export class EnemyManager implements IEnemyManager {
       laserTarget: new THREE.Vector3(),
       laserSlot: null,
       laserHitApplied: false,
+      bossStompPhase: 0,
+      bossLeftArmX: 0,
+      bossLeftArmXVel: 0,
+      bossRightArmX: -0.35,
+      bossRightArmXVel: 0,
+      bossLeftLegX: 0,
+      bossLeftLegXVel: 0,
+      bossRightLegX: 0,
+      bossRightLegXVel: 0,
+      bossBodyPitch: 0.06,
+      bossBodyPitchVel: 0,
+      bossBodyRoll: 0,
+      bossBodyRollVel: 0,
+      bossBodyY: 0,
+      bossBodyYVel: 0,
+      bossHeadYaw: 0,
+      bossHeadYawVel: 0,
+      bossLegAmp: 1,
+      bossLegAmpVel: 0,
+      bossStaggerPitch: 0,
+      bossStaggerPitchVel: 0,
     };
   }
 
@@ -860,6 +938,14 @@ export class EnemyManager implements IEnemyManager {
     record.deathColor = base.deathColor;
     record.facingAngle = 0;
     record.attackCooldown = kind === 'wizzrobe' ? 1.8 + rng() * 1.4 : kind === 'hinox' ? 1.4 : 1.5;
+    record.meleeState = 'chase';
+    record.meleeTimer = 0;
+    record.meleeCooldown = 0.25 + rng() * 0.4;
+    record.strikeHitApplied = false;
+    record.strikeDirX = 0;
+    record.strikeDirZ = 1;
+    record.attackPose = 0;
+    record.castRecoilTimer = 0;
     record.kbVelX = 0;
     record.kbVelZ = 0;
     record.kbTimer = 1;
@@ -887,6 +973,27 @@ export class EnemyManager implements IEnemyManager {
     record.laserTarget.set(0, 0, 0);
     record.laserSlot = null;
     record.laserHitApplied = false;
+    record.bossStompPhase = rng() * Math.PI * 2;
+    record.bossLeftArmX = 0;
+    record.bossLeftArmXVel = 0;
+    record.bossRightArmX = -0.35;
+    record.bossRightArmXVel = 0;
+    record.bossLeftLegX = 0;
+    record.bossLeftLegXVel = 0;
+    record.bossRightLegX = 0;
+    record.bossRightLegXVel = 0;
+    record.bossBodyPitch = 0.06;
+    record.bossBodyPitchVel = 0;
+    record.bossBodyRoll = 0;
+    record.bossBodyRollVel = 0;
+    record.bossBodyY = 0;
+    record.bossBodyYVel = 0;
+    record.bossHeadYaw = 0;
+    record.bossHeadYawVel = 0;
+    record.bossLegAmp = 1;
+    record.bossLegAmpVel = 0;
+    record.bossStaggerPitch = 0;
+    record.bossStaggerPitchVel = 0;
 
     this.records.push(record);
     this.recordById.set(inst.id, record);
@@ -981,7 +1088,12 @@ export class EnemyManager implements IEnemyManager {
       }
       const kick = enemy.isBoss ? 7.5 : isCrit ? 17.5 : 13.5;
       record.staggerVel = Math.max(-24, Math.min(24, record.staggerVel + dirSign * kick));
-      if (!enemy.isBoss) {
+      if (enemy.isBoss) {
+        record.bossStaggerPitchVel = Math.max(
+          -9.5,
+          Math.min(9.5, record.bossStaggerPitchVel + dirSign * (isCrit ? 5.8 : 4.2)),
+        );
+      } else {
         record.staggerSlowTimer = 0.14;
       }
 
@@ -1187,6 +1299,7 @@ export class EnemyManager implements IEnemyManager {
         rec.deathTimer += clampedDt;
         const p = Math.min(1, rec.deathTimer / Math.max(0.01, rec.deathDuration));
         rec.moveBlend = 0;
+        rec.attackPose *= Math.exp(-12 * clampedDt);
         const omega = 18.0;
         const stagForce = -omega * omega * rec.staggerVal - 2.0 * omega * rec.staggerVel;
         rec.staggerVel += stagForce * clampedDt;
@@ -1324,16 +1437,32 @@ export class EnemyManager implements IEnemyManager {
         rec.attackCooldown -= clampedDt;
         if (rec.attackCooldown <= 0 && dist < 19) {
           rec.attackCooldown = 2.6 + rng() * 0.9;
+          rec.castRecoilTimer = 0.24;
+          rec.attackPose = -0.95;
           this.fireWizzrobeOrb(rec, playerPos);
         }
+        let targetPose = 0;
+        if (rec.castRecoilTimer > 0) {
+          rec.castRecoilTimer = Math.max(0, rec.castRecoilTimer - clampedDt);
+          targetPose = -(rec.castRecoilTimer / 0.24);
+        } else if (rec.attackCooldown < 0.55 && dist < 19) {
+          targetPose = 1 - Math.max(0, rec.attackCooldown) / 0.55;
+        }
+        rec.attackPose += (targetPose - rec.attackPose) * Math.min(1, clampedDt * 18.0);
       } else if (e.kind === 'keese') {
-        // Swooping curved flank bias for Keese swarms
-        const swoop = Math.sin(elapsed * 2.8 + rec.animPhase) * 0.45;
-        moveX = dirX - dirZ * swoop;
-        moveZ = dirZ + dirX * swoop;
-        const mLen = Math.hypot(moveX, moveZ) || 1;
-        moveX /= mLen;
-        moveZ /= mLen;
+        moveScale = this.updateMeleeAttack(rec, clampedDt, dist, dirX, dirZ, playerRadius, callbacks);
+        if (rec.meleeState === 'strike') {
+          moveX = rec.strikeDirX;
+          moveZ = rec.strikeDirZ;
+        } else {
+          // Swooping curved flank bias for Keese swarms
+          const swoop = Math.sin(elapsed * 2.8 + rec.animPhase) * 0.45;
+          moveX = dirX - dirZ * swoop;
+          moveZ = dirZ + dirX * swoop;
+          const mLen = Math.hypot(moveX, moveZ) || 1;
+          moveX /= mLen;
+          moveZ /= mLen;
+        }
       } else if (e.kind === 'hinox') {
         moveScale = this.updateHinoxAttack(rec, clampedDt, elapsed, dist, playerPos, playerRadius, callbacks);
         if (rec.hinoxState === 'charge_lunge') {
@@ -1342,6 +1471,13 @@ export class EnemyManager implements IEnemyManager {
         }
       } else if (e.kind === 'guardian') {
         moveScale = this.updateGuardianAttack(rec, clampedDt, elapsed, dist, playerPos, playerRadius, callbacks);
+      } else {
+        // Boko, Stal-Knight, and Chuchus execute telegraphed melee windup -> strike lunge -> recover
+        moveScale = this.updateMeleeAttack(rec, clampedDt, dist, dirX, dirZ, playerRadius, callbacks);
+        if (rec.meleeState === 'strike') {
+          moveX = rec.strikeDirX;
+          moveZ = rec.strikeDirZ;
+        }
       }
 
       // Soft separation from neighbors in spatial hash
@@ -1430,15 +1566,21 @@ export class EnemyManager implements IEnemyManager {
       const groundY = this.getGroundHeight(e.pos.x, e.pos.z);
       e.pos.y = groundY;
 
-      // Smoothly face player (or locked charge lane during Hinox lunge)
+      // Smoothly face player (or locked charge lane during Hinox lunge / melee strike direction)
+      const useMeleeStrikeDir =
+        rec.meleeState === 'windup' || rec.meleeState === 'strike';
       const faceDirX =
         e.kind === 'hinox' && (rec.hinoxState === 'charge_windup' || rec.hinoxState === 'charge_lunge')
           ? rec.chargeDirX
-          : dirX;
+          : useMeleeStrikeDir
+            ? rec.strikeDirX
+            : dirX;
       const faceDirZ =
         e.kind === 'hinox' && (rec.hinoxState === 'charge_windup' || rec.hinoxState === 'charge_lunge')
           ? rec.chargeDirZ
-          : dirZ;
+          : useMeleeStrikeDir
+            ? rec.strikeDirZ
+            : dirZ;
       const targetAngle = Math.atan2(faceDirX, faceDirZ);
       let angleDiff = targetAngle - rec.facingAngle;
       while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
@@ -1481,8 +1623,9 @@ export class EnemyManager implements IEnemyManager {
         this.animateBossRig(rec, clampedDt, elapsed, playerPos);
       }
 
-      // Player contact damage check
-      const hitDist = e.radius + playerRadius;
+      // Core body contact damage fallback (0.65 * hitDist for regular enemies so telegraphed melee strikes are dodgeable,
+      // while walking straight through a dense swarm still deals contact damage)
+      const hitDist = (e.radius + playerRadius) * (e.isBoss ? 1.0 : 0.65);
       if (distSq <= hitDist * hitDist) {
         callbacks.onPlayerHit(e.damage, e.pos, e.kind);
       }
@@ -1538,7 +1681,7 @@ export class EnemyManager implements IEnemyManager {
       rec.squashY,
       extraAnim,
       rec.squashXZ,
-      0,
+      rec.attackPose,
       rec.staggerVal,
       rec.blinkVal,
       rec.moveBlend,
@@ -1561,7 +1704,7 @@ export class EnemyManager implements IEnemyManager {
 
   private animateBossRig(
     rec: EnemyRecord,
-    _dt: number,
+    dt: number,
     elapsed: number,
     playerPos: THREE.Vector3,
   ): void {
@@ -1569,89 +1712,281 @@ export class EnemyManager implements IEnemyManager {
     if (!rig) return;
 
     const { animPhase, instance } = rec;
-    const t = elapsed + animPhase;
 
     if (rig.ring) {
       rig.ring.rotation.z = elapsed * 0.9;
     }
 
+    // Update boss hit-stagger pitch spring (shared for Hinox & Guardian)
+    stepCritSpring(rec.bossStaggerPitch, rec.bossStaggerPitchVel, 0, 14.0, dt);
+    rec.bossStaggerPitch = Math.max(-0.42, Math.min(0.42, _spVal));
+    rec.bossStaggerPitchVel = _spVel;
+
     if (instance.kind === 'hinox') {
-      const stompSpeed = rec.hinoxState === 'charge_lunge' ? 11.5 : 4.2;
-      const stomp = t * stompSpeed;
-      const swing = Math.sin(stomp);
-      rig.bodyGroup.position.y = Math.abs(swing) * (rec.hinoxState === 'charge_lunge' ? 0.24 : 0.16);
-      rig.bodyGroup.rotation.z = swing * 0.08;
+      const stompSpeed =
+        rec.hinoxState === 'charge_lunge'
+          ? 11.5
+          : rec.hinoxState === 'charge_windup'
+            ? 2.0
+            : rec.hinoxState === 'slam_telegraph'
+              ? 2.8
+              : 4.2;
+      rec.bossStompPhase += dt * stompSpeed;
+      const swing = Math.sin(rec.bossStompPhase);
+      const breathe = Math.sin(elapsed * 2.1 + animPhase);
+
+      let targetBodyY = Math.abs(swing) * 0.16 + breathe * 0.055;
+      let targetBodyRoll = swing * 0.08;
+      let targetBodyPitch = 0.06 + breathe * 0.03;
+      let targetLegAmp = 0.45;
+      let targetLeftArmX = -swing * 0.38;
+      let targetRightArmX = -0.35 + swing * 0.36;
+
+      if (rec.hinoxState === 'slam_telegraph') {
+        const p = Math.min(1, rec.hinoxTimer / 1.05);
+        targetLegAmp = 0.16;
+        targetBodyY = -0.10 * p + breathe * 0.04;
+        targetBodyRoll = swing * 0.03;
+        targetLeftArmX = -0.25 - p * 0.55;
+        targetRightArmX = -0.35 - p * 2.25;
+        targetBodyPitch = -p * 0.24;
+      } else if (rec.hinoxState === 'slam_recover') {
+        const p = Math.min(1, rec.hinoxTimer / 0.55);
+        targetLegAmp = 0.20;
+        targetBodyY = (p < 0.35 ? -0.14 : 0.04) + breathe * 0.04;
+        targetRightArmX = p < 0.40 ? -0.98 : -0.35;
+        targetBodyPitch = p < 0.40 ? 0.32 : 0.06;
+      } else if (rec.hinoxState === 'charge_windup') {
+        const p = Math.min(1, rec.hinoxTimer / 0.9);
+        targetLegAmp = 0.12;
+        targetBodyY = -0.14 * p + breathe * 0.03;
+        targetBodyRoll = swing * 0.03;
+        targetLeftArmX = -0.3 - p * 1.45;
+        targetRightArmX = -0.3 - p * 1.45;
+        targetBodyPitch = -0.20 * p;
+      } else if (rec.hinoxState === 'charge_lunge') {
+        targetLegAmp = 0.72;
+        targetBodyY = Math.abs(swing) * 0.24;
+        targetBodyRoll = swing * 0.09;
+        targetLeftArmX = -1.65;
+        targetRightArmX = -1.65;
+        targetBodyPitch = 0.34;
+      } else if (rec.hinoxState === 'charge_recover') {
+        const p = Math.min(1, rec.hinoxTimer / 0.52);
+        targetLegAmp = 0.22;
+        targetRightArmX = -1.15 * (1 - p) - 0.35 * p;
+        targetLeftArmX = -0.85 * (1 - p) - swing * 0.38 * p;
+        targetBodyPitch = 0.24 * (1 - p) + 0.06 * p;
+      }
+
+      stepCritSpring(rec.bossBodyY, rec.bossBodyYVel, targetBodyY, 13.0, dt);
+      rec.bossBodyY = _spVal;
+      rec.bossBodyYVel = _spVel;
+
+      stepCritSpring(rec.bossBodyRoll, rec.bossBodyRollVel, targetBodyRoll, 13.0, dt);
+      rec.bossBodyRoll = _spVal;
+      rec.bossBodyRollVel = _spVel;
+
+      stepCritSpring(rec.bossBodyPitch, rec.bossBodyPitchVel, targetBodyPitch, 14.0, dt);
+      rec.bossBodyPitch = _spVal;
+      rec.bossBodyPitchVel = _spVel;
+
+      stepCritSpring(rec.bossLeftArmX, rec.bossLeftArmXVel, targetLeftArmX, 15.0, dt);
+      rec.bossLeftArmX = _spVal;
+      rec.bossLeftArmXVel = _spVel;
+
+      stepCritSpring(rec.bossRightArmX, rec.bossRightArmXVel, targetRightArmX, 16.5, dt);
+      rec.bossRightArmX = _spVal;
+      rec.bossRightArmXVel = _spVel;
+
+      stepCritSpring(rec.bossLeftLegX, rec.bossLeftLegXVel, swing * targetLegAmp, 14.0, dt);
+      rec.bossLeftLegX = _spVal;
+      rec.bossLeftLegXVel = _spVel;
+
+      stepCritSpring(rec.bossRightLegX, rec.bossRightLegXVel, -swing * targetLegAmp, 14.0, dt);
+      rec.bossRightLegX = _spVal;
+      rec.bossRightLegXVel = _spVel;
+
+      rig.bodyGroup.position.y = rec.bossBodyY;
+      rig.bodyGroup.rotation.z = rec.bossBodyRoll;
+      rig.bodyGroup.rotation.x = rec.bossBodyPitch - rec.bossStaggerPitch;
       if (rig.leftLeg && rig.rightLeg) {
-        const legAmp = rec.hinoxState === 'charge_windup' ? 0.12 : rec.hinoxState === 'charge_lunge' ? 0.72 : 0.45;
-        rig.leftLeg.rotation.x = swing * legAmp;
-        rig.rightLeg.rotation.x = -swing * legAmp;
+        rig.leftLeg.rotation.x = rec.bossLeftLegX;
+        rig.rightLeg.rotation.x = rec.bossRightLegX;
       }
       if (rig.leftArm) {
-        if (rec.hinoxState === 'charge_windup') {
-          const p = Math.min(1, rec.hinoxTimer / 0.9);
-          rig.leftArm.rotation.x = -0.3 - p * 1.45;
-        } else if (rec.hinoxState === 'charge_lunge') {
-          rig.leftArm.rotation.x = -1.65;
-        } else {
-          rig.leftArm.rotation.x = -swing * 0.38;
-        }
+        rig.leftArm.rotation.x = rec.bossLeftArmX;
       }
       if (rig.rightArm) {
-        if (rec.hinoxState === 'slam_telegraph') {
-          const p = Math.min(1, rec.hinoxTimer / 1.05);
-          rig.rightArm.rotation.x = -0.35 - p * 2.25;
-          rig.bodyGroup.rotation.x = -p * 0.22;
-        } else if (rec.hinoxState === 'slam_recover') {
-          const p = Math.min(1, rec.hinoxTimer / 0.55);
-          rig.rightArm.rotation.x = 0.95 * (1 - p) - 0.35 * p;
-          rig.bodyGroup.rotation.x = 0.28 * (1 - p);
-        } else if (rec.hinoxState === 'charge_windup') {
-          const p = Math.min(1, rec.hinoxTimer / 0.9);
-          rig.rightArm.rotation.x = -0.3 - p * 1.45;
-          rig.bodyGroup.rotation.x = -0.18 * p;
-          rig.bodyGroup.position.y = -0.12 * p;
-        } else if (rec.hinoxState === 'charge_lunge') {
-          rig.rightArm.rotation.x = -1.65;
-          rig.bodyGroup.rotation.x = 0.32;
-        } else if (rec.hinoxState === 'charge_recover') {
-          const p = Math.min(1, rec.hinoxTimer / 0.52);
-          rig.rightArm.rotation.x = -1.2 * (1 - p) - 0.35 * p;
-          rig.bodyGroup.rotation.x = 0.24 * (1 - p);
-        } else {
-          rig.rightArm.rotation.x = -0.35 + swing * 0.36;
-          rig.bodyGroup.rotation.x = 0.06;
-        }
+        rig.rightArm.rotation.x = rec.bossRightArmX;
+      }
+      if (rig.hinoxEye) {
+        rig.hinoxEye.scale.y = 0.34 * (1 - 0.92 * rec.blinkVal);
       }
     } else if (instance.kind === 'guardian') {
       const moving = rec.guardianState === 'idle';
-      const gait = elapsed * (moving ? 6.4 : 1.5);
+      const targetLegAmp = moving ? 1.0 : 0.14;
+      stepCritSpring(rec.bossLegAmp, rec.bossLegAmpVel, targetLegAmp, 8.5, dt);
+      rec.bossLegAmp = Math.max(0.08, _spVal);
+      rec.bossLegAmpVel = _spVel;
+
+      rec.bossStompPhase += dt * (1.5 + 4.9 * rec.bossLegAmp);
+      const gait = rec.bossStompPhase;
+
+      let targetBodyY = Math.sin(gait * 2) * (0.04 + 0.08 * rec.bossLegAmp);
       if (rec.guardianState === 'pulse_telegraph') {
         const p = Math.min(1, rec.guardianTimer / 1.05);
-        rig.bodyGroup.position.y = -0.32 * p + Math.sin(elapsed * 26) * 0.03 * p;
-      } else {
-        rig.bodyGroup.position.y = Math.sin(gait * 2) * (moving ? 0.12 : 0.04);
+        targetBodyY = -0.34 * p + Math.sin(elapsed * 26) * 0.03 * p;
+      } else if (rec.guardianState === 'pulse_recover') {
+        const p = Math.min(1, rec.guardianTimer / 0.55);
+        targetBodyY = 0.12 * (1 - p);
+      } else if (rec.guardianState === 'laser_firing') {
+        const p = Math.min(1, rec.guardianTimer / 0.42);
+        targetBodyY = -0.10 * (1 - p);
       }
+
+      stepCritSpring(rec.bossBodyY, rec.bossBodyYVel, targetBodyY, 12.0, dt);
+      rec.bossBodyY = _spVal;
+      rec.bossBodyYVel = _spVel;
+
+      rig.bodyGroup.position.y = rec.bossBodyY;
+      rig.bodyGroup.rotation.x = -rec.bossStaggerPitch * 0.55;
 
       if (rig.guardianHead) {
         const dx = playerPos.x - instance.pos.x;
         const dz = playerPos.z - instance.pos.z;
         const worldAngle = Math.atan2(dx, dz);
-        rig.guardianHead.rotation.y = worldAngle - rec.facingAngle;
+        let desiredHeadYaw = worldAngle - rec.facingAngle;
+        let diff = desiredHeadYaw - rec.bossHeadYaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        desiredHeadYaw = rec.bossHeadYaw + diff;
+
+        stepCritSpring(rec.bossHeadYaw, rec.bossHeadYawVel, desiredHeadYaw, 10.5, dt);
+        rec.bossHeadYaw = _spVal;
+        rec.bossHeadYawVel = _spVel;
+        rig.guardianHead.rotation.y = rec.bossHeadYaw;
       }
 
       if (rig.guardianLegs) {
+        const amp = rec.bossLegAmp;
         for (let i = 0; i < rig.guardianLegs.length; i++) {
           const leg = rig.guardianLegs[i];
           const phase = gait + leg.phaseOffset;
           const lift = Math.max(0, Math.sin(phase));
           const sweep = Math.cos(phase);
-          const amp = moving ? 1.0 : 0.18;
           leg.hip.rotation.y = -leg.baseAngle + sweep * 0.24 * amp;
           leg.upper.rotation.z = lift * 0.32 * amp;
           leg.lower.rotation.z = -lift * 0.28 * amp;
         }
       }
     }
+  }
+
+  private updateMeleeAttack(
+    rec: EnemyRecord,
+    dt: number,
+    dist: number,
+    dirX: number,
+    dirZ: number,
+    playerRadius: number,
+    callbacks: EnemyUpdateCallbacks,
+  ): number {
+    const kind = rec.instance.kind;
+    let triggerRange = 2.3;
+    let windupDur = 0.34;
+    let strikeDur = 0.18;
+    let recoverDur = 0.30;
+    let lungeSpeedMult = 2.6;
+
+    if (kind === 'stalknight') {
+      triggerRange = 2.5;
+      windupDur = 0.38;
+      strikeDur = 0.18;
+      recoverDur = 0.32;
+      lungeSpeedMult = 2.8;
+    } else if (kind === 'chuchuBlue' || kind === 'chuchuFire' || kind === 'chuchuElectric') {
+      triggerRange = 2.4;
+      windupDur = 0.32;
+      strikeDur = 0.22;
+      recoverDur = 0.30;
+      lungeSpeedMult = 3.2;
+    } else if (kind === 'keese') {
+      triggerRange = 2.8;
+      windupDur = 0.30;
+      strikeDur = 0.20;
+      recoverDur = 0.28;
+      lungeSpeedMult = 3.1;
+    }
+
+    if (rec.meleeState === 'chase') {
+      rec.meleeCooldown = Math.max(0, rec.meleeCooldown - dt);
+      rec.attackPose += (0 - rec.attackPose) * Math.min(1, dt * 16.0);
+      if (rec.meleeCooldown <= 0 && dist < triggerRange) {
+        rec.meleeState = 'windup';
+        rec.meleeTimer = 0;
+        rec.strikeHitApplied = false;
+        rec.strikeDirX = dirX;
+        rec.strikeDirZ = dirZ;
+        return kind === 'keese' ? 0.12 : 0.08;
+      }
+      return 1.0;
+    }
+
+    if (rec.meleeState === 'windup') {
+      rec.meleeTimer += dt;
+      // Track player gently during first 0.08s, then lock strike direction so attacks are dodgeable
+      if (rec.meleeTimer < 0.08) {
+        const blend = Math.min(1, dt * 10.0);
+        const nx = rec.strikeDirX + (dirX - rec.strikeDirX) * blend;
+        const nz = rec.strikeDirZ + (dirZ - rec.strikeDirZ) * blend;
+        const len = Math.hypot(nx, nz) || 1;
+        rec.strikeDirX = nx / len;
+        rec.strikeDirZ = nz / len;
+      }
+      const p = Math.min(1, rec.meleeTimer / windupDur);
+      const targetPose = Math.sin(p * Math.PI * 0.5);
+      rec.attackPose += (targetPose - rec.attackPose) * Math.min(1, dt * 24.0);
+      if (rec.meleeTimer >= windupDur) {
+        rec.meleeState = 'strike';
+        rec.meleeTimer = 0;
+        rec.strikeHitApplied = false;
+      }
+      return kind === 'keese' ? 0.12 : 0.08;
+    }
+
+    if (rec.meleeState === 'strike') {
+      rec.meleeTimer += dt;
+      const p = Math.min(1, rec.meleeTimer / strikeDur);
+      const targetPose = p < 0.45 ? 1 - 2 * (p / 0.45) : -1.0;
+      rec.attackPose += (targetPose - rec.attackPose) * Math.min(1, dt * 36.0);
+
+      if (!rec.strikeHitApplied && p >= 0.18) {
+        const strikeReach = rec.instance.radius + playerRadius + 0.72;
+        if (dist <= strikeReach) {
+          rec.strikeHitApplied = true;
+          callbacks.onPlayerHit(rec.instance.damage, rec.instance.pos, kind);
+        }
+      }
+
+      if (rec.meleeTimer >= strikeDur) {
+        rec.meleeState = 'recover';
+        rec.meleeTimer = 0;
+      }
+      return lungeSpeedMult * (1 - p * 0.45);
+    }
+
+    // recover
+    rec.meleeTimer += dt;
+    const p = Math.min(1, rec.meleeTimer / recoverDur);
+    const targetPose = -(1 - p);
+    rec.attackPose += (targetPose - rec.attackPose) * Math.min(1, dt * 20.0);
+    if (rec.meleeTimer >= recoverDur) {
+      rec.meleeState = 'chase';
+      rec.meleeTimer = 0;
+      rec.meleeCooldown = 0.55 + rng() * 0.45;
+    }
+    return 0.18 + 0.35 * p;
   }
 
   private acquireBossDiscSlot(): BossDiscSlot | null {

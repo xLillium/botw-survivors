@@ -276,16 +276,19 @@ void applyInstancedEnemyAnim(
 	float sqXZ = max( 0.05, anim.w );
 
 	float atk = clamp( anim2.x, -1.0, 1.0 );
+	float wind = max( 0.0, atk );
+	float strike = max( 0.0, -atk );
+	float atkWeight = max( wind, strike );
 	float stagger = clamp( anim2.y, -1.0, 1.0 );
 	float moveBlend = clamp( anim2.w, 0.0, 1.0 );
 	float verticalHop = 0.0;
 	float scaleCenterY = 0.0;
 
 	if ( uAnimKind < 0.5 ) {
-		// 0: Chuchu (Blue, Fire, Electric) — 4-phase elastic hop locked to squish cycle + idle jelly breathe
+		// 0: Chuchu (Blue, Fire, Electric) — 4-phase elastic hop + windup pancake coil & pounce strike
 		float aliveAmp = clamp( extra, 0.0, 1.0 );
-		float locoAmp = aliveAmp * moveBlend;
-		float idleAmp = aliveAmp * ( 1.0 - moveBlend );
+		float locoAmp = aliveAmp * moveBlend * ( 1.0 - atkWeight );
+		float idleAmp = aliveAmp * ( 1.0 - moveBlend ) * ( 1.0 - atkWeight );
 
 		if ( partId > 5.5 && partId < 6.5 ) {
 			float orbAng = t * 4.4;
@@ -327,12 +330,16 @@ void applyInstancedEnemyAnim(
 		}
 
 		float idleBreathe = sin( t * 3.1 ) * 0.055 * idleAmp;
-		float chuchuSy = mix( 1.0 + idleBreathe, hopSy, locoAmp );
+		float baseSy = mix( 1.0 + idleBreathe, hopSy, locoAmp );
+		// Attack pose: windup squashes flat & wide into grass, strike launches into tall stretched pounce
+		float atkSy = 1.0 - wind * 0.48 + strike * 0.46;
+		float chuchuSy = mix( baseSy, atkSy, atkWeight );
 		float chuchuSxz = 1.0 / sqrt( max( 0.35, chuchuSy ) );
+		float pounceLift = strike * 0.56;
 
 		if ( partId < 5.5 ) {
 			float hT = clamp( p.y / 1.09, 0.0, 1.0 );
-			float centerH = 0.40 * smoothstep( 0.0, 0.08, hopHeight * locoAmp );
+			float centerH = 0.40 * smoothstep( 0.0, 0.08, hopHeight * locoAmp + pounceLift );
 			p.y -= centerH;
 			p.x *= chuchuSxz;
 			p.z *= chuchuSxz;
@@ -342,12 +349,14 @@ void applyInstancedEnemyAnim(
 			n.z /= max( chuchuSxz, 0.25 );
 			n.y /= max( chuchuSy, 0.25 );
 			float latShear = sin( 3.1415926 * hT ) * cos( t * 5.8 ) * 0.036 * aliveAmp;
-			p.x += latShear;
+			float windTremble = wind * sin( t * 48.0 ) * 0.048 * hT;
+			p.x += latShear + windTremble;
 		}
 
 		float roll = cos( t * 2.9 ) * 0.065 * locoAmp + sin( t * 2.1 ) * 0.025 * idleAmp;
-		p = enemyRotZ( p, roll );
-		n = enemyRotZ( n, roll );
+		float pouncePitch = -wind * 0.14 + strike * 0.36;
+		p = enemyRotZ( enemyRotX( p, pouncePitch ), roll );
+		n = enemyRotZ( enemyRotX( n, pouncePitch ), roll );
 
 		if ( abs( stagger ) > 0.01 ) {
 			p = enemyRotX( p, -stagger * 0.30 );
@@ -355,13 +364,13 @@ void applyInstancedEnemyAnim(
 			p.z -= stagger * 0.12 * clamp( p.y, 0.0, 1.0 );
 		}
 
-		verticalHop = hopHeight * locoAmp + atk * 0.0;
+		verticalHop = hopHeight * locoAmp + pounceLift;
 		scaleCenterY = 0.40 * smoothstep( 0.0, 0.08, verticalHop );
 	} else if ( uAnimKind < 1.5 ) {
-		// 1: Boko / BokoElite — energetic waddle, idle breathing & head micro-bob, directional stagger
+		// 1: Boko / BokoElite — waddle, idle breathing, overhead club windup & slam strike
 		float aliveAmp = clamp( extra, 0.0, 1.0 );
-		float locoAmp = aliveAmp * moveBlend;
-		float idleAmp = aliveAmp * ( 1.0 - moveBlend );
+		float locoAmp = aliveAmp * moveBlend * ( 1.0 - atkWeight );
+		float idleAmp = aliveAmp * ( 1.0 - moveBlend ) * ( 1.0 - atkWeight );
 		float stride = t * 9.5;
 		float swing = sin( stride ) * locoAmp;
 		float breath = sin( t * 3.0 ) * idleAmp;
@@ -369,7 +378,7 @@ void applyInstancedEnemyAnim(
 		if ( partId > 0.5 && partId < 1.5 ) {
 			vec3 piv = vec3( 0.0, 1.2, 0.12 );
 			float hz = -swing * 0.12;
-			float hx = sin( stride * 2.0 ) * 0.08 * locoAmp + cos( t * 3.0 ) * 0.055 * idleAmp - stagger * 0.26;
+			float hx = sin( stride * 2.0 ) * 0.08 * locoAmp + cos( t * 3.0 ) * 0.055 * idleAmp - wind * 0.16 + strike * 0.12 - stagger * 0.26;
 			float hy = sin( t * 1.9 ) * 0.15 * idleAmp;
 			p -= piv;
 			p = enemyRotZ( enemyRotY( enemyRotX( p, hx ), hy ), hz );
@@ -377,30 +386,31 @@ void applyInstancedEnemyAnim(
 			p += piv;
 		} else if ( partId > 1.5 && partId < 2.5 ) {
 			vec3 piv = vec3( -0.46, 0.95, 0.0 );
-			float ax = -swing * 0.75 + breath * 0.08;
-			float az = -abs( stagger ) * 0.55;
+			float ax = ( -swing * 0.75 + breath * 0.08 ) * ( 1.0 - atkWeight ) - wind * 1.15 + strike * 0.65;
+			float az = -wind * 0.24 - abs( stagger ) * 0.55;
 			p -= piv;
 			p = enemyRotZ( enemyRotX( p, ax ), az );
 			n = enemyRotZ( enemyRotX( n, ax ), az );
 			p += piv;
 		} else if ( partId > 2.5 && partId < 3.5 ) {
 			vec3 piv = vec3( 0.46, 0.95, 0.0 );
-			float ax = ( -0.55 + sin( stride + 0.6 ) * 0.65 ) * locoAmp + ( -0.35 + breath * 0.10 ) * idleAmp;
-			float az = abs( stagger ) * 0.55;
+			float baseAx = ( -0.55 + sin( stride + 0.6 ) * 0.65 ) * locoAmp + ( -0.35 + breath * 0.10 ) * idleAmp;
+			float ax = baseAx * ( 1.0 - atkWeight ) - wind * 2.75 - strike * 0.98;
+			float az = wind * 0.18 + abs( stagger ) * 0.55;
 			p -= piv;
 			p = enemyRotZ( enemyRotX( p, ax ), az );
 			n = enemyRotZ( enemyRotX( n, ax ), az );
 			p += piv;
 		} else if ( partId > 3.5 && partId < 4.5 ) {
 			vec3 piv = vec3( -0.2, 0.38, 0.0 );
-			float lx = swing * 0.72;
+			float lx = swing * 0.72 + wind * 0.18 - strike * 0.32;
 			p -= piv;
 			p = enemyRotX( p, lx );
 			n = enemyRotX( n, lx );
 			p += piv;
 		} else if ( partId > 4.5 && partId < 5.5 ) {
 			vec3 piv = vec3( 0.2, 0.38, 0.0 );
-			float rx = -swing * 0.72;
+			float rx = -swing * 0.72 - wind * 0.16 + strike * 0.36;
 			p -= piv;
 			p = enemyRotX( p, rx );
 			n = enemyRotX( n, rx );
@@ -408,22 +418,24 @@ void applyInstancedEnemyAnim(
 		}
 
 		float bRoll = swing * 0.14 + sin( t * 1.5 ) * 0.045 * idleAmp;
-		float bLean = 0.14 * locoAmp + breath * 0.045 - stagger * 0.36;
+		float bLean = 0.14 * locoAmp + breath * 0.045 - wind * 0.36 + strike * 0.44 - stagger * 0.36;
+		float bYaw = -wind * 0.26 + strike * 0.32;
 		vec3 waistPiv = vec3( 0.0, 0.32, 0.0 );
 		p -= waistPiv;
-		p = enemyRotZ( enemyRotX( p, bLean ), bRoll );
-		n = enemyRotZ( enemyRotX( n, bLean ), bRoll );
+		p = enemyRotZ( enemyRotY( enemyRotX( p, bLean ), bYaw ), bRoll );
+		n = enemyRotZ( enemyRotY( enemyRotX( n, bLean ), bYaw ), bRoll );
 		p += waistPiv;
-		verticalHop = abs( swing ) * 0.14 + ( breath * 0.5 + 0.5 ) * 0.03 * idleAmp;
+		verticalHop = abs( swing ) * 0.14 + ( breath * 0.5 + 0.5 ) * 0.03 * idleAmp + strike * 0.12 - wind * 0.06;
 	} else if ( uAnimKind < 2.5 ) {
-		// 2: Keese — hinged bat wing flap, idle hover flutter & swoop, directional stagger
+		// 2: Keese — hinged bat wing flap, rear-up windup & swooping dive strike
 		float aliveAmp = clamp( extra, 0.0, 1.0 );
-		float flapAmp = aliveAmp * mix( 0.58, 1.0, moveBlend );
+		float flapAmp = aliveAmp * mix( 0.58, 1.0, moveBlend ) * ( 1.0 - 0.55 * wind );
 		float flap = sin( t * 14.5 ) * flapAmp;
 		float stagFlare = abs( stagger ) * 0.50;
+		float wingAttackOffset = wind * 0.72 - strike * 0.38;
 		if ( partId > 6.5 && partId < 7.5 ) {
 			vec3 piv = vec3( -0.24, 0.06, -0.02 );
-			float ang = -0.1 + flap * 0.72 - stagFlare;
+			float ang = -0.1 + flap * 0.72 - wingAttackOffset - stagFlare;
 			float wingMask = smoothstep( 0.0, 0.06, max( 0.0, -p.x - 0.18 ) );
 			p -= piv;
 			p = enemyRotZ( p, ang * wingMask );
@@ -431,30 +443,30 @@ void applyInstancedEnemyAnim(
 			p += piv;
 		} else if ( partId > 7.5 && partId < 8.5 ) {
 			vec3 piv = vec3( 0.24, 0.06, -0.02 );
-			float ang = 0.1 - flap * 0.72 + stagFlare;
+			float ang = 0.1 - flap * 0.72 + wingAttackOffset + stagFlare;
 			float wingMask = smoothstep( 0.0, 0.06, max( 0.0, p.x - 0.18 ) );
 			p -= piv;
 			p = enemyRotZ( p, ang * wingMask );
 			n = enemyRotZ( n, ang * wingMask );
 			p += piv;
 		}
-		float roll = sin( t * 3.1 ) * mix( 0.10, 0.20, moveBlend ) * aliveAmp;
-		float pitch = mix( 0.06, 0.22, moveBlend ) * aliveAmp - stagger * 0.36;
+		float roll = sin( t * 3.1 ) * mix( 0.10, 0.20, moveBlend ) * aliveAmp * ( 1.0 - atkWeight );
+		float pitch = mix( 0.06, 0.22, moveBlend ) * aliveAmp * ( 1.0 - atkWeight ) - wind * 0.46 + strike * 0.56 - stagger * 0.36;
 		p = enemyRotZ( enemyRotX( p, pitch ), roll );
 		n = enemyRotZ( enemyRotX( n, pitch ), roll );
-		verticalHop = sin( t * 4.2 ) * mix( 0.20, 0.34, moveBlend ) * aliveAmp;
+		verticalHop = sin( t * 4.2 ) * mix( 0.20, 0.34, moveBlend ) * aliveAmp * ( 1.0 - atkWeight ) + wind * 0.45 - strike * 0.34;
 	} else if ( uAnimKind < 3.5 ) {
-		// 3: Stal-Knight — clacky skull rattle, idle guard breathe, marching legs, stagger
+		// 3: Stal-Knight — skull rattle, sword drawn back + shield up windup & sweeping cleave strike
 		float aliveAmp = clamp( extra, 0.0, 1.0 );
-		float locoAmp = aliveAmp * moveBlend;
-		float idleAmp = aliveAmp * ( 1.0 - moveBlend );
+		float locoAmp = aliveAmp * moveBlend * ( 1.0 - atkWeight );
+		float idleAmp = aliveAmp * ( 1.0 - moveBlend ) * ( 1.0 - atkWeight );
 		float march = t * 7.2;
 		float swing = sin( march ) * locoAmp;
 		float idleBreath = sin( t * 2.5 ) * idleAmp;
 
 		if ( partId > 0.5 && partId < 1.5 ) {
 			vec3 piv = vec3( 0.0, 1.4, 0.02 );
-			float hy = sin( t * 3.4 ) * 0.16 * locoAmp + sin( t * 2.0 ) * 0.20 * idleAmp;
+			float hy = sin( t * 3.4 ) * 0.16 * locoAmp + sin( t * 2.0 ) * 0.20 * idleAmp + wind * 0.24 - strike * 0.20;
 			float hz = sin( march * 2.0 ) * 0.09 * locoAmp + sin( t * 5.0 ) * 0.04 * idleAmp;
 			float hx = cos( t * 2.5 ) * 0.05 * idleAmp - stagger * 0.28;
 			p -= piv;
@@ -463,30 +475,33 @@ void applyInstancedEnemyAnim(
 			p += piv;
 		} else if ( partId > 1.5 && partId < 2.5 ) {
 			vec3 piv = vec3( -0.34, 1.12, 0.0 );
-			float ax = ( -0.25 + swing * 0.22 ) * locoAmp + ( -0.22 + idleBreath * 0.07 ) * idleAmp;
-			float az = -abs( stagger ) * 0.52;
+			float baseAx = ( -0.25 + swing * 0.22 ) * locoAmp + ( -0.22 + idleBreath * 0.07 ) * idleAmp;
+			float ax = baseAx * ( 1.0 - atkWeight ) - wind * 1.32 + strike * 0.42;
+			float az = wind * 0.22 - abs( stagger ) * 0.52;
 			p -= piv;
 			p = enemyRotZ( enemyRotX( p, ax ), az );
 			n = enemyRotZ( enemyRotX( n, ax ), az );
 			p += piv;
 		} else if ( partId > 2.5 && partId < 3.5 ) {
 			vec3 piv = vec3( 0.34, 1.12, 0.0 );
-			float ax = ( -0.28 - swing * 0.55 ) * locoAmp + ( -0.25 - idleBreath * 0.08 ) * idleAmp;
-			float az = abs( stagger ) * 0.52;
+			float baseAx = ( -0.28 - swing * 0.55 ) * locoAmp + ( -0.25 - idleBreath * 0.08 ) * idleAmp;
+			float ax = baseAx * ( 1.0 - atkWeight ) - wind * 2.15 - strike * 1.12;
+			float ay = -wind * 0.45 + strike * 0.72;
+			float az = wind * 0.52 - strike * 0.34 + abs( stagger ) * 0.52;
 			p -= piv;
-			p = enemyRotZ( enemyRotX( p, ax ), az );
-			n = enemyRotZ( enemyRotX( n, ax ), az );
+			p = enemyRotZ( enemyRotY( enemyRotX( p, ax ), ay ), az );
+			n = enemyRotZ( enemyRotY( enemyRotX( n, ax ), ay ), az );
 			p += piv;
 		} else if ( partId > 3.5 && partId < 4.5 ) {
 			vec3 piv = vec3( -0.14, 0.52, 0.0 );
-			float lx = swing * 0.62;
+			float lx = swing * 0.62 - wind * 0.14 + strike * 0.28;
 			p -= piv;
 			p = enemyRotX( p, lx );
 			n = enemyRotX( n, lx );
 			p += piv;
 		} else if ( partId > 4.5 && partId < 5.5 ) {
 			vec3 piv = vec3( 0.14, 0.52, 0.0 );
-			float rx = -swing * 0.62;
+			float rx = -swing * 0.62 + wind * 0.18 - strike * 0.32;
 			p -= piv;
 			p = enemyRotX( p, rx );
 			n = enemyRotX( n, rx );
@@ -494,42 +509,43 @@ void applyInstancedEnemyAnim(
 		}
 
 		float bRoll = swing * 0.07 + sin( t * 1.25 ) * 0.03 * idleAmp;
-		float bLean = 0.05 * locoAmp + idleBreath * 0.035 - stagger * 0.36;
+		float bLean = 0.05 * locoAmp + idleBreath * 0.035 - wind * 0.22 + strike * 0.36 - stagger * 0.36;
+		float bYaw = -wind * 0.48 + strike * 0.44;
 		vec3 waistPiv = vec3( 0.0, 0.35, 0.0 );
 		p -= waistPiv;
-		p = enemyRotZ( enemyRotX( p, bLean ), bRoll );
-		n = enemyRotZ( enemyRotX( n, bLean ), bRoll );
+		p = enemyRotZ( enemyRotY( enemyRotX( p, bLean ), bYaw ), bRoll );
+		n = enemyRotZ( enemyRotY( enemyRotX( n, bLean ), bYaw ), bRoll );
 		p += waistPiv;
 		verticalHop = abs( swing ) * 0.08 + ( idleBreath * 0.5 + 0.5 ) * 0.025 * idleAmp;
 	} else {
-		// 4: Wizzrobe — hovering prance, swaying sleeves, spinning & charging staff orb, stagger
+		// 4: Wizzrobe — hovering prance, staff-raise + sleeve-flare cast anticipation & recoil snap
 		float aliveAmp = extra < -0.5 ? 0.0 : 1.0;
 		float castCharge = clamp( extra, 0.0, 1.0 );
 		float pranceScale = mix( 0.55, 1.0, moveBlend );
+		float wizzLeftAx = sin( t * 4.2 ) * 0.35 * aliveAmp * ( 1.0 - atkWeight ) - wind * 1.25 + strike * 0.45;
+		float wizzLeftAz = -wind * 0.56 - strike * 0.32 - abs( stagger ) * 0.52;
+		float wizzRightAx = ( -0.35 + cos( t * 4.2 ) * 0.35 ) * aliveAmp * ( 1.0 - atkWeight ) - wind * 1.78 - strike * 0.88;
+		float wizzRightAz = wind * 0.26 + strike * 0.32 + abs( stagger ) * 0.52;
 
 		if ( partId > 0.5 && partId < 1.5 ) {
 			vec3 piv = vec3( 0.0, 1.32, 0.02 );
 			float hz = -sin( t * 2.8 ) * 0.14 * aliveAmp * pranceScale;
-			float hx = -stagger * 0.26;
+			float hx = -wind * 0.16 + strike * 0.18 - stagger * 0.26;
 			p -= piv;
 			p = enemyRotZ( enemyRotX( p, hx ), hz );
 			n = enemyRotZ( enemyRotX( n, hx ), hz );
 			p += piv;
 		} else if ( partId > 1.5 && partId < 2.5 ) {
 			vec3 piv = vec3( -0.34, 0.96, 0.04 );
-			float ax = sin( t * 4.2 ) * 0.35 * aliveAmp;
-			float az = -abs( stagger ) * 0.52;
 			p -= piv;
-			p = enemyRotZ( enemyRotX( p, ax ), az );
-			n = enemyRotZ( enemyRotX( n, ax ), az );
+			p = enemyRotZ( enemyRotX( p, wizzLeftAx ), wizzLeftAz );
+			n = enemyRotZ( enemyRotX( n, wizzLeftAx ), wizzLeftAz );
 			p += piv;
 		} else if ( partId > 2.5 && partId < 3.5 ) {
 			vec3 piv = vec3( 0.34, 0.96, 0.04 );
-			float ax = ( -0.35 + cos( t * 4.2 ) * 0.35 ) * aliveAmp;
-			float az = abs( stagger ) * 0.52;
 			p -= piv;
-			p = enemyRotZ( enemyRotX( p, ax ), az );
-			n = enemyRotZ( enemyRotX( n, ax ), az );
+			p = enemyRotZ( enemyRotX( p, wizzRightAx ), wizzRightAz );
+			n = enemyRotZ( enemyRotX( n, wizzRightAx ), wizzRightAz );
 			p += piv;
 		} else if ( partId > 5.5 && partId < 6.5 ) {
 			// Spinning glowing arcane staff orb with imminent cast-charge swell
@@ -538,21 +554,19 @@ void applyInstancedEnemyAnim(
 			p = enemyRotY( p, t * 4.8 ) * pulse;
 			n = enemyRotY( n, t * 4.8 );
 			p += uOrbCenter;
-			// Ride along with right arm / staff pivot
+			// Ride along with right arm / staff pivot identically
 			vec3 piv = vec3( 0.34, 0.96, 0.04 );
-			float ax = ( -0.35 + cos( t * 4.2 ) * 0.35 ) * aliveAmp;
-			float az = abs( stagger ) * 0.52;
 			p -= piv;
-			p = enemyRotZ( enemyRotX( p, ax ), az );
-			n = enemyRotZ( enemyRotX( n, ax ), az );
+			p = enemyRotZ( enemyRotX( p, wizzRightAx ), wizzRightAz );
+			n = enemyRotZ( enemyRotX( n, wizzRightAx ), wizzRightAz );
 			p += piv;
 		}
 
-		float roll = sin( t * 2.8 ) * 0.16 * aliveAmp * pranceScale;
-		float pitch = ( 0.12 * pranceScale + cos( t * 3.6 ) * 0.06 ) * aliveAmp - stagger * 0.34;
+		float roll = sin( t * 2.8 ) * 0.16 * aliveAmp * pranceScale * ( 1.0 - 0.6 * atkWeight );
+		float pitch = ( 0.12 * pranceScale + cos( t * 3.6 ) * 0.06 ) * aliveAmp * ( 1.0 - atkWeight ) - wind * 0.24 + strike * 0.28 - stagger * 0.34;
 		p = enemyRotZ( enemyRotX( p, pitch ), roll );
 		n = enemyRotZ( enemyRotX( n, pitch ), roll );
-		verticalHop = sin( t * 3.6 ) * mix( 0.20, 0.34, moveBlend ) * aliveAmp;
+		verticalHop = sin( t * 3.6 ) * mix( 0.20, 0.34, moveBlend ) * aliveAmp + wind * 0.22 - strike * 0.10;
 	}
 
 	// Elastic impact squash-and-stretch & death anticipation swell around mesh center BEFORE hop offset
