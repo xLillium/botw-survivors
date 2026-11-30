@@ -97,6 +97,15 @@ interface EnemyRecord {
   bucketId: InstancedEnemyBucketId | null;
   baseScale: number;
   animPhase: number;
+  animSpeedScale: number;
+  animClock: number;
+  blinkTimer: number;
+  blinkProgress: number;
+  blinkVal: number;
+  staggerVal: number;
+  staggerVel: number;
+  staggerSlowTimer: number;
+  moveBlend: number;
   hoverHeight: number;
   knockbackResist: number;
   deathColor: number;
@@ -715,6 +724,15 @@ export class EnemyManager implements IEnemyManager {
       bucketId: null,
       baseScale: 1,
       animPhase: 0,
+      animSpeedScale: 1,
+      animClock: 0,
+      blinkTimer: 2.5,
+      blinkProgress: -1,
+      blinkVal: 0,
+      staggerVal: 0,
+      staggerVel: 0,
+      staggerSlowTimer: 0,
+      moveBlend: 1,
       hoverHeight: 0,
       knockbackResist: 0,
       deathColor: 0x38c9ff,
@@ -731,7 +749,7 @@ export class EnemyManager implements IEnemyManager {
       squashXZ: 1,
       dying: false,
       deathTimer: 0,
-      deathDuration: 0.1,
+      deathDuration: 0.17,
       deathLiftY: 0,
       hinoxState: 'idle',
       hinoxNextAttack: 'slam',
@@ -828,6 +846,15 @@ export class EnemyManager implements IEnemyManager {
     record.bucketId = bucketId;
     record.baseScale = baseScale;
     record.animPhase = rng() * Math.PI * 2;
+    record.animSpeedScale = 0.86 + rng() * 0.30;
+    record.animClock = rng() * 37.0;
+    record.blinkTimer = 0.8 + rng() * 4.0;
+    record.blinkProgress = -1;
+    record.blinkVal = 0;
+    record.staggerVal = 0;
+    record.staggerVel = 0;
+    record.staggerSlowTimer = 0;
+    record.moveBlend = 1;
     record.hoverHeight = base.hoverHeight;
     record.knockbackResist = isElite ? Math.min(0.65, base.knockbackResist + 0.25) : base.knockbackResist;
     record.deathColor = base.deathColor;
@@ -844,7 +871,7 @@ export class EnemyManager implements IEnemyManager {
     record.squashXZ = 1;
     record.dying = false;
     record.deathTimer = 0;
-    record.deathDuration = 0.1;
+    record.deathDuration = isBoss ? 0.22 : 0.17;
     record.deathLiftY = 0;
     record.hinoxState = 'idle';
     record.hinoxNextAttack = 'slam';
@@ -941,6 +968,23 @@ export class EnemyManager implements IEnemyManager {
       record.squashDuration = 0.16;
       record.squashIntensity = enemy.isBoss ? 0.48 : isCrit ? 1.18 : 1.0;
 
+      // Directional stagger spring kick + brief 0.14s movement stagger slowdown
+      const fwdX = Math.sin(record.facingAngle);
+      const fwdZ = Math.cos(record.facingAngle);
+      let dirSign = 0.85;
+      if (knockbackDir) {
+        const kLenSq = knockbackDir.x * knockbackDir.x + knockbackDir.z * knockbackDir.z;
+        if (kLenSq > 0.0001) {
+          const dot = (knockbackDir.x * fwdX + knockbackDir.z * fwdZ) / Math.sqrt(kLenSq);
+          dirSign = -dot;
+        }
+      }
+      const kick = enemy.isBoss ? 7.5 : isCrit ? 17.5 : 13.5;
+      record.staggerVel = Math.max(-24, Math.min(24, record.staggerVel + dirSign * kick));
+      if (!enemy.isBoss) {
+        record.staggerSlowTimer = 0.14;
+      }
+
       // Ease-out knockback impulse respecting boss/elite knockback resistance
       if (knockbackDir && knockbackForce > 0) {
         const effForce = knockbackForce * (1 - record.knockbackResist);
@@ -977,10 +1021,10 @@ export class EnemyManager implements IEnemyManager {
       this.aliveCount = Math.max(0, this.aliveCount - 1);
       killed = true;
       if (record && !record.dying) {
-        // Begin death anticipation phase (~0.10-0.12s swell/squash-up + bright flash recoil -> pop!)
+        // Begin death anticipation phase (~0.17s swell/squash-up + bright flash recoil -> pop!)
         record.dying = true;
         record.deathTimer = 0;
-        record.deathDuration = enemy.isBoss ? 0.12 : 0.10;
+        record.deathDuration = enemy.isBoss ? 0.22 : 0.17;
         record.deathLiftY = 0;
         enemy.hitFlash = 0.16;
         if (enemy.kind === 'hinox') {
@@ -1138,10 +1182,15 @@ export class EnemyManager implements IEnemyManager {
       const rec = this.records[i];
       const e = rec.instance;
 
-      // Death anticipation (~0.10-0.12s swell/squash-up + bright flash recoil) -> POP -> particles + puff ring + Chuchu jelly splat
+      // Death anticipation (~0.17s swell/squash-up + bright flash recoil) -> POP -> particles + puff ring + Chuchu jelly splat
       if (rec.dying) {
         rec.deathTimer += clampedDt;
         const p = Math.min(1, rec.deathTimer / Math.max(0.01, rec.deathDuration));
+        rec.moveBlend = 0;
+        const omega = 18.0;
+        const stagForce = -omega * omega * rec.staggerVal - 2.0 * omega * rec.staggerVel;
+        rec.staggerVel += stagForce * clampedDt;
+        rec.staggerVal = Math.max(-1.1, Math.min(1.1, rec.staggerVal + rec.staggerVel * clampedDt));
 
         // Gentle recoil slide during anticipation
         if (rec.kbTimer < rec.kbDuration) {
@@ -1219,6 +1268,36 @@ export class EnemyManager implements IEnemyManager {
         maxHinoxFlash = Math.max(maxHinoxFlash, Math.min(1, e.hitFlash / 0.08));
       } else if (e.kind === 'guardian' && e.hitFlash > 0) {
         maxGuardianFlash = Math.max(maxGuardianFlash, Math.min(1, e.hitFlash / 0.08));
+      }
+
+      // Per-enemy independent eye blink (every 2.0..5.2s, 0.13s duration)
+      if (rec.blinkProgress >= 0) {
+        rec.blinkProgress += clampedDt / 0.13;
+        if (rec.blinkProgress >= 1) {
+          rec.blinkProgress = -1;
+          rec.blinkVal = 0;
+          rec.blinkTimer = 2.0 + rng() * 3.2;
+        } else {
+          const bp = rec.blinkProgress;
+          rec.blinkVal = bp < 0.38 ? bp / 0.38 : 1 - (bp - 0.38) / 0.62;
+        }
+      } else {
+        rec.blinkTimer -= clampedDt;
+        if (rec.blinkTimer <= 0) {
+          rec.blinkProgress = 0;
+        }
+      }
+
+      // Critically-damped directional hit-stagger spring (omega = 18.0)
+      if (rec.staggerVal !== 0 || rec.staggerVel !== 0) {
+        const omega = 18.0;
+        const force = -omega * omega * rec.staggerVal - 2.0 * omega * rec.staggerVel;
+        rec.staggerVel += force * clampedDt;
+        rec.staggerVal = Math.max(-1.1, Math.min(1.1, rec.staggerVal + rec.staggerVel * clampedDt));
+        if (Math.abs(rec.staggerVal) < 0.002 && Math.abs(rec.staggerVel) < 0.01) {
+          rec.staggerVal = 0;
+          rec.staggerVel = 0;
+        }
       }
 
       const toPlayerX = playerPos.x - e.pos.x;
@@ -1307,7 +1386,14 @@ export class EnemyManager implements IEnemyManager {
         rec.kbVelZ = 0;
       }
 
+      if (rec.staggerSlowTimer > 0) {
+        rec.staggerSlowTimer = Math.max(0, rec.staggerSlowTimer - clampedDt);
+        moveScale *= 0.28;
+      }
+
       // Integrate velocity + eased knockback
+      const prevX = e.pos.x;
+      const prevZ = e.pos.z;
       const vx = moveX * e.speed * moveScale + sepX + e.knockback.x;
       const vz = moveZ * e.speed * moveScale + sepZ + e.knockback.z;
       e.vel.set(vx, 0, vz);
@@ -1330,6 +1416,15 @@ export class EnemyManager implements IEnemyManager {
           }
         }
       }
+
+      // Smooth moveBlend from actual obstacle-resolved movement speed (excluding knockback slide)
+      // and advance per-enemy animClock (0.35 idle breathing -> 1.0 full stride) so clumped enemies never treadmill
+      const moveDispX = e.pos.x - prevX - e.knockback.x * clampedDt;
+      const moveDispZ = e.pos.z - prevZ - e.knockback.z * clampedDt;
+      const actualMoveSpeed = clampedDt > 1e-5 ? Math.hypot(moveDispX, moveDispZ) / clampedDt : 0;
+      const targetMoveBlend = e.speed > 0.05 ? Math.min(1, actualMoveSpeed / (e.speed * 0.85)) : 0;
+      rec.moveBlend += (targetMoveBlend - rec.moveBlend) * Math.min(1, clampedDt * 12.0);
+      rec.animClock += clampedDt * rec.animSpeedScale * (0.35 + 0.65 * rec.moveBlend);
 
       // Clamp to terrain height
       const groundY = this.getGroundHeight(e.pos.x, e.pos.z);
@@ -1415,7 +1510,7 @@ export class EnemyManager implements IEnemyManager {
     if (bucketId === null) return;
 
     const e = rec.instance;
-    const animT = elapsed + rec.animPhase;
+    const animT = rec.animClock;
     const flash = rec.dying ? 0.82 : e.hitFlash > 0 ? Math.min(1, e.hitFlash / 0.075) : 0.0;
 
     let extraAnim: number;
@@ -1443,13 +1538,17 @@ export class EnemyManager implements IEnemyManager {
       rec.squashY,
       extraAnim,
       rec.squashXZ,
+      0,
+      rec.staggerVal,
+      rec.blinkVal,
+      rec.moveBlend,
     );
 
     // Contact shadow disc (Keese shadow subtly shrinks as it hovers higher)
     const baseStats = ENEMY_BASE_STATS[e.kind];
     let shadowRadius = baseStats.radius * (e.isElite ? 1.32 : 1.18);
     if (e.kind === 'keese') {
-      const hover = rec.hoverHeight + Math.sin(animT * 4.2) * 0.34;
+      const hover = rec.hoverHeight + Math.sin(animT * 4.2) * (0.20 + 0.14 * rec.moveBlend);
       shadowRadius = Math.max(0.38, e.radius * 1.18 * (1.2 - hover * 0.22));
     }
     this.instanced.pushShadow(e.pos.x, e.pos.y, e.pos.z, shadowRadius);

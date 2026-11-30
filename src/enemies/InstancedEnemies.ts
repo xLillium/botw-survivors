@@ -225,13 +225,16 @@ const WIZZ_ORB_CAP = 48;
  * Shared GLSL procedural vertex animation function run identically by BOTH
  * Body and Eyes InstancedMeshes so eyes/orbs never detach from bodies.
  *
- * aPartInfo.x = partId (0=body, 1=head, 2=leftArm, 3=rightArm, 4=leftLeg, 5=rightLeg,
- *                       6=orbitDecor / staffOrb, 7=leftWing, 8=rightWing)
- * aAnim = vec4(animT, squashY, extraAmpOrCharge, squashXZ)
+ * aPartInfo = vec4(partId, bonePreserve, selfEmissiveOrRole, eyeCenterY)
+ *   partId: 0=body, 1=head, 2=leftArm, 3=rightArm, 4=leftLeg, 5=rightLeg,
+ *           6=orbitDecor / staffOrb, 7=leftWing, 8=rightWing
+ * aAnim  = vec4(animT, squashY, extraAmpOrCharge, squashXZ)
+ * aAnim2 = vec4(attackPose, staggerTilt, blinkAmount, moveBlend)
  */
 const ENEMY_ANIM_GLSL = /* glsl */ `
 attribute vec4 aPartInfo;
 attribute vec4 aAnim;
+attribute vec4 aAnim2;
 attribute float aFlash;
 
 uniform float uAnimKind;
@@ -260,6 +263,7 @@ void applyInstancedEnemyAnim(
 	in vec3 inNorm,
 	in vec4 partInfo,
 	in vec4 anim,
+	in vec4 anim2,
 	out vec3 outPos,
 	out vec3 outNorm
 ) {
@@ -271,67 +275,121 @@ void applyInstancedEnemyAnim(
 	float extra = anim.z;
 	float sqXZ = max( 0.05, anim.w );
 
+	float atk = clamp( anim2.x, -1.0, 1.0 );
+	float stagger = clamp( anim2.y, -1.0, 1.0 );
+	float moveBlend = clamp( anim2.w, 0.0, 1.0 );
+	float verticalHop = 0.0;
+	float scaleCenterY = 0.0;
+
 	if ( uAnimKind < 0.5 ) {
-		// 0: Chuchu (Blue, Fire, Electric) — volume-conserving gelatin_bulge(t) wobble + asymmetric elastic pulse
-		// Adapted from materials/lib/04_jelly.glsl (L257-262) & fungi_marine/lib/06_translucent_moon_jellyfish_bell.glsl (L73-75)
-		float amp = clamp( extra, 0.0, 1.0 );
+		// 0: Chuchu (Blue, Fire, Electric) — 4-phase elastic hop locked to squish cycle + idle jelly breathe
+		float aliveAmp = clamp( extra, 0.0, 1.0 );
+		float locoAmp = aliveAmp * moveBlend;
+		float idleAmp = aliveAmp * ( 1.0 - moveBlend );
+
 		if ( partId > 5.5 && partId < 6.5 ) {
 			float orbAng = t * 4.4;
 			p = enemyRotY( p, orbAng );
 			n = enemyRotY( n, orbAng );
-			p.y += sin( t * 4.5 ) * 0.08 * amp;
+			p.y += sin( t * 4.5 ) * 0.08 * aliveAmp;
+		}
+
+		// Single locked hop cycle u in [0, 1):
+		// 0.00..0.18 crouch squash -> 0.18..0.62 stretch launch & parabolic arc
+		// -> 0.62..0.76 landing pancake squash -> 0.76..1.00 damped gelatin wobble settle
+		float u = fract( t * 0.92 );
+		float hopSy = 1.0;
+		float hopHeight = 0.0;
+		if ( u < 0.18 ) {
+			float q = u / 0.18;
+			hopSy = mix( 1.0, 0.70, sin( q * 1.5707963 ) );
+		} else if ( u < 0.24 ) {
+			float q = ( u - 0.18 ) / 0.06;
+			hopSy = mix( 0.70, 1.28, smoothstep( 0.0, 1.0, q ) );
+			float airT = max( 0.0, ( u - 0.20 ) / 0.42 );
+			hopHeight = 4.0 * airT * ( 1.0 - airT ) * 0.66;
+		} else if ( u < 0.62 ) {
+			float airT = ( u - 0.20 ) / 0.42;
+			hopHeight = 4.0 * airT * ( 1.0 - airT ) * 0.66;
+			float q = ( u - 0.24 ) / 0.38;
+			float apex = sin( q * 3.1415926 );
+			hopSy = mix( 1.28, 1.15, q ) - apex * 0.24;
+		} else if ( u < 0.76 ) {
+			float q = ( u - 0.62 ) / 0.14;
+			if ( q < 0.42 ) {
+				hopSy = mix( 1.15, 0.66, sin( ( q / 0.42 ) * 1.5707963 ) );
+			} else {
+				hopSy = mix( 0.66, 1.0, smoothstep( 0.0, 1.0, ( q - 0.42 ) / 0.58 ) );
+			}
 		} else {
-			float ph = t * 5.6;
-			float asymPulse = sin( ph - 0.38 * sin( ph ) );
+			float q = ( u - 0.76 ) / 0.24;
+			hopSy = 1.0 + exp( -q * 4.2 ) * sin( q * 9.424778 ) * 0.15;
+		}
+
+		float idleBreathe = sin( t * 3.1 ) * 0.055 * idleAmp;
+		float chuchuSy = mix( 1.0 + idleBreathe, hopSy, locoAmp );
+		float chuchuSxz = 1.0 / sqrt( max( 0.35, chuchuSy ) );
+
+		if ( partId < 5.5 ) {
 			float hT = clamp( p.y / 1.09, 0.0, 1.0 );
-			float slump = clamp( ( 0.14 + 0.15 * asymPulse ) * amp, 0.0, 0.29 );
-			float c = 1.0 - 0.5 * slump;
-			float beta = ( 1.0 / c - 1.0 ) / 1.17;
-			float wBulge = ( 1.0 - hT ) * ( 1.0 - hT ) * ( 1.0 + 6.0 * hT ) / 1.42;
-			float radScale = 1.0 + beta * wBulge;
-			p.x *= radScale;
-			p.z *= radScale;
-			p.y *= c;
-			n.x /= max( radScale, 0.2 );
-			n.z /= max( radScale, 0.2 );
-			n.y /= max( c, 0.2 );
-			// Gentle lateral gelatin wobble wave peaking mid-belly
-			float latShear = sin( 3.1415926 * hT ) * cos( t * 6.8 ) * 0.042 * amp;
+			float centerH = 0.40 * smoothstep( 0.0, 0.08, hopHeight * locoAmp );
+			p.y -= centerH;
+			p.x *= chuchuSxz;
+			p.z *= chuchuSxz;
+			p.y *= chuchuSy;
+			p.y += centerH;
+			n.x /= max( chuchuSxz, 0.25 );
+			n.z /= max( chuchuSxz, 0.25 );
+			n.y /= max( chuchuSy, 0.25 );
+			float latShear = sin( 3.1415926 * hT ) * cos( t * 5.8 ) * 0.036 * aliveAmp;
 			p.x += latShear;
 		}
-		float hopWave = sin( t * 5.8 );
-		float hopLift = max( 0.0, hopWave ) * amp;
-		float roll = cos( t * 2.9 ) * 0.075 * amp;
+
+		float roll = cos( t * 2.9 ) * 0.065 * locoAmp + sin( t * 2.1 ) * 0.025 * idleAmp;
 		p = enemyRotZ( p, roll );
 		n = enemyRotZ( n, roll );
-		p.y += hopLift * 0.54;
+
+		if ( abs( stagger ) > 0.01 ) {
+			p = enemyRotX( p, -stagger * 0.30 );
+			n = enemyRotX( n, -stagger * 0.30 );
+			p.z -= stagger * 0.12 * clamp( p.y, 0.0, 1.0 );
+		}
+
+		verticalHop = hopHeight * locoAmp + atk * 0.0;
+		scaleCenterY = 0.40 * smoothstep( 0.0, 0.08, verticalHop );
 	} else if ( uAnimKind < 1.5 ) {
-		// 1: Boko / BokoElite — energetic waddle, forward charge lean, club shake, leg stride
-		float amp = clamp( extra, 0.0, 1.0 );
+		// 1: Boko / BokoElite — energetic waddle, idle breathing & head micro-bob, directional stagger
+		float aliveAmp = clamp( extra, 0.0, 1.0 );
+		float locoAmp = aliveAmp * moveBlend;
+		float idleAmp = aliveAmp * ( 1.0 - moveBlend );
 		float stride = t * 9.5;
-		float swing = sin( stride ) * amp;
+		float swing = sin( stride ) * locoAmp;
+		float breath = sin( t * 3.0 ) * idleAmp;
 
 		if ( partId > 0.5 && partId < 1.5 ) {
 			vec3 piv = vec3( 0.0, 1.2, 0.12 );
 			float hz = -swing * 0.12;
-			float hx = sin( stride * 2.0 ) * 0.08 * amp;
+			float hx = sin( stride * 2.0 ) * 0.08 * locoAmp + cos( t * 3.0 ) * 0.055 * idleAmp - stagger * 0.26;
+			float hy = sin( t * 1.9 ) * 0.15 * idleAmp;
 			p -= piv;
-			p = enemyRotZ( enemyRotX( p, hx ), hz );
-			n = enemyRotZ( enemyRotX( n, hx ), hz );
+			p = enemyRotZ( enemyRotY( enemyRotX( p, hx ), hy ), hz );
+			n = enemyRotZ( enemyRotY( enemyRotX( n, hx ), hy ), hz );
 			p += piv;
 		} else if ( partId > 1.5 && partId < 2.5 ) {
 			vec3 piv = vec3( -0.46, 0.95, 0.0 );
-			float ax = -swing * 0.75;
+			float ax = -swing * 0.75 + breath * 0.08;
+			float az = -abs( stagger ) * 0.55;
 			p -= piv;
-			p = enemyRotX( p, ax );
-			n = enemyRotX( n, ax );
+			p = enemyRotZ( enemyRotX( p, ax ), az );
+			n = enemyRotZ( enemyRotX( n, ax ), az );
 			p += piv;
 		} else if ( partId > 2.5 && partId < 3.5 ) {
 			vec3 piv = vec3( 0.46, 0.95, 0.0 );
-			float ax = ( -0.55 + sin( stride + 0.6 ) * 0.65 ) * amp;
+			float ax = ( -0.55 + sin( stride + 0.6 ) * 0.65 ) * locoAmp + ( -0.35 + breath * 0.10 ) * idleAmp;
+			float az = abs( stagger ) * 0.55;
 			p -= piv;
-			p = enemyRotX( p, ax );
-			n = enemyRotX( n, ax );
+			p = enemyRotZ( enemyRotX( p, ax ), az );
+			n = enemyRotZ( enemyRotX( n, ax ), az );
 			p += piv;
 		} else if ( partId > 3.5 && partId < 4.5 ) {
 			vec3 piv = vec3( -0.2, 0.38, 0.0 );
@@ -349,18 +407,23 @@ void applyInstancedEnemyAnim(
 			p += piv;
 		}
 
-		float bRoll = swing * 0.14;
-		float bLean = 0.14 * amp;
+		float bRoll = swing * 0.14 + sin( t * 1.5 ) * 0.045 * idleAmp;
+		float bLean = 0.14 * locoAmp + breath * 0.045 - stagger * 0.36;
+		vec3 waistPiv = vec3( 0.0, 0.32, 0.0 );
+		p -= waistPiv;
 		p = enemyRotZ( enemyRotX( p, bLean ), bRoll );
 		n = enemyRotZ( enemyRotX( n, bLean ), bRoll );
-		p.y += abs( swing ) * 0.14;
+		p += waistPiv;
+		verticalHop = abs( swing ) * 0.14 + ( breath * 0.5 + 0.5 ) * 0.03 * idleAmp;
 	} else if ( uAnimKind < 2.5 ) {
-		// 2: Keese — hinged bat wing flap (using partId + abs(position.x) hinge) & swooping hover
-		float amp = clamp( extra, 0.0, 1.0 );
-		float flap = sin( t * 14.5 ) * amp;
+		// 2: Keese — hinged bat wing flap, idle hover flutter & swoop, directional stagger
+		float aliveAmp = clamp( extra, 0.0, 1.0 );
+		float flapAmp = aliveAmp * mix( 0.58, 1.0, moveBlend );
+		float flap = sin( t * 14.5 ) * flapAmp;
+		float stagFlare = abs( stagger ) * 0.50;
 		if ( partId > 6.5 && partId < 7.5 ) {
 			vec3 piv = vec3( -0.24, 0.06, -0.02 );
-			float ang = -0.1 + flap * 0.72;
+			float ang = -0.1 + flap * 0.72 - stagFlare;
 			float wingMask = smoothstep( 0.0, 0.06, max( 0.0, -p.x - 0.18 ) );
 			p -= piv;
 			p = enemyRotZ( p, ang * wingMask );
@@ -368,45 +431,51 @@ void applyInstancedEnemyAnim(
 			p += piv;
 		} else if ( partId > 7.5 && partId < 8.5 ) {
 			vec3 piv = vec3( 0.24, 0.06, -0.02 );
-			float ang = 0.1 - flap * 0.72;
+			float ang = 0.1 - flap * 0.72 + stagFlare;
 			float wingMask = smoothstep( 0.0, 0.06, max( 0.0, p.x - 0.18 ) );
 			p -= piv;
 			p = enemyRotZ( p, ang * wingMask );
 			n = enemyRotZ( n, ang * wingMask );
 			p += piv;
 		}
-		float roll = sin( t * 3.1 ) * 0.20 * amp;
-		float pitch = 0.22 * amp;
+		float roll = sin( t * 3.1 ) * mix( 0.10, 0.20, moveBlend ) * aliveAmp;
+		float pitch = mix( 0.06, 0.22, moveBlend ) * aliveAmp - stagger * 0.36;
 		p = enemyRotZ( enemyRotX( p, pitch ), roll );
 		n = enemyRotZ( enemyRotX( n, pitch ), roll );
-		p.y += sin( t * 4.2 ) * 0.34 * amp;
+		verticalHop = sin( t * 4.2 ) * mix( 0.20, 0.34, moveBlend ) * aliveAmp;
 	} else if ( uAnimKind < 3.5 ) {
-		// 3: Stal-Knight — clacky skull rattle, marching bone legs, shield & broadsword swing
-		float amp = clamp( extra, 0.0, 1.0 );
+		// 3: Stal-Knight — clacky skull rattle, idle guard breathe, marching legs, stagger
+		float aliveAmp = clamp( extra, 0.0, 1.0 );
+		float locoAmp = aliveAmp * moveBlend;
+		float idleAmp = aliveAmp * ( 1.0 - moveBlend );
 		float march = t * 7.2;
-		float swing = sin( march ) * amp;
+		float swing = sin( march ) * locoAmp;
+		float idleBreath = sin( t * 2.5 ) * idleAmp;
 
 		if ( partId > 0.5 && partId < 1.5 ) {
 			vec3 piv = vec3( 0.0, 1.4, 0.02 );
-			float hy = sin( t * 3.4 ) * 0.16 * amp;
-			float hz = sin( march * 2.0 ) * 0.09 * amp;
+			float hy = sin( t * 3.4 ) * 0.16 * locoAmp + sin( t * 2.0 ) * 0.20 * idleAmp;
+			float hz = sin( march * 2.0 ) * 0.09 * locoAmp + sin( t * 5.0 ) * 0.04 * idleAmp;
+			float hx = cos( t * 2.5 ) * 0.05 * idleAmp - stagger * 0.28;
 			p -= piv;
-			p = enemyRotZ( enemyRotY( p, hy ), hz );
-			n = enemyRotZ( enemyRotY( n, hy ), hz );
+			p = enemyRotZ( enemyRotY( enemyRotX( p, hx ), hy ), hz );
+			n = enemyRotZ( enemyRotY( enemyRotX( n, hx ), hy ), hz );
 			p += piv;
 		} else if ( partId > 1.5 && partId < 2.5 ) {
 			vec3 piv = vec3( -0.34, 1.12, 0.0 );
-			float ax = ( -0.25 + swing * 0.22 ) * amp;
+			float ax = ( -0.25 + swing * 0.22 ) * locoAmp + ( -0.22 + idleBreath * 0.07 ) * idleAmp;
+			float az = -abs( stagger ) * 0.52;
 			p -= piv;
-			p = enemyRotX( p, ax );
-			n = enemyRotX( n, ax );
+			p = enemyRotZ( enemyRotX( p, ax ), az );
+			n = enemyRotZ( enemyRotX( n, ax ), az );
 			p += piv;
 		} else if ( partId > 2.5 && partId < 3.5 ) {
 			vec3 piv = vec3( 0.34, 1.12, 0.0 );
-			float ax = ( -0.28 - swing * 0.55 ) * amp;
+			float ax = ( -0.28 - swing * 0.55 ) * locoAmp + ( -0.25 - idleBreath * 0.08 ) * idleAmp;
+			float az = abs( stagger ) * 0.52;
 			p -= piv;
-			p = enemyRotX( p, ax );
-			n = enemyRotX( n, ax );
+			p = enemyRotZ( enemyRotX( p, ax ), az );
+			n = enemyRotZ( enemyRotX( n, ax ), az );
 			p += piv;
 		} else if ( partId > 3.5 && partId < 4.5 ) {
 			vec3 piv = vec3( -0.14, 0.52, 0.0 );
@@ -424,35 +493,43 @@ void applyInstancedEnemyAnim(
 			p += piv;
 		}
 
-		float bRoll = swing * 0.07;
-		p = enemyRotZ( p, bRoll );
-		n = enemyRotZ( n, bRoll );
-		p.y += abs( swing ) * 0.08;
+		float bRoll = swing * 0.07 + sin( t * 1.25 ) * 0.03 * idleAmp;
+		float bLean = 0.05 * locoAmp + idleBreath * 0.035 - stagger * 0.36;
+		vec3 waistPiv = vec3( 0.0, 0.35, 0.0 );
+		p -= waistPiv;
+		p = enemyRotZ( enemyRotX( p, bLean ), bRoll );
+		n = enemyRotZ( enemyRotX( n, bLean ), bRoll );
+		p += waistPiv;
+		verticalHop = abs( swing ) * 0.08 + ( idleBreath * 0.5 + 0.5 ) * 0.025 * idleAmp;
 	} else {
-		// 4: Wizzrobe — hovering prance, swaying sleeves, spinning & charging staff orb
-		float amp = extra < -0.5 ? 0.0 : 1.0;
+		// 4: Wizzrobe — hovering prance, swaying sleeves, spinning & charging staff orb, stagger
+		float aliveAmp = extra < -0.5 ? 0.0 : 1.0;
 		float castCharge = clamp( extra, 0.0, 1.0 );
+		float pranceScale = mix( 0.55, 1.0, moveBlend );
 
 		if ( partId > 0.5 && partId < 1.5 ) {
 			vec3 piv = vec3( 0.0, 1.32, 0.02 );
-			float hz = -sin( t * 2.8 ) * 0.14 * amp;
+			float hz = -sin( t * 2.8 ) * 0.14 * aliveAmp * pranceScale;
+			float hx = -stagger * 0.26;
 			p -= piv;
-			p = enemyRotZ( p, hz );
-			n = enemyRotZ( n, hz );
+			p = enemyRotZ( enemyRotX( p, hx ), hz );
+			n = enemyRotZ( enemyRotX( n, hx ), hz );
 			p += piv;
 		} else if ( partId > 1.5 && partId < 2.5 ) {
 			vec3 piv = vec3( -0.34, 0.96, 0.04 );
-			float ax = sin( t * 4.2 ) * 0.35 * amp;
+			float ax = sin( t * 4.2 ) * 0.35 * aliveAmp;
+			float az = -abs( stagger ) * 0.52;
 			p -= piv;
-			p = enemyRotX( p, ax );
-			n = enemyRotX( n, ax );
+			p = enemyRotZ( enemyRotX( p, ax ), az );
+			n = enemyRotZ( enemyRotX( n, ax ), az );
 			p += piv;
 		} else if ( partId > 2.5 && partId < 3.5 ) {
 			vec3 piv = vec3( 0.34, 0.96, 0.04 );
-			float ax = ( -0.35 + cos( t * 4.2 ) * 0.35 ) * amp;
+			float ax = ( -0.35 + cos( t * 4.2 ) * 0.35 ) * aliveAmp;
+			float az = abs( stagger ) * 0.52;
 			p -= piv;
-			p = enemyRotX( p, ax );
-			n = enemyRotX( n, ax );
+			p = enemyRotZ( enemyRotX( p, ax ), az );
+			n = enemyRotZ( enemyRotX( n, ax ), az );
 			p += piv;
 		} else if ( partId > 5.5 && partId < 6.5 ) {
 			// Spinning glowing arcane staff orb with imminent cast-charge swell
@@ -463,24 +540,32 @@ void applyInstancedEnemyAnim(
 			p += uOrbCenter;
 			// Ride along with right arm / staff pivot
 			vec3 piv = vec3( 0.34, 0.96, 0.04 );
-			float ax = ( -0.35 + cos( t * 4.2 ) * 0.35 ) * amp;
+			float ax = ( -0.35 + cos( t * 4.2 ) * 0.35 ) * aliveAmp;
+			float az = abs( stagger ) * 0.52;
 			p -= piv;
-			p = enemyRotX( p, ax );
-			n = enemyRotX( n, ax );
+			p = enemyRotZ( enemyRotX( p, ax ), az );
+			n = enemyRotZ( enemyRotX( n, ax ), az );
 			p += piv;
 		}
 
-		float roll = sin( t * 2.8 ) * 0.16 * amp;
-		float pitch = ( 0.12 + cos( t * 3.6 ) * 0.06 ) * amp;
+		float roll = sin( t * 2.8 ) * 0.16 * aliveAmp * pranceScale;
+		float pitch = ( 0.12 * pranceScale + cos( t * 3.6 ) * 0.06 ) * aliveAmp - stagger * 0.34;
 		p = enemyRotZ( enemyRotX( p, pitch ), roll );
 		n = enemyRotZ( enemyRotX( n, pitch ), roll );
-		p.y += sin( t * 3.6 ) * 0.34 * amp;
+		verticalHop = sin( t * 3.6 ) * mix( 0.20, 0.34, moveBlend ) * aliveAmp;
 	}
 
-	// Elastic impact squash-and-stretch & death anticipation swell around local origin
+	// Elastic impact squash-and-stretch & death anticipation swell around mesh center BEFORE hop offset
+	p.y -= scaleCenterY;
 	p.x *= sqXZ;
 	p.z *= sqXZ;
 	p.y *= sqY;
+	p.y += scaleCenterY;
+	n.x /= sqXZ;
+	n.z /= sqXZ;
+	n.y /= sqY;
+
+	p.y += verticalHop;
 
 	float nLen = length( n );
 	outNorm = nLen > 1e-4 ? n / nLen : vec3( 0.0, 1.0, 0.0 );
@@ -510,7 +595,7 @@ function createInstancedBodyMaterial(
     cfg.jellyAbsorb?.[2] ?? 0.16,
   );
   const jellyCoreColor = new THREE.Color(cfg.jellyCoreColor ?? 0x0b4c72);
-  const cacheKey = `instanced-enemy-body-v2-${cfg.transparent ? 't' : 'o'}-${cfg.doubleSide ? 'd' : 'f'}`;
+  const cacheKey = `instanced-enemy-body-v3-${cfg.transparent ? 't' : 'o'}-${cfg.doubleSide ? 'd' : 'f'}`;
   mat.customProgramCacheKey = () => cacheKey;
 
   mat.onBeforeCompile = (shader) => {
@@ -547,7 +632,7 @@ varying vec3 vObjPos;
 #include <beginnormal_vertex>
 vec3 instAnimPos;
 vec3 instAnimNorm;
-applyInstancedEnemyAnim( position, objectNormal, aPartInfo, aAnim, instAnimPos, instAnimNorm );
+applyInstancedEnemyAnim( position, objectNormal, aPartInfo, aAnim, aAnim2, instAnimPos, instAnimNorm );
 objectNormal = instAnimNorm;
 vPartInfo = aPartInfo;
 vFlash = aFlash;
@@ -764,7 +849,7 @@ function createInstancedEyesMaterial(
     cfg.bloodMoonEyeColor[1],
     cfg.bloodMoonEyeColor[2],
   );
-  const cacheKey = `instanced-enemy-eyes-v1-${cfg.useChuchuEyeMap ? 'tex' : 'vc'}`;
+  const cacheKey = `instanced-enemy-eyes-v3-${cfg.useChuchuEyeMap ? 'tex' : 'vc'}`;
   mat.customProgramCacheKey = () => cacheKey;
 
   mat.onBeforeCompile = (shader) => {
@@ -788,9 +873,16 @@ varying float vExtra;
       .replace(
         '#include <begin_vertex>',
         /* glsl */ `
+vec3 eyeBlinkPos = position;
+float blinkAmt = clamp( aAnim2.z, 0.0, 1.0 );
+if ( blinkAmt > 0.01 && aPartInfo.z < 1.5 ) {
+	float eyeCY = aPartInfo.w;
+	float eyeScaleY = mix( 1.0, 0.06, blinkAmt );
+	eyeBlinkPos.y = eyeCY + ( eyeBlinkPos.y - eyeCY ) * eyeScaleY;
+}
 vec3 instAnimPos;
 vec3 instAnimNorm;
-applyInstancedEnemyAnim( position, normal, aPartInfo, aAnim, instAnimPos, instAnimNorm );
+applyInstancedEnemyAnim( eyeBlinkPos, normal, aPartInfo, aAnim, aAnim2, instAnimPos, instAnimNorm );
 vec3 transformed = instAnimPos;
 vPartInfo = aPartInfo;
 vFlash = aFlash;
@@ -860,7 +952,7 @@ function bakePartGeometry(
   partId: number,
   bonePreserve: number,
   selfEmissiveOrRole: number,
-  flashMask: number,
+  eyeCenterY: number,
 ): THREE.BufferGeometry {
   const g = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
   g.applyMatrix4(relMatrix);
@@ -901,7 +993,7 @@ function bakePartGeometry(
     partInfo[i4] = partId;
     partInfo[i4 + 1] = bonePreserve;
     partInfo[i4 + 2] = selfEmissiveOrRole;
-    partInfo[i4 + 3] = flashMask;
+    partInfo[i4 + 3] = eyeCenterY;
   }
   g.setAttribute('aPartInfo', new THREE.BufferAttribute(partInfo, 4));
 
@@ -973,16 +1065,17 @@ function bakeBucketPrototype(
       if (!isHiddenChuchuCore) {
         const matColor =
           'color' in mat && mat.color instanceof THREE.Color ? mat.color : WHITE_LINEAR;
+        const eyeCenterY = relMat.elements[13];
 
         if (mat === res.mats.chuchuEye) {
           // Preserve white vertex color so chuchuEyeTexture colors stay exact
-          eyeParts.push(bakePartGeometry(obj.geometry, relMat, WHITE_LINEAR, partId, 0, 1.0, 1.0));
+          eyeParts.push(bakePartGeometry(obj.geometry, relMat, WHITE_LINEAR, partId, 0, 1.0, eyeCenterY));
         } else if (mat === res.mats.wizzOrb) {
-          eyeParts.push(bakePartGeometry(obj.geometry, relMat, matColor, 6, 0, 2.0, 1.0));
+          eyeParts.push(bakePartGeometry(obj.geometry, relMat, matColor, 6, 0, 2.0, eyeCenterY));
         } else if (eyeGlowMaterials.has(mat)) {
-          eyeParts.push(bakePartGeometry(obj.geometry, relMat, matColor, partId, 0, 1.0, 1.0));
+          eyeParts.push(bakePartGeometry(obj.geometry, relMat, matColor, partId, 0, 1.0, eyeCenterY));
         } else if (eyePupilMaterials.has(mat)) {
-          eyeParts.push(bakePartGeometry(obj.geometry, relMat, matColor, partId, 0, 0.0, 1.0));
+          eyeParts.push(bakePartGeometry(obj.geometry, relMat, matColor, partId, 0, 0.0, eyeCenterY));
         } else {
           // Body / armor / weapon / horns / embers / sparks
           let bonePreserve = 0.0;
@@ -1061,6 +1154,10 @@ interface EnemyBucket {
   eyesAnimArr: Float32Array;
   bodyAnimAttr: THREE.InstancedBufferAttribute;
   eyesAnimAttr: THREE.InstancedBufferAttribute;
+  bodyAnim2Arr: Float32Array;
+  eyesAnim2Arr: Float32Array;
+  bodyAnim2Attr: THREE.InstancedBufferAttribute;
+  eyesAnim2Attr: THREE.InstancedBufferAttribute;
 }
 
 function createDeathPuffBillboardMaterial(
@@ -1327,10 +1424,19 @@ export class InstancedEnemyRenderer {
       bodyAnimAttr.setUsage(THREE.DynamicDrawUsage);
       eyesAnimAttr.setUsage(THREE.DynamicDrawUsage);
 
+      const bodyAnim2Arr = new Float32Array(cfg.capacity * 4);
+      const eyesAnim2Arr = new Float32Array(cfg.capacity * 4);
+      const bodyAnim2Attr = new THREE.InstancedBufferAttribute(bodyAnim2Arr, 4);
+      const eyesAnim2Attr = new THREE.InstancedBufferAttribute(eyesAnim2Arr, 4);
+      bodyAnim2Attr.setUsage(THREE.DynamicDrawUsage);
+      eyesAnim2Attr.setUsage(THREE.DynamicDrawUsage);
+
       proto.bodyGeo.setAttribute('aFlash', bodyFlashAttr);
       proto.bodyGeo.setAttribute('aAnim', bodyAnimAttr);
+      proto.bodyGeo.setAttribute('aAnim2', bodyAnim2Attr);
       proto.eyesGeo.setAttribute('aFlash', eyesFlashAttr);
       proto.eyesGeo.setAttribute('aAnim', eyesAnimAttr);
+      proto.eyesGeo.setAttribute('aAnim2', eyesAnim2Attr);
 
       const bodyMat = createInstancedBodyMaterial(cfg, res, proto.orbCenter);
       const eyesMat = createInstancedEyesMaterial(cfg, res, proto.orbCenter);
@@ -1378,6 +1484,10 @@ export class InstancedEnemyRenderer {
         eyesAnimArr,
         bodyAnimAttr,
         eyesAnimAttr,
+        bodyAnim2Arr,
+        eyesAnim2Arr,
+        bodyAnim2Attr,
+        eyesAnim2Attr,
       };
     }
     this.buckets = bucketMap;
@@ -1585,6 +1695,10 @@ export class InstancedEnemyRenderer {
     squashY: number,
     extraAnim: number,
     squashXZ: number,
+    attackPose = 0,
+    staggerTilt = 0,
+    blinkAmount = 0,
+    moveBlend = 1,
   ): void {
     const b = this.buckets[bucketId];
     const idx = b.count;
@@ -1613,6 +1727,16 @@ export class InstancedEnemyRenderer {
     b.eyesAnimArr[i4 + 1] = squashY;
     b.eyesAnimArr[i4 + 2] = extraAnim;
     b.eyesAnimArr[i4 + 3] = squashXZ;
+
+    b.bodyAnim2Arr[i4] = attackPose;
+    b.bodyAnim2Arr[i4 + 1] = staggerTilt;
+    b.bodyAnim2Arr[i4 + 2] = blinkAmount;
+    b.bodyAnim2Arr[i4 + 3] = moveBlend;
+
+    b.eyesAnim2Arr[i4] = attackPose;
+    b.eyesAnim2Arr[i4 + 1] = staggerTilt;
+    b.eyesAnim2Arr[i4 + 2] = blinkAmount;
+    b.eyesAnim2Arr[i4 + 3] = moveBlend;
   }
 
   /** Push a ground-anchored contact shadow disc. */
@@ -1757,6 +1881,8 @@ export class InstancedEnemyRenderer {
       b.eyesFlashAttr.needsUpdate = true;
       b.bodyAnimAttr.needsUpdate = true;
       b.eyesAnimAttr.needsUpdate = true;
+      b.bodyAnim2Attr.needsUpdate = true;
+      b.eyesAnim2Attr.needsUpdate = true;
     }
 
     this.shadowMesh.count = this.shadowCount;
@@ -1790,6 +1916,8 @@ export class InstancedEnemyRenderer {
         b.eyesFlashAttr.needsUpdate = true;
         b.bodyAnimAttr.needsUpdate = true;
         b.eyesAnimAttr.needsUpdate = true;
+        b.bodyAnim2Attr.needsUpdate = true;
+        b.eyesAnim2Attr.needsUpdate = true;
       }
     }
 
