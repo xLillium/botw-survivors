@@ -365,6 +365,128 @@ export const RELIC_META: Record<RelicId, RelicMeta> = {
   },
 };
 
+export type MetaUpgradeId =
+  | 'heartVessel'
+  | 'championsMight'
+  | 'hasteElixir'
+  | 'sheikahHaste'
+  | 'korokMagnet'
+  | 'rupeeGreed'
+  | 'staminaVessel';
+
+export interface MetaUpgradeDef {
+  id: MetaUpgradeId;
+  name: string;
+  description: string;
+  maxRank: number;
+  baseCost: number;
+  costStep: number;
+  accentColor: string;
+  effectLabel: (rank: number) => string;
+}
+
+export interface MetaSaveData {
+  version: number;
+  rupees: number;
+  upgrades: Record<MetaUpgradeId, number>;
+  unlockedWeapons: WeaponId[];
+  unlockedEvolutions: WeaponId[];
+  discoveredEnemies: EnemyKind[];
+  enemyKills: Partial<Record<EnemyKind, number>>;
+  stats: {
+    totalRuns: number;
+    victories: number;
+    bestTimeSec: number;
+    totalKills: number;
+    totalRupeesEarned: number;
+  };
+}
+
+export interface RunSummaryData {
+  victory: boolean;
+  timeSec: number;
+  kills: number;
+  level: number;
+  rupeesEarned: number;
+  totalBankedRupees: number;
+  biome: BiomePhase;
+  weaponDamageStats: WeaponDamageStat[];
+}
+
+export interface CodexEntryMeta {
+  kind: EnemyKind;
+  name: string;
+  category: 'minion' | 'elite' | 'boss';
+  description: string;
+  accentColor: string;
+}
+
+export const ENEMY_CODEX_META: Record<EnemyKind, CodexEntryMeta> = {
+  chuchuBlue: {
+    kind: 'chuchuBlue',
+    name: 'Blue Chuchu',
+    category: 'minion',
+    description: 'Gelatinous meadow slime that bounds in relentless packs toward lone travelers.',
+    accentColor: '#3ec8ff',
+  },
+  chuchuFire: {
+    kind: 'chuchuFire',
+    name: 'Fire Chuchu',
+    category: 'minion',
+    description: 'Volatile crimson-orange jelly infused with ember heat that bursts upon defeat.',
+    accentColor: '#ff7043',
+  },
+  chuchuElectric: {
+    kind: 'chuchuElectric',
+    name: 'Electric Chuchu',
+    category: 'minion',
+    description: 'Crackling golden slime charged with storm static that surges swiftly across the grass.',
+    accentColor: '#ffe04b',
+  },
+  boko: {
+    kind: 'boko',
+    name: 'Bokoblin',
+    category: 'minion',
+    description: 'Fierce goblin raiders of the Great Plateau armed with crude clubs and shields.',
+    accentColor: '#ff8a4c',
+  },
+  keese: {
+    kind: 'keese',
+    name: 'Keese',
+    category: 'minion',
+    description: 'Swift nocturnal winged pests that swoop in V-formations from the ridge.',
+    accentColor: '#b388ff',
+  },
+  stalknight: {
+    kind: 'stalknight',
+    name: 'Stal-Knight',
+    category: 'elite',
+    description: 'Cursed skeletal warrior risen from ancient ruins, relentless under dusk and Blood Moon.',
+    accentColor: '#d9d2ff',
+  },
+  wizzrobe: {
+    kind: 'wizzrobe',
+    name: 'Wizzrobe',
+    category: 'elite',
+    description: 'Levitation-bound arcane caster that hovers above the fray and fires elemental orbs.',
+    accentColor: '#ffab5e',
+  },
+  hinox: {
+    kind: 'hinox',
+    name: 'Hinox',
+    category: 'boss',
+    description: 'Colossal one-eyed tyrant of the Great Plateau that crushes foes with earth-shaking slams and lunges.',
+    accentColor: '#ff5c7c',
+  },
+  guardian: {
+    kind: 'guardian',
+    name: 'Ancient Stalker Guardian',
+    category: 'boss',
+    description: 'Six-legged Sheikah war relic corrupted by Calamity, armed with a lock-on laser and plasma shockwave.',
+    accentColor: '#38e8ff',
+  },
+};
+
 export interface EnemyHitResult {
   enemy: EnemyInstance;
   actualDamage: number;
@@ -405,6 +527,14 @@ export interface UICallbacks {
   onShowcaseSetState?: (state: HeroAnimState) => void;
   onShowcaseSetAngle?: (deg: number) => void;
   onShowcaseToggleCycle?: () => void;
+  onOpenShrine?: () => void;
+  onCloseShrine?: () => void;
+  onPurchaseMetaUpgrade?: (id: MetaUpgradeId) => void;
+  onRefundMetaUpgrades?: () => void;
+  onOpenCodex?: () => void;
+  onCloseCodex?: () => void;
+  onTouchMove?: (x: number, z: number) => void;
+  onTouchDash?: () => void;
 }
 
 export interface IHeroController {
@@ -520,6 +650,11 @@ export interface IUIManager {
   hideLevelUp(): void;
   showChest(reward: UpgradeChoice, bonusRupees: number): void;
   hideChest(): void;
+  showShrine?(save: MetaSaveData, defs: readonly MetaUpgradeDef[]): void;
+  hideShrine?(): void;
+  showCodex?(save: MetaSaveData): void;
+  hideCodex?(): void;
+  showRunSummary?(summary: RunSummaryData): void;
   spawnDamageNumber(evt: DamageNumberEvent, screenPos: { x: number; y: number }): void;
   showBanner(title: string, subtitle?: string, accent?: string, duration?: number): void;
   triggerScreenFlash(color: string, opacity?: number, duration?: number): void;

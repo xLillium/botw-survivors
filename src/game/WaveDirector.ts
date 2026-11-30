@@ -71,16 +71,16 @@ export class WaveDirector {
         },
       },
       {
-        timeSec: 150,
+        timeSec: 180,
         fired: false,
         trigger: (p, e, gh, cb) => {
           cb.onBossSpawn('hinox', 'HINOX', 'Tyrant of the Great Plateau');
-          this.spawnBoss(p, e, gh, 'hinox', 26, 1.0);
+          this.spawnBoss(p, e, gh, 'hinox', 25, 1.0, 1.0);
           this.spawnCluster(p, e, gh, 'boko', 5, 22, 27);
         },
       },
       {
-        timeSec: 210,
+        timeSec: 225,
         fired: false,
         trigger: (p, e, gh, cb) => {
           this.currentBiome = 'dusk';
@@ -91,7 +91,7 @@ export class WaveDirector {
         },
       },
       {
-        timeSec: 270,
+        timeSec: 285,
         fired: false,
         trigger: (p, e, gh, cb) => {
           this.currentBiome = 'bloodmoon';
@@ -112,7 +112,7 @@ export class WaveDirector {
           this.currentBiome = 'dusk';
           cb.onBiomeChange('dusk');
           cb.onBossSpawn('guardian', 'ANCIENT STALKER GUARDIAN', 'Relic of Calamity');
-          this.spawnBoss(p, e, gh, 'guardian', 27, 1.0);
+          this.spawnBoss(p, e, gh, 'guardian', 26, 1.0, 1.0);
           this.spawnRing(p, e, gh, 'wizzrobe', 4, 24);
         },
       },
@@ -130,11 +130,12 @@ export class WaveDirector {
         },
       },
       {
-        timeSec: 510,
+        timeSec: 540,
         fired: false,
         trigger: (p, e, gh, cb) => {
           cb.onBossSpawn('hinox', 'BLACK HINOX', 'Calamity-Touched Giant');
-          this.spawnBoss(p, e, gh, 'hinox', 26, 1.65);
+          this.spawnBoss(p, e, gh, 'hinox', 25, 1.65, 1.18);
+          this.spawnCluster(p, e, gh, 'stalknight', 6, 22, 27);
         },
       },
     ];
@@ -215,14 +216,30 @@ export class WaveDirector {
   ): void {
     if (kind === 'hinox') {
       callbacks.onBossSpawn('hinox', 'HINOX', 'Tyrant of the Great Plateau');
-      this.spawnBoss(playerPos, enemies, getGroundHeight, 'hinox', 22, 1.0);
+      this.spawnBoss(playerPos, enemies, getGroundHeight, 'hinox', 22, 1.0, 1.0);
     } else if (kind === 'guardian') {
       callbacks.onBossSpawn('guardian', 'ANCIENT STALKER GUARDIAN', 'Relic of Calamity');
-      this.spawnBoss(playerPos, enemies, getGroundHeight, 'guardian', 23, 1.0);
+      this.spawnBoss(playerPos, enemies, getGroundHeight, 'guardian', 23, 1.0, 1.0);
     } else if (kind === 'keese') {
       this.spawnVFormation(playerPos, enemies, getGroundHeight, 'keese', 9, 20);
     } else {
       this.spawnCluster(playerPos, enemies, getGroundHeight, kind, 7, 15, 22);
+    }
+  }
+
+  public spawnMiniBoss(
+    kind: 'hinox' | 'guardian',
+    playerPos: THREE.Vector3,
+    enemies: IEnemyManager,
+    getGroundHeight: (x: number, z: number) => number,
+    callbacks: WaveEventCallbacks,
+  ): void {
+    if (kind === 'guardian') {
+      callbacks.onBossSpawn('guardian', 'ANCIENT STALKER GUARDIAN', 'Relic of Calamity');
+      this.spawnBoss(playerPos, enemies, getGroundHeight, 'guardian', 14.5, 1.0, 1.0);
+    } else {
+      callbacks.onBossSpawn('hinox', 'HINOX', 'Tyrant of the Great Plateau');
+      this.spawnBoss(playerPos, enemies, getGroundHeight, 'hinox', 13.5, 1.0, 1.0);
     }
   }
 
@@ -293,7 +310,7 @@ export class WaveDirector {
       this.tempPos.set(playerPos.x + Math.cos(a) * d, 0, playerPos.z + Math.sin(a) * d);
       this.clampToArena(this.tempPos);
       this.tempPos.y = getGroundHeight(this.tempPos.x, this.tempPos.z);
-      enemies.spawnEnemy(kind, this.tempPos.clone(), { hpMult, speedMult, damageMult });
+      enemies.spawnEnemy(kind, this.tempPos, { hpMult, speedMult, damageMult });
     }
   }
 
@@ -311,7 +328,7 @@ export class WaveDirector {
       this.tempPos.set(playerPos.x + Math.cos(a) * radius, 0, playerPos.z + Math.sin(a) * radius);
       this.clampToArena(this.tempPos);
       this.tempPos.y = getGroundHeight(this.tempPos.x, this.tempPos.z);
-      enemies.spawnEnemy(kind, this.tempPos.clone());
+      enemies.spawnEnemy(kind, this.tempPos);
     }
   }
 
@@ -344,7 +361,7 @@ export class WaveDirector {
       );
       this.clampToArena(this.tempPos);
       this.tempPos.y = getGroundHeight(this.tempPos.x, this.tempPos.z);
-      enemies.spawnEnemy(kind, this.tempPos.clone(), { hpMult, speedMult, damageMult });
+      enemies.spawnEnemy(kind, this.tempPos, { hpMult, speedMult, damageMult });
     }
   }
 
@@ -360,7 +377,7 @@ export class WaveDirector {
     this.tempPos.set(playerPos.x + Math.cos(angle) * dist, 0, playerPos.z + Math.sin(angle) * dist);
     this.clampToArena(this.tempPos);
     this.tempPos.y = getGroundHeight(this.tempPos.x, this.tempPos.z);
-    enemies.spawnEnemy(kind, this.tempPos.clone(), {
+    enemies.spawnEnemy(kind, this.tempPos, {
       isElite: true,
       hpMult: hpMult * 2.4,
       speedMult: 1.08,
@@ -375,15 +392,17 @@ export class WaveDirector {
     kind: EnemyKind,
     dist: number,
     hpMult: number,
+    speedMult = 1.0,
   ): void {
     // Spawn slightly north-ish of player so it enters dramatic camera view cleanly
     const angle = -Math.PI * 0.5 + (rng() - 0.5) * 1.2;
     this.tempPos.set(playerPos.x + Math.cos(angle) * dist, 0, playerPos.z + Math.sin(angle) * dist);
     this.clampToArena(this.tempPos);
     this.tempPos.y = getGroundHeight(this.tempPos.x, this.tempPos.z);
-    enemies.spawnEnemy(kind, this.tempPos.clone(), {
+    enemies.spawnEnemy(kind, this.tempPos, {
       isBoss: true,
       hpMult,
+      speedMult,
     });
   }
 }

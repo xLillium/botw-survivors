@@ -14,8 +14,11 @@ import {
   type IUIManager,
   type IWeaponManager,
   type IWorldManager,
+  type MetaSaveData,
+  type MetaUpgradeId,
   type PlayerState,
   type RelicSlotState,
+  type RunSummaryData,
   type UpgradeChoice,
   type WeaponDamageStat,
   type WeaponUpdateCallbacks,
@@ -32,6 +35,7 @@ import { InputManager } from './InputManager';
 import { CameraController } from './CameraController';
 import { WaveDirector, type WaveEventCallbacks } from './WaveDirector';
 import { Progression } from './Progression';
+import { MetaProgression } from './MetaProgression';
 import { PickupManager, type PickupCallbacks } from './Pickups';
 import { ShowcaseMode } from '../showcase/ShowcaseMode';
 import { getSeed, resetSeed, rng, setSeed } from '../utils/rng';
@@ -40,6 +44,15 @@ export interface GameDebugAPI {
   startGame: () => void;
   openShowcase: () => void;
   exitShowcase: () => void;
+  openShrine: () => void;
+  openCodex: () => void;
+  closeOverlays: () => void;
+  grantRupees: (amount: number) => number;
+  purchaseUpgrade: (id: MetaUpgradeId) => boolean;
+  getMetaState: () => MetaSaveData;
+  spawnMiniBoss: (kind?: 'hinox' | 'guardian') => void;
+  triggerVictory: () => void;
+  triggerGameOver: () => void;
   triggerLevelUp: () => void;
   selectUpgrade: (index?: number) => void;
   openChest: () => void;
@@ -124,12 +137,16 @@ export class Game {
   private readonly pickups: PickupManager;
   private readonly waveDirector: WaveDirector;
   private readonly progression: Progression;
+  private readonly meta: MetaProgression;
   private readonly audio: IAudioManager;
   private readonly ui: IUIManager;
   private readonly showcase: ShowcaseMode;
   private readonly postProcessing: PostProcessingPipeline;
 
   private phase: GamePhase = 'title';
+  private activeOverlay: 'none' | 'shrine' | 'codex' = 'none';
+  private runCompleted = false;
+  private enemySeenScanAccum = 0;
   private elapsedTotal = 0;
   private runTimeSec = 0;
   private lastFrameTime = 0;
@@ -250,6 +267,7 @@ export class Game {
     this.pickups = new PickupManager(this.scene, this.getGroundHeightBound);
     this.waveDirector = new WaveDirector();
     this.progression = new Progression();
+    this.meta = new MetaProgression();
     this.audio = new AudioManager();
     this.showcase = new ShowcaseMode(this.hero, this.world);
 
@@ -261,21 +279,21 @@ export class Game {
       biome: 'morning',
       timeSec: 0,
       player: {
-        hp: 100,
-        maxHp: 100,
+        hp: this.player.hp,
+        maxHp: this.player.maxHp,
         xp: 0,
         xpToNext: this.player.xpToNext,
         level: 1,
-        stamina: 100,
-        maxStamina: 100,
+        stamina: this.player.stamina,
+        maxStamina: this.player.maxStamina,
         isDashing: false,
         kills: 0,
         rupees: 0,
-        might: 1,
-        moveSpeed: 8.6,
-        cooldownMult: 1,
-        areaMult: 1,
-        pickupRadius: 4.2,
+        might: this.player.might,
+        moveSpeed: this.player.moveSpeed,
+        cooldownMult: this.player.cooldownMult,
+        areaMult: this.player.areaMult,
+        pickupRadius: this.player.pickupRadius,
       },
       weapons: [],
       relics: this.cachedRelics,
@@ -316,7 +334,8 @@ export class Game {
         this.cameraController.addShake(0.42);
         this.ui.triggerScreenFlash('#c9184a', 0.35, 0.6);
       },
-      onBossSpawn: (_kind, name, subtitle) => {
+      onBossSpawn: (kind, name, subtitle) => {
+        this.meta.recordEnemySeen(kind);
         this.activeBossMeta = { name, subtitle };
         // Suppress duplicate transient boss banner; the Boss HP bar displays name + subtitle
         this.activeBanner = null;
@@ -359,13 +378,26 @@ export class Game {
     };
 
     this.enemyCallbacks = {
-      onPlayerHit: (damage) => {
+      onPlayerHit: (damage, sourcePos, sourceKind) => {
         if (this.debugInvulnerable || this.player.invulnTimer > 0 || this.player.isDashing) {
           return;
         }
         this.player.hp = Math.max(0, this.player.hp - damage);
         this.player.invulnTimer = 0.72;
         this.hurtFlash = 1.0;
+
+        // Crisp knockback push from heavy boss attacks (Hinox slam/charge, Guardian shockwave)
+        if (sourceKind === 'hinox' || sourceKind === 'guardian') {
+          const kx = this.player.pos.x - sourcePos.x;
+          const kz = this.player.pos.z - sourcePos.z;
+          const kLen = Math.hypot(kx, kz);
+          const pushSpeed = sourceKind === 'hinox' ? 14.5 : 11.5;
+          if (kLen > 0.05) {
+            this.player.vel.x = (kx / kLen) * pushSpeed;
+            this.player.vel.z = (kz / kLen) * pushSpeed;
+          }
+        }
+
         this.hero.triggerAction('hurt', 0.38);
         this.cameraController.addShake(0.68);
         this.ui.triggerScreenFlash('#ff3b5c', 0.28, 0.25);
@@ -380,9 +412,7 @@ export class Game {
         this.emitDamageNumber(this.scratchDmgEvt);
 
         if (this.player.hp <= 0) {
-          this.phase = 'gameover';
-          this.audio.playSfx('gameover');
-          this.audio.setPhaseMusic('gameover', this.world.getBiomePhase());
+          this.finishRun(false);
         }
       },
       onEnemyDeath: (enemy) => this.handleEnemyKilled(enemy),
@@ -393,7 +423,9 @@ export class Game {
     this.pickupCallbacks = {
       onXpCollected: (xp, rupees) => {
         this.player.xp += xp;
-        this.player.rupees += rupees;
+        const scaledRupees =
+          rupees > 0 ? Math.max(1, Math.round(rupees * this.meta.getRupeeMultiplier())) : 0;
+        this.player.rupees += scaledRupees;
         // Pitch-rising XP pickup chain (0..12 across D5 pentatonic; increments within 0.60s, resets when gap > 0.60s)
         if (this.xpChainTimer > 0) {
           this.xpChainCount = Math.min(12, this.xpChainCount + 1);
@@ -487,6 +519,29 @@ export class Game {
         this.showcase.toggleAutoCycle();
         this.audio.playSfx('uiClick');
       },
+      onOpenShrine: () => this.openShrine(),
+      onCloseShrine: () => this.closeShrine(),
+      onPurchaseMetaUpgrade: (id: MetaUpgradeId) => {
+        if (this.purchaseMetaUpgrade(id)) {
+          this.audio.playSfx('levelUp');
+        } else {
+          this.audio.playSfx('uiClick');
+        }
+      },
+      onRefundMetaUpgrades: () => {
+        this.meta.refundAll();
+        if (this.phase === 'title') {
+          this.resetPlayerState();
+        }
+        this.audio.playSfx('uiClick');
+        if (this.activeOverlay === 'shrine') {
+          this.ui.showShrine?.(this.meta.getSave(), this.meta.getUpgradeDefs());
+        }
+      },
+      onOpenCodex: () => this.openCodex(),
+      onCloseCodex: () => this.closeCodex(),
+      onTouchMove: (x: number, z: number) => this.input.setTouchMove(x, z),
+      onTouchDash: () => this.input.triggerTouchDash(),
     });
 
     this.onResizeBound = () => this.handleResize();
@@ -508,7 +563,7 @@ export class Game {
 
   private createInitialPlayerState(): PlayerState {
     const gy = this.world.getGroundHeight(0, 0);
-    return {
+    const state: PlayerState = {
       pos: new THREE.Vector3(0, gy, 0),
       vel: new THREE.Vector3(0, 0, 0),
       facingAngle: 0.25,
@@ -531,6 +586,8 @@ export class Game {
       kills: 0,
       rupees: 0,
     };
+    this.meta.applyToPlayer(state);
+    return state;
   }
 
   private resetPlayerState(): void {
@@ -556,6 +613,108 @@ export class Game {
     this.player.bonusProjectiles = 0;
     this.player.kills = 0;
     this.player.rupees = 0;
+    this.meta.applyToPlayer(this.player);
+  }
+
+  public openShrine(): void {
+    this.audio.unlock();
+    this.audio.playSfx('uiClick');
+    if (this.activeOverlay === 'codex') {
+      this.ui.hideCodex?.();
+    }
+    this.meta.flush();
+    this.activeOverlay = 'shrine';
+    this.ui.showShrine?.(this.meta.getSave(), this.meta.getUpgradeDefs());
+  }
+
+  public closeShrine(): void {
+    if (this.activeOverlay === 'shrine') {
+      this.activeOverlay = 'none';
+    }
+    this.audio.playSfx('uiClick');
+    this.ui.hideShrine?.();
+    if (this.phase === 'title') {
+      this.resetPlayerState();
+    }
+  }
+
+  public openCodex(): void {
+    this.audio.unlock();
+    this.audio.playSfx('uiClick');
+    if (this.activeOverlay === 'shrine') {
+      this.ui.hideShrine?.();
+    }
+    this.meta.flush();
+    this.activeOverlay = 'codex';
+    this.ui.showCodex?.(this.meta.getSave());
+  }
+
+  public closeCodex(): void {
+    if (this.activeOverlay === 'codex') {
+      this.activeOverlay = 'none';
+    }
+    this.audio.playSfx('uiClick');
+    this.ui.hideCodex?.();
+  }
+
+  public closeOverlays(): void {
+    this.activeOverlay = 'none';
+    this.ui.hideShrine?.();
+    this.ui.hideCodex?.();
+  }
+
+  private purchaseMetaUpgrade(id: MetaUpgradeId): boolean {
+    const purchased = this.meta.purchaseUpgrade(id);
+    if (purchased) {
+      if (this.phase === 'title') {
+        this.resetPlayerState();
+      }
+      if (this.activeOverlay === 'shrine') {
+        this.ui.showShrine?.(this.meta.getSave(), this.meta.getUpgradeDefs());
+      }
+    }
+    return purchased;
+  }
+
+  private finishRun(victory: boolean): void {
+    this.closeOverlays();
+    this.ui.hideLevelUp();
+    this.ui.hideChest();
+    this.input.clearTouchInput();
+    this.activeBanner = null;
+    this.phase = victory ? 'victory' : 'gameover';
+
+    if (victory) {
+      this.hero.triggerAction('levelUp', 1.4);
+      this.world.spawnLevelUpBurst?.(this.player.pos);
+      this.audio.playSfx('victory');
+      this.audio.setPhaseMusic('victory', 'morning');
+    } else {
+      this.audio.playSfx('gameover');
+      this.audio.setPhaseMusic('gameover', this.world.getBiomePhase());
+    }
+
+    const saved = this.runCompleted
+      ? this.meta.getSave()
+      : this.meta.completeRun({
+          victory,
+          timeSec: this.runTimeSec,
+          kills: this.player.kills,
+          rupeesEarned: this.player.rupees,
+        });
+    this.runCompleted = true;
+
+    const summary: RunSummaryData = {
+      victory,
+      timeSec: this.runTimeSec,
+      kills: this.player.kills,
+      level: this.player.level,
+      rupeesEarned: this.player.rupees,
+      totalBankedRupees: saved.rupees,
+      biome: this.world.getBiomePhase(),
+      weaponDamageStats: this.weapons.getDamageStats(Math.max(1, this.runTimeSec)),
+    };
+    this.ui.showRunSummary?.(summary);
   }
 
   public enterTitleScreen(): void {
@@ -598,6 +757,7 @@ export class Game {
 
     this.ui.hideLevelUp();
     this.ui.hideChest();
+    this.closeOverlays();
     this.audio.setPhaseMusic('title', 'morning');
   }
 
@@ -612,6 +772,8 @@ export class Game {
     resetSeed();
 
     this.phase = 'playing';
+    this.runCompleted = false;
+    this.enemySeenScanAccum = 0;
     this.runTimeSec = 0;
     this.hitStopTimer = 0;
     this.hitStopCooldown = 0;
@@ -629,6 +791,7 @@ export class Game {
     this.waveDirector.reset();
     this.resetPlayerState();
     this.progression.reset(this.weapons);
+    this.meta.unlockWeapon('broadsword');
     this.cachedRelics = this.progression.getRelicSlots();
     this.input.clearTransient();
 
@@ -650,6 +813,7 @@ export class Game {
 
     this.ui.hideLevelUp();
     this.ui.hideChest();
+    this.closeOverlays();
     this.showBanner('GREAT PLATEAU MORNING', 'Survive the wild echoes of Hyrule', '#e9c46a', 2.0);
     this.audio.setPhaseMusic('playing', 'morning');
   }
@@ -661,6 +825,7 @@ export class Game {
     this.weapons.reset();
     this.ui.hideLevelUp();
     this.ui.hideChest();
+    this.closeOverlays();
 
     this.phase = 'showcase';
     this.bloodMoonIntensity = 0;
@@ -700,8 +865,17 @@ export class Game {
   }
 
   private handlePauseToggle(): void {
+    if (this.activeOverlay === 'shrine') {
+      this.closeShrine();
+      return;
+    }
+    if (this.activeOverlay === 'codex') {
+      this.closeCodex();
+      return;
+    }
     if (this.phase === 'playing') {
       this.phase = 'paused';
+      this.input.clearTouchInput();
       this.audio.playSfx('uiClick');
     } else if (this.phase === 'paused') {
       this.resumeGame();
@@ -750,6 +924,13 @@ export class Game {
     const { isEvolution, healed } = this.progression.applyChoice(choice, this.player, this.weapons);
     this.cachedRelics = this.progression.getRelicSlots();
 
+    if (choice.weaponId) {
+      this.meta.unlockWeapon(choice.weaponId);
+      if (isEvolution) {
+        this.meta.unlockEvolution(choice.weaponId);
+      }
+    }
+
     if (choice.weaponId && isEvolution) {
       this.hero.setWeaponVisual(choice.weaponId, true);
       this.audio.playSfx('evolution');
@@ -790,10 +971,15 @@ export class Game {
     const { choice, bonusRupees } = this.progression.generateChestReward();
     const { isEvolution } = this.progression.applyChoice(choice, this.player, this.weapons);
     this.cachedRelics = this.progression.getRelicSlots();
-    this.player.rupees += bonusRupees;
+    const scaledBonusRupees = Math.round(bonusRupees * this.meta.getRupeeMultiplier());
+    this.player.rupees += scaledBonusRupees;
 
-    if (choice.weaponId && isEvolution) {
-      this.hero.setWeaponVisual(choice.weaponId, true);
+    if (choice.weaponId) {
+      this.meta.unlockWeapon(choice.weaponId);
+      if (isEvolution) {
+        this.meta.unlockEvolution(choice.weaponId);
+        this.hero.setWeaponVisual(choice.weaponId, true);
+      }
     }
 
     this.phase = 'chest';
@@ -801,7 +987,7 @@ export class Game {
     this.hero.triggerAction('levelUp', 0.9);
     this.world.spawnLevelUpBurst?.(this.player.pos);
     this.ui.triggerScreenFlash('#ffd966', 0.32, 0.4);
-    this.ui.showChest(choice, bonusRupees);
+    this.ui.showChest(choice, scaledBonusRupees);
   }
 
   private closeChestModal(): void {
@@ -838,6 +1024,7 @@ export class Game {
 
   private handleEnemyKilled(enemy: EnemyInstance): void {
     this.player.kills += 1;
+    this.meta.recordEnemyKill(enemy.kind);
     this.pickups.spawnXpForEnemy(enemy.pos, enemy.xpValue);
 
     const isChuchu =
@@ -1143,12 +1330,7 @@ export class Game {
 
         // Victory check at 10:00
         if (this.runTimeSec >= VICTORY_TIME_SEC) {
-          this.phase = 'victory';
-          this.hero.triggerAction('levelUp', 1.4);
-          this.world.spawnLevelUpBurst?.(this.player.pos);
-          this.audio.playSfx('victory');
-          this.audio.setPhaseMusic('victory', 'morning');
-          this.activeBanner = null;
+          this.finishRun(true);
         } else {
           this.updatePlayerMovement(rawDt);
 
@@ -1161,6 +1343,18 @@ export class Game {
             this.getGroundHeightBound,
             this.waveCallbacks,
           );
+
+          // Periodically record encountered enemy species in the Codex (zero-alloc, throttled)
+          this.enemySeenScanAccum += rawDt;
+          if (this.enemySeenScanAccum >= 0.5) {
+            this.enemySeenScanAccum = 0;
+            const activeEnemies = this.enemies.getEnemies();
+            for (let i = 0; i < activeEnemies.length; i++) {
+              if (activeEnemies[i].alive) {
+                this.meta.recordEnemySeen(activeEnemies[i].kind);
+              }
+            }
+          }
 
           // Adaptive music intensity based on enemy count, wave time, Blood Moon & active boss
           const activeCount = this.enemies.getActiveCount();
@@ -1272,6 +1466,35 @@ export class Game {
       startGame: () => this.startGame(),
       openShowcase: () => this.openShowcase(),
       exitShowcase: () => this.exitShowcase(),
+      openShrine: () => this.openShrine(),
+      openCodex: () => this.openCodex(),
+      closeOverlays: () => this.closeOverlays(),
+      grantRupees: (amount: number) => {
+        const total = this.meta.grantRupees(amount);
+        if (this.activeOverlay === 'shrine') {
+          this.ui.showShrine?.(this.meta.getSave(), this.meta.getUpgradeDefs());
+        }
+        return total;
+      },
+      purchaseUpgrade: (id: MetaUpgradeId) => this.purchaseMetaUpgrade(id),
+      getMetaState: () => this.meta.getSave(),
+      spawnMiniBoss: (kind: 'hinox' | 'guardian' = 'hinox') => {
+        if (this.phase !== 'playing') return;
+        this.meta.recordEnemySeen(kind);
+        this.waveDirector.spawnMiniBoss(
+          kind,
+          this.player.pos,
+          this.enemies,
+          this.getGroundHeightBound,
+          this.waveCallbacks,
+        );
+      },
+      triggerVictory: () => {
+        this.finishRun(true);
+      },
+      triggerGameOver: () => {
+        this.finishRun(false);
+      },
       triggerLevelUp: () => {
         if (this.phase === 'playing') {
           this.triggerLevelUpFlow();
@@ -1289,22 +1512,13 @@ export class Game {
       },
       spawnWave: (kind: EnemyKind) => {
         if (this.phase !== 'playing') return;
+        this.meta.recordEnemySeen(kind);
         this.waveDirector.spawnCustomWave(
           kind,
           this.player.pos,
           this.enemies,
           this.getGroundHeightBound,
-          {
-            onBanner: (t, s, a, d) => this.showBanner(t, s, a, d),
-            onBiomeChange: (b) => this.world.setBiomePhase(b),
-            onBloodMoonStart: () => this.audio.playSfx('bloodMoon'),
-            onBossSpawn: (_k, name, subtitle) => {
-              this.activeBossMeta = { name, subtitle };
-              // Suppress duplicate transient boss banner; the Boss HP bar displays name + subtitle
-              this.activeBanner = null;
-              this.audio.playSfx('bossSpawn');
-            },
-          },
+          this.waveCallbacks,
         );
       },
       spawnSwarmCount: (targetCount: number): number => {
@@ -1422,6 +1636,7 @@ export class Game {
   }
 
   public dispose(): void {
+    this.meta.flush();
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.onResizeBound);
     this.input.dispose();

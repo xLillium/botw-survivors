@@ -819,9 +819,63 @@
 
 .botw-title-actions {
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.botw-title-actions-primary {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+}
+
+.botw-title-actions-secondary {
+  display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 14px;
+  gap: 10px;
+}
+
+.botw-btn-sm {
+  padding: 9px 18px;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+}
+
+.botw-btn-gold-outline {
+  border-color: rgba(233, 196, 106, 0.68);
+  color: var(--botw-gold-bright);
+  background: rgba(26, 23, 15, 0.82);
+}
+
+.botw-btn-gold-outline:hover {
+  border-color: #fde047;
+  color: #fffbeb;
+  background: rgba(42, 35, 19, 0.92);
+  box-shadow: 0 6px 22px rgba(233, 196, 106, 0.36);
+}
+
+.botw-btn-subtle {
+  padding: 9px 16px;
+  font-size: 11px;
+  letter-spacing: 0.11em;
+  color: var(--botw-muted);
+  border-color: rgba(182, 192, 204, 0.28);
+  background: rgba(14, 18, 24, 0.72);
+}
+
+.botw-btn-subtle:hover:not(:disabled) {
+  color: #ffffff;
+  border-color: rgba(233, 196, 106, 0.55);
+  background: rgba(24, 30, 38, 0.88);
+}
+
+.botw-btn:disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+  transform: none !important;
+  box-shadow: none !important;
 }
 
 .botw-controls-legend {
@@ -1093,23 +1147,71 @@
 }
 
 .botw-summary-box {
-  width: min(560px, 94vw);
-  padding: 28px 28px 24px;
+  width: min(640px, 95vw);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  padding: 26px 28px 24px;
   text-align: center;
+  background: var(--botw-glass-deep);
+}
+
+.botw-summary-box.is-victory {
+  border-color: rgba(250, 204, 21, 0.72);
+  box-shadow: 0 0 42px rgba(250, 204, 21, 0.22), 0 14px 36px rgba(0, 0, 0, 0.65);
+}
+
+.botw-summary-box.is-defeat {
+  border-color: rgba(255, 82, 108, 0.52);
+  box-shadow: 0 0 36px rgba(190, 18, 60, 0.2), 0 14px 36px rgba(0, 0, 0, 0.65);
+}
+
+.botw-summary-box.is-defeat .botw-modal-title {
+  color: #fecdd3;
+}
+
+.botw-rune-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 0 auto 16px;
+  max-width: 340px;
+}
+
+.botw-rune-divider::before,
+.botw-rune-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(56, 232, 255, 0.65), transparent);
+}
+
+.botw-rune-diamond {
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  background: var(--botw-cyan);
+  box-shadow: 0 0 10px rgba(56, 232, 255, 0.85);
+  flex-shrink: 0;
 }
 
 .botw-summary-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
-  margin: 14px 0 18px;
+  margin: 12px 0 18px;
 }
 
 .botw-summary-cell {
-  padding: 10px 8px;
+  padding: 11px 8px 10px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(233, 196, 106, 0.24);
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(233, 196, 106, 0.28);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
 }
 
 .botw-summary-label {
@@ -1117,27 +1219,43 @@
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--botw-muted);
-  margin-bottom: 4px;
 }
 
 .botw-summary-value {
   font-family: var(--botw-font-serif);
-  font-size: 18px;
+  font-size: 19px;
   font-weight: 700;
   color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.botw-summary-value.is-rupee {
+  color: #4ade80;
+}
+
+.botw-summary-sub {
+  font-size: 10px;
+  color: var(--botw-gold);
+  letter-spacing: 0.05em;
   font-variant-numeric: tabular-nums;
 }
 
 .botw-dmg-breakdown {
   text-align: left;
-  margin: 12px 0 20px;
+  margin: 10px 0 20px;
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: rgba(8, 12, 17, 0.62);
+  border: 1px solid rgba(56, 232, 255, 0.22);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
 }
 
 .botw-dmg-breakdown-title {
   font-size: 11px;
+  font-weight: 700;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--botw-gold);
@@ -1146,16 +1264,52 @@
 
 .botw-dmg-row {
   display: grid;
-  grid-template-columns: 128px 1fr 68px;
+  grid-template-columns: 180px 1fr 118px;
   align-items: center;
   gap: 10px;
   font-size: 12px;
 }
 
+.botw-dmg-weapon {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.botw-dmg-icon {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.botw-dmg-icon svg {
+  width: 100%;
+  height: 100%;
+}
+
+.botw-dmg-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.botw-dmg-evolved-star {
+  color: #fde047;
+  margin-right: 3px;
+  text-shadow: 0 0 8px rgba(250, 204, 21, 0.7);
+}
+
 .botw-dmg-bar-track {
-  height: 8px;
+  height: 9px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   overflow: hidden;
 }
 
@@ -1169,7 +1323,707 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
   color: var(--botw-gold-bright);
-  font-weight: 600;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.botw-dmg-val small {
+  color: var(--botw-muted);
+  font-weight: 500;
+  font-size: 10.5px;
+}
+
+.botw-summary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+/* ---------- Shrine of Blessings Modal ---------- */
+
+.botw-shrine-box {
+  width: min(1040px, 95vw);
+  max-height: min(88dvh, 800px);
+  display: flex;
+  flex-direction: column;
+  padding: 24px 26px 20px;
+  background: var(--botw-glass-deep);
+  border-color: rgba(233, 196, 106, 0.56);
+  box-shadow: 0 0 46px rgba(56, 232, 255, 0.16), 0 16px 42px rgba(0, 0, 0, 0.68);
+}
+
+.botw-modal-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 10px;
+}
+
+.botw-modal-header-text {
+  text-align: left;
+}
+
+.botw-modal-header-text .botw-modal-title {
+  margin: 0;
+}
+
+.botw-rupee-bank-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(16, 40, 28, 0.85);
+  border: 1px solid rgba(74, 222, 128, 0.55);
+  box-shadow: 0 0 18px rgba(34, 197, 94, 0.24);
+  flex-shrink: 0;
+}
+
+.botw-rupee-bank-pill .botw-inline-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.botw-rupee-bank-val {
+  font-family: var(--botw-font-serif);
+  font-size: 20px;
+  font-weight: 700;
+  color: #bbf7d0;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.botw-rupee-bank-label {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(187, 247, 208, 0.78);
+}
+
+.botw-shrine-scroll {
+  overflow-y: auto;
+  padding-right: 4px;
+  margin-bottom: 16px;
+  flex: 1 1 auto;
+}
+
+.botw-shrine-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 980px) {
+  .botw-shrine-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.botw-shrine-card {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 13px 13px;
+  border-radius: 6px;
+  background: rgba(18, 24, 33, 0.88);
+  border: 1px solid rgba(233, 196, 106, 0.34);
+  text-align: left;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.botw-shrine-card:hover {
+  border-color: rgba(56, 232, 255, 0.62);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.44), 0 0 14px rgba(56, 232, 255, 0.16);
+}
+
+.botw-shrine-card.is-maxed {
+  border-color: rgba(250, 204, 21, 0.72);
+  background: linear-gradient(180deg, rgba(44, 36, 16, 0.72), rgba(18, 24, 33, 0.9));
+}
+
+.botw-shrine-card-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.botw-shrine-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(56, 232, 255, 0.18), rgba(12, 16, 22, 0.9));
+  border: 1px solid rgba(233, 196, 106, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px;
+  flex-shrink: 0;
+}
+
+.botw-shrine-icon svg {
+  width: 100%;
+  height: 100%;
+}
+
+.botw-shrine-title-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.botw-shrine-name {
+  font-family: var(--botw-font-serif);
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+}
+
+.botw-shrine-rank-text {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--botw-gold);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.botw-shrine-desc {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #cbd5e1;
+  margin: 0 0 8px;
+  flex: 1;
+}
+
+.botw-shrine-effect {
+  font-size: 11px;
+  font-weight: 700;
+  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.12);
+  border: 1px solid rgba(56, 232, 255, 0.28);
+  border-radius: 4px;
+  padding: 4px 8px;
+  margin-bottom: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.botw-shrine-card.is-maxed .botw-shrine-effect {
+  color: #fef08a;
+  background: rgba(250, 204, 21, 0.14);
+  border-color: rgba(250, 204, 21, 0.42);
+}
+
+.botw-rank-pips {
+  display: flex;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+
+.botw-rank-pip {
+  flex: 1;
+  height: 6px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.botw-rank-pip.is-owned {
+  background: linear-gradient(90deg, #38e8ff, #bae6fd);
+  border-color: #38e8ff;
+  box-shadow: 0 0 8px rgba(56, 232, 255, 0.65);
+}
+
+.botw-shrine-card.is-maxed .botw-rank-pip.is-owned {
+  background: linear-gradient(90deg, #eab308, #fef08a);
+  border-color: #fde047;
+  box-shadow: 0 0 8px rgba(250, 204, 21, 0.72);
+}
+
+.botw-shrine-buy-btn {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid rgba(74, 222, 128, 0.65);
+  background: linear-gradient(135deg, rgba(22, 101, 52, 0.9), rgba(15, 72, 42, 0.95));
+  color: #ecfdf5;
+  font-family: var(--botw-font-serif);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.botw-shrine-buy-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: #86efac;
+  box-shadow: 0 4px 16px rgba(34, 197, 94, 0.42);
+}
+
+.botw-shrine-buy-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+  background: rgba(24, 30, 38, 0.85);
+  border-color: rgba(148, 163, 184, 0.3);
+  color: var(--botw-muted);
+}
+
+.botw-shrine-max-badge {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid #fde047;
+  background: rgba(250, 204, 21, 0.18);
+  color: #fef08a;
+  font-family: var(--botw-font-serif);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  text-align: center;
+}
+
+.botw-modal-footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(233, 196, 106, 0.22);
+}
+
+/* ---------- Unlock Codex / Sheikah Compendium Modal ---------- */
+
+.botw-codex-box {
+  width: min(980px, 95vw);
+  max-height: min(88dvh, 790px);
+  display: flex;
+  flex-direction: column;
+  padding: 24px 26px 20px;
+  background: var(--botw-glass-deep);
+  border-color: rgba(56, 232, 255, 0.5);
+  box-shadow: 0 0 44px rgba(56, 232, 255, 0.18), 0 16px 42px rgba(0, 0, 0, 0.68);
+}
+
+.botw-codex-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(12, 34, 46, 0.85);
+  border: 1px solid rgba(56, 232, 255, 0.52);
+  color: #cffafe;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.botw-codex-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid rgba(233, 196, 106, 0.22);
+  padding-bottom: 10px;
+}
+
+.botw-codex-tab {
+  flex: 1;
+  padding: 9px 14px;
+  border-radius: 4px;
+  border: 1px solid rgba(233, 196, 106, 0.26);
+  background: rgba(18, 24, 33, 0.72);
+  color: var(--botw-muted);
+  font-family: var(--botw-font-serif);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.15s ease;
+}
+
+.botw-codex-tab:hover {
+  color: #ffffff;
+  border-color: rgba(233, 196, 106, 0.55);
+}
+
+.botw-codex-tab.is-active {
+  color: #ffffff;
+  border-color: var(--botw-cyan);
+  background: rgba(14, 52, 70, 0.82);
+  box-shadow: 0 0 16px rgba(56, 232, 255, 0.24), inset 0 -2px 0 var(--botw-cyan);
+}
+
+.botw-codex-tab-count {
+  font-family: var(--botw-font-sans);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--botw-gold-bright);
+  font-variant-numeric: tabular-nums;
+}
+
+.botw-codex-scroll {
+  overflow-y: auto;
+  padding-right: 4px;
+  margin-bottom: 14px;
+  flex: 1 1 auto;
+}
+
+.botw-codex-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 860px) {
+  .botw-codex-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.botw-codex-card {
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  border-radius: 6px;
+  background: rgba(18, 24, 33, 0.88);
+  border: 1px solid rgba(56, 232, 255, 0.36);
+  text-align: left;
+  gap: 8px;
+}
+
+.botw-codex-card.is-evolved {
+  border-color: rgba(250, 204, 21, 0.7);
+  background: linear-gradient(180deg, rgba(46, 37, 15, 0.65), rgba(18, 24, 33, 0.92));
+}
+
+.botw-codex-card.is-locked {
+  border-color: rgba(148, 163, 184, 0.2);
+  background: rgba(11, 15, 21, 0.78);
+  opacity: 0.76;
+}
+
+.botw-codex-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.botw-codex-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  background: radial-gradient(circle, rgba(56, 232, 255, 0.16), rgba(10, 14, 20, 0.92));
+  border: 1px solid rgba(233, 196, 106, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  flex-shrink: 0;
+}
+
+.botw-codex-icon svg {
+  width: 100%;
+  height: 100%;
+}
+
+.botw-codex-card.is-locked .botw-codex-icon {
+  border-color: rgba(148, 163, 184, 0.22);
+  background: rgba(10, 14, 18, 0.9);
+}
+
+.botw-codex-card.is-locked .botw-codex-icon svg {
+  filter: brightness(0.18) saturate(0.15);
+  opacity: 0.75;
+}
+
+.botw-codex-head-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.botw-codex-name {
+  font-family: var(--botw-font-serif);
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+}
+
+.botw-codex-card.is-locked .botw-codex-name {
+  color: #64748b;
+  letter-spacing: 0.14em;
+}
+
+.botw-codex-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.botw-codex-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 232, 255, 0.42);
+  background: rgba(56, 232, 255, 0.14);
+  color: #bae6fd;
+}
+
+.botw-codex-tag.is-minion {
+  border-color: rgba(148, 163, 184, 0.45);
+  background: rgba(148, 163, 184, 0.14);
+  color: #e2e8f0;
+}
+
+.botw-codex-tag.is-elite {
+  border-color: rgba(251, 146, 60, 0.65);
+  background: rgba(234, 88, 12, 0.22);
+  color: #fed7aa;
+}
+
+.botw-codex-tag.is-boss {
+  border-color: rgba(255, 51, 85, 0.75);
+  background: rgba(190, 18, 60, 0.3);
+  color: #fecdd3;
+}
+
+.botw-codex-tag.is-evolved {
+  border-color: #fde047;
+  background: rgba(250, 204, 21, 0.22);
+  color: #fef08a;
+}
+
+.botw-codex-desc {
+  font-size: 12px;
+  line-height: 1.42;
+  color: #cbd5e1;
+  margin: 0;
+  flex: 1;
+}
+
+.botw-codex-card.is-locked .botw-codex-desc {
+  color: #94a3b8;
+  font-style: normal;
+}
+
+.botw-codex-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--botw-gold);
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-variant-numeric: tabular-nums;
+}
+
+.botw-codex-recipe {
+  font-size: 11px;
+  color: #7dd3fc;
+}
+
+.botw-codex-lifetime {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--botw-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.botw-codex-lifetime strong {
+  color: var(--botw-gold-bright);
+  margin-left: 4px;
+}
+
+/* ---------- Mobile Touch Controls: Virtual Joystick & Wind-Dash Button ---------- */
+
+.botw-touch-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 31;
+}
+
+.botw-touch-joystick {
+  position: fixed;
+  left: max(18px, env(safe-area-inset-left, 18px));
+  bottom: max(22px, env(safe-area-inset-bottom, 22px));
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.botw-joy-base {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(16, 26, 36, 0.56) 0%, rgba(10, 16, 22, 0.78) 100%);
+  border: 1.5px solid rgba(233, 196, 106, 0.46);
+  box-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.48),
+    inset 0 0 18px rgba(56, 232, 255, 0.16);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.botw-touch-joystick.is-active .botw-joy-base {
+  border-color: var(--botw-cyan);
+  box-shadow:
+    0 6px 22px rgba(0, 0, 0, 0.55),
+    0 0 18px rgba(56, 232, 255, 0.34),
+    inset 0 0 22px rgba(56, 232, 255, 0.24);
+}
+
+.botw-joy-ring-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.botw-joy-knob {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 32%, #e0f2fe 0%, #38e8ff 42%, #0e7490 100%);
+  border: 2px solid var(--botw-gold-bright);
+  box-shadow:
+    0 3px 12px rgba(0, 0, 0, 0.62),
+    0 0 14px rgba(56, 232, 255, 0.68);
+  pointer-events: none;
+  will-change: transform;
+  transform: translate3d(0px, 0px, 0);
+}
+
+.botw-touch-dash {
+  position: fixed;
+  right: max(18px, env(safe-area-inset-right, 18px));
+  bottom: max(38px, env(safe-area-inset-bottom, 38px));
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  padding: 0;
+  background: radial-gradient(circle at 38% 32%, rgba(28, 44, 54, 0.88), rgba(11, 17, 24, 0.9));
+  border: 1.5px solid rgba(56, 232, 255, 0.68);
+  box-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.55),
+    0 0 18px rgba(56, 232, 255, 0.36);
+  color: #e0f2fe;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  transition: transform 0.1s ease, box-shadow 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
+}
+
+.botw-touch-dash.is-ready {
+  border-color: rgba(56, 232, 255, 0.85);
+  box-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.55),
+    0 0 22px rgba(56, 232, 255, 0.45),
+    inset 0 0 14px rgba(56, 232, 255, 0.16);
+}
+
+.botw-touch-dash.is-exhausted {
+  border-color: rgba(233, 196, 106, 0.35);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48);
+  opacity: 0.72;
+}
+
+.botw-touch-dash.is-pressed {
+  transform: scale(0.92);
+  box-shadow: 0 0 26px rgba(56, 232, 255, 0.75);
+}
+
+.botw-dash-ring-svg {
+  position: absolute;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+  pointer-events: none;
+}
+
+.botw-dash-ring-bg {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 3.5;
+}
+
+.botw-dash-ring-fill {
+  fill: none;
+  stroke: var(--botw-stamina);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: 40px 40px;
+}
+
+.botw-touch-dash.is-exhausted .botw-dash-ring-fill {
+  stroke: var(--botw-crimson);
+}
+
+.botw-dash-icon {
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+}
+
+.botw-dash-label {
+  font-family: var(--botw-font-serif);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--botw-gold-bright);
+  line-height: 1;
+  pointer-events: none;
 }
 
 /* ---------- Showcase Mode Studio Overlay ---------- */
@@ -1314,8 +2168,17 @@
   pointer-events: none;
 }
 
-.botw-dmg-row {
-  grid-template-columns: 148px 1fr 112px;
+/* Lift inventory bar cleanly above virtual joystick whenever touch controls are active */
+.botw-hud.has-touch-controls .botw-hud-bl {
+  bottom: max(148px, calc(env(safe-area-inset-bottom, 22px) + 126px));
+}
+
+.botw-hud.has-touch-controls .botw-slot.is-empty {
+  display: none;
+}
+
+.botw-hud.has-touch-controls .botw-slot-row.is-empty-row {
+  display: none;
 }
 
 /* ---------- Responsive Layout: Tablet & Narrow Mobile (<= 640px) ---------- */
@@ -1498,32 +2361,40 @@
     display: none;
   }
 
-  /* Compact bottom-left inventory slots on phone screens */
+  /* Compact bottom-left inventory slots on phone screens — tucked cleanly above virtual joystick */
   .botw-hud-bl {
     left: 10px;
-    bottom: 10px;
+    bottom: max(148px, calc(env(safe-area-inset-bottom, 22px) + 126px));
     gap: 4px;
+    max-width: calc(100vw - 20px);
   }
 
   .botw-slot-row {
     gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .botw-slot-row.is-empty-row {
+    display: none;
   }
 
   .botw-slot-tag {
-    width: 36px;
-    font-size: 8px;
-    padding-right: 2px;
+    display: none;
+  }
+
+  .botw-slot.is-empty {
+    display: none;
   }
 
   .botw-slot {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
     border-radius: 5px;
   }
 
   .botw-slot-icon {
-    width: 22px;
-    height: 22px;
+    width: 21px;
+    height: 21px;
   }
 
   .botw-slot-lvl {
@@ -1533,7 +2404,7 @@
 
   /* Title & Modal spacing for 390x844 portrait */
   .botw-title-screen {
-    padding: 26px 16px 24px;
+    padding: 24px 14px 20px;
   }
 
   .botw-title-emblem {
@@ -1546,20 +2417,59 @@
     letter-spacing: 0.14em;
   }
 
+  .botw-title-footer {
+    width: 100%;
+    max-width: 360px;
+    gap: 10px;
+  }
+
+  .botw-title-actions {
+    width: 100%;
+    gap: 8px;
+  }
+
+  .botw-title-actions-primary {
+    width: 100%;
+  }
+
+  .botw-title-actions-primary .botw-btn {
+    width: 100%;
+    padding: 11px 18px;
+    font-size: 13px;
+  }
+
+  .botw-title-actions-secondary {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .botw-title-actions-secondary .botw-btn {
+    width: 100%;
+    padding: 8px 8px;
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+  }
+
+  .botw-title-actions-secondary [data-act="showcase"] {
+    grid-column: 1 / -1;
+  }
+
   .botw-modal-backdrop {
-    padding: 14px;
+    padding: 12px;
   }
 
   .botw-levelup-box {
     width: 100%;
-    max-height: calc(100vh - 28px);
+    max-height: calc(100dvh - 24px);
     overflow-y: auto;
     padding: 18px 14px 16px;
   }
 
   .botw-modal-title {
-    font-size: 20px;
-    margin-bottom: 12px;
+    font-size: 19px;
+    margin-bottom: 10px;
   }
 
   .botw-cards-grid {
@@ -1578,6 +2488,147 @@
   }
 
   .botw-card-desc {
+    font-size: 12px;
+  }
+
+  /* Shrine of Blessings mobile 390x844 */
+  .botw-shrine-box {
+    width: 100%;
+    max-height: calc(100dvh - 24px);
+    padding: 16px 14px 14px;
+  }
+
+  .botw-modal-header-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .botw-rupee-bank-pill {
+    padding: 6px 12px;
+    align-self: flex-start;
+  }
+
+  .botw-rupee-bank-val {
+    font-size: 17px;
+  }
+
+  .botw-shrine-grid {
+    grid-template-columns: 1fr;
+    gap: 9px;
+  }
+
+  .botw-shrine-card {
+    padding: 12px;
+  }
+
+  .botw-modal-footer-row {
+    gap: 8px;
+  }
+
+  .botw-modal-footer-row .botw-btn {
+    padding: 9px 14px;
+    font-size: 11px;
+  }
+
+  /* Codex mobile 390x844 */
+  .botw-codex-box {
+    width: 100%;
+    max-height: calc(100dvh - 24px);
+    padding: 16px 14px 14px;
+  }
+
+  .botw-codex-progress-pill {
+    font-size: 10.5px;
+    padding: 5px 11px;
+  }
+
+  .botw-codex-tabs {
+    gap: 5px;
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+  }
+
+  .botw-codex-tab {
+    padding: 7px 6px;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .botw-codex-grid {
+    grid-template-columns: 1fr;
+    gap: 9px;
+  }
+
+  .botw-codex-card {
+    padding: 12px;
+  }
+
+  .botw-codex-lifetime {
+    gap: 8px;
+    font-size: 10.5px;
+  }
+
+  /* Run Summary mobile 390x844 */
+  .botw-summary-box {
+    width: 100%;
+    max-height: calc(100dvh - 24px);
+    padding: 18px 14px 16px;
+  }
+
+  .botw-summary-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 10px 0 14px;
+  }
+
+  .botw-summary-cell {
+    padding: 8px 6px;
+  }
+
+  .botw-summary-value {
+    font-size: 16px;
+  }
+
+  .botw-dmg-breakdown {
+    padding: 10px;
+    margin: 8px 0 16px;
+  }
+
+  .botw-dmg-row {
+    grid-template-columns: 1fr auto;
+    grid-template-rows: auto auto;
+    gap: 4px 8px;
+  }
+
+  .botw-dmg-weapon {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .botw-dmg-val {
+    grid-column: 2;
+    grid-row: 1;
+    font-size: 11px;
+  }
+
+  .botw-dmg-bar-track {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    height: 7px;
+  }
+
+  .botw-summary-actions {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .botw-summary-actions .botw-btn {
+    width: 100%;
+    padding: 10px 14px;
     font-size: 12px;
   }
 }

@@ -1,26 +1,37 @@
 import './styles.css';
 import {
+  ENEMY_CODEX_META,
   HERO_ANIM_STATES,
+  RELIC_META,
+  WEAPON_META,
   type BiomePhase,
   type DamageNumberEvent,
+  type EnemyKind,
   type GamePhase,
   type HeroAnimState,
   type HudSnapshot,
   type IUIManager,
+  type MetaSaveData,
+  type MetaUpgradeDef,
+  type MetaUpgradeId,
+  type RunSummaryData,
   type UICallbacks,
   type UpgradeChoice,
+  type WeaponId,
 } from '../types';
 import {
   CHEST_EMBLEM_SVG,
   getUpgradeIcon,
   heartSvg,
   PAUSE_ICON,
+  RELIC_ICONS,
   RUPEE_ICON,
   SHEIKAH_CORNERS,
   SKULL_ICON,
   SOUND_OFF_ICON,
   SOUND_ON_ICON,
   TITLE_EMBLEM_SVG,
+  WEAPON_ICONS,
 } from './icons';
 import { rng } from '../utils/rng';
 
@@ -75,9 +86,58 @@ const SHOWCASE_ANGLES: ReadonlyArray<{ label: string; deg: number }> = [
 ];
 
 const STAMINA_CIRCUMFERENCE = 2 * Math.PI * 16; // r=16 in 44x44 viewBox
+const DASH_RING_CIRCUMFERENCE = 2 * Math.PI * 36; // r=36 in 80x80 viewBox
+const JOYSTICK_MAX_RADIUS = 36;
 const DAMAGE_POOL_SIZE = 48;
 const DAMAGE_MERGE_RADIUS_SQ = 44 * 44;
 const DAMAGE_MERGE_WINDOW_SEC = 0.18;
+
+const WEAPON_IDS = Object.keys(WEAPON_META) as WeaponId[];
+const ENEMY_KINDS = Object.keys(ENEMY_CODEX_META) as EnemyKind[];
+
+type CodexTab = 'weapons' | 'evolutions' | 'bestiary';
+
+const RUPEE_EMBLEM_SVG = `<svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <polygon points="24,5 38,15 38,33 24,43 10,33 10,15" fill="rgba(34,197,94,0.28)" stroke="#fde047" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="24,11 32,17 32,31 24,37 16,31 16,17" fill="#22c55e" stroke="#bbf7d0" stroke-width="1.4" stroke-linejoin="round"/>
+  <path d="M24 11V37" stroke="#dcfce7" stroke-width="1.2" stroke-opacity="0.7"/>
+</svg>`;
+
+const META_UPGRADE_ICONS: Record<MetaUpgradeId, string> = {
+  heartVessel: RELIC_ICONS.heartyElixir,
+  championsMight: RELIC_ICONS.barbarianBand,
+  hasteElixir: RELIC_ICONS.hylianBoots,
+  sheikahHaste: RELIC_ICONS.ancientCore,
+  korokMagnet: RELIC_ICONS.magnetRune,
+  rupeeGreed: RUPEE_EMBLEM_SVG,
+  staminaVessel: RELIC_ICONS.staminaVessel,
+};
+
+const ENEMY_CODEX_ICONS: Record<EnemyKind, string> = {
+  chuchuBlue: `<svg viewBox="0 0 48 48" fill="none"><path d="M24 9C15 16 11 23 11 30C11 36.5 16.8 40 24 40C31.2 40 37 36.5 37 30C37 23 33 16 24 9Z" fill="rgba(62,200,255,0.34)" stroke="#3ec8ff" stroke-width="2"/><circle cx="19" cy="29" r="3" fill="#fef08a"/><circle cx="29" cy="29" r="3" fill="#fef08a"/><circle cx="19" cy="29" r="1.2" fill="#0f172a"/><circle cx="29" cy="29" r="1.2" fill="#0f172a"/></svg>`,
+  chuchuFire: `<svg viewBox="0 0 48 48" fill="none"><path d="M24 7C21 13 13 18 12 29C12 36 17 40 24 40C31 40 36 36 36 29C35 18 28 14 24 7Z" fill="rgba(255,112,67,0.36)" stroke="#ff7043" stroke-width="2"/><path d="M24 12L28 19H20L24 12Z" fill="#fde047"/><circle cx="19" cy="29" r="3" fill="#fef08a"/><circle cx="29" cy="29" r="3" fill="#fef08a"/><circle cx="19" cy="29" r="1.2" fill="#1e1102"/><circle cx="29" cy="29" r="1.2" fill="#1e1102"/></svg>`,
+  chuchuElectric: `<svg viewBox="0 0 48 48" fill="none"><path d="M24 9C15 16 11 23 11 30C11 36.5 16.8 40 24 40C31.2 40 37 36.5 37 30C37 23 33 16 24 9Z" fill="rgba(255,224,75,0.3)" stroke="#ffe04b" stroke-width="2"/><path d="M26 13L21 21H25L22 27" stroke="#fef9c3" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18.5" cy="30" r="2.7" fill="#ffffff"/><circle cx="29.5" cy="30" r="2.7" fill="#ffffff"/><circle cx="18.5" cy="30" r="1.2" fill="#0f172a"/><circle cx="29.5" cy="30" r="1.2" fill="#0f172a"/></svg>`,
+  boko: `<svg viewBox="0 0 48 48" fill="none"><path d="M24 7L27 15C33 16 37 21 37 28C37 35 31 40 24 40C17 40 11 35 11 28C11 21 15 16 21 15L24 7Z" fill="rgba(255,138,76,0.28)" stroke="#ff8a4c" stroke-width="2"/><path d="M12 22L7 17M36 22L41 17" stroke="#ff8a4c" stroke-width="2.2" stroke-linecap="round"/><circle cx="18.5" cy="27" r="2.8" fill="#fef08a"/><circle cx="29.5" cy="27" r="2.8" fill="#fef08a"/><path d="M20 34H28" stroke="#fed7aa" stroke-width="2" stroke-linecap="round"/></svg>`,
+  keese: `<svg viewBox="0 0 48 48" fill="none"><path d="M24 23C19 16 10 13 6 19C10 21 11 25 9 29C14 27 18 28 21 31L24 33L27 31C30 28 34 27 39 29C37 25 38 21 42 19C38 13 29 16 24 23Z" fill="rgba(179,136,255,0.3)" stroke="#b388ff" stroke-width="2" stroke-linejoin="round"/><circle cx="24" cy="25" r="4.5" fill="#fde047" stroke="#fef9c3" stroke-width="1.2"/><circle cx="24" cy="25" r="1.8" fill="#1e1b4b"/></svg>`,
+  stalknight: `<svg viewBox="0 0 48 48" fill="none"><path d="M24 8C16.5 8 12 13.5 12 21C12 26 14.5 29.5 17 31.5V37H31V31.5C33.5 29.5 36 26 36 21C36 13.5 31.5 8 24 8Z" fill="rgba(217,210,255,0.2)" stroke="#d9d2ff" stroke-width="2"/><circle cx="19" cy="22" r="3" fill="#38e8ff"/><circle cx="29" cy="22" r="3" fill="#38e8ff"/><path d="M20 33V37M24 33V37M28 33V37" stroke="#d9d2ff" stroke-width="1.6"/></svg>`,
+  wizzrobe: `<svg viewBox="0 0 48 48" fill="none"><path d="M24 7L35 20L32 39H16L13 20L24 7Z" fill="rgba(255,171,94,0.24)" stroke="#ffab5e" stroke-width="2" stroke-linejoin="round"/><path d="M18 22H30L24 31L18 22Z" fill="#1e293b" stroke="#fde68a" stroke-width="1.4"/><circle cx="24" cy="25" r="2.2" fill="#38e8ff"/><circle cx="38" cy="14" r="3.5" fill="#ffab5e"/></svg>`,
+  hinox: `<svg viewBox="0 0 48 48" fill="none"><path d="M24 7L27 14C34 15 39 21 39 29C39 36 33 41 24 41C15 41 9 36 9 29C9 21 14 15 21 14L24 7Z" fill="rgba(255,92,124,0.28)" stroke="#ff5c7c" stroke-width="2.2"/><ellipse cx="24" cy="25" rx="7.5" ry="5.5" fill="#fff1f2" stroke="#fda4af" stroke-width="1.5"/><circle cx="24" cy="25" r="3" fill="#e11d48"/><path d="M16 35C19 33 29 33 32 35" stroke="#fde68a" stroke-width="2" stroke-linecap="round"/></svg>`,
+  guardian: `<svg viewBox="0 0 48 48" fill="none"><path d="M13 28C13 17 18 11 24 11C30 11 35 17 35 28H13Z" fill="rgba(56,232,255,0.22)" stroke="#38e8ff" stroke-width="2"/><circle cx="24" cy="21" r="4.5" fill="#ff3355" stroke="#fecdd3" stroke-width="1.4"/><circle cx="24" cy="21" r="1.8" fill="#ffffff"/><path d="M15 28L9 39M20 28L17 40M28 28L31 40M33 28L39 39" stroke="#e9c46a" stroke-width="2.2" stroke-linecap="round"/></svg>`,
+};
+
+const JOYSTICK_RING_SVG = `<svg class="botw-joy-ring-svg" viewBox="0 0 112 112" fill="none">
+  <circle cx="56" cy="56" r="46" stroke="rgba(56,232,255,0.28)" stroke-width="1.2" stroke-dasharray="4 5"/>
+  <path d="M56 8L60 15H52L56 8Z" fill="rgba(233,196,106,0.72)"/>
+  <path d="M56 104L60 97H52L56 104Z" fill="rgba(233,196,106,0.72)"/>
+  <path d="M8 56L15 52V60L8 56Z" fill="rgba(233,196,106,0.72)"/>
+  <path d="M104 56L97 52V60L104 56Z" fill="rgba(233,196,106,0.72)"/>
+</svg>`;
+
+const WIND_DASH_ICON = `<svg class="botw-dash-icon" viewBox="0 0 28 28" fill="none">
+  <path d="M5 10H17C19.5 10 21 8.5 21 6.8C21 5.2 19.6 4 18 4C16.6 4 15.5 4.9 15.2 6" stroke="#38e8ff" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M4 15H21.5C23.5 15 25 16.5 25 18.2C25 20 23.6 21.5 21.8 21.5C20.2 21.5 19.1 20.5 18.8 19.3" stroke="#e0f2fe" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M7 20H14.5" stroke="#e9c46a" stroke-width="2" stroke-linecap="round"/>
+</svg>`;
 
 function esc(value: string): string {
   return value
@@ -129,6 +189,19 @@ export class UIManager implements IUIManager {
   private staminaEl: HTMLDivElement;
   private staminaFillCircle: SVGCircleElement;
 
+  // Mobile touch controls (virtual joystick + wind-dash button)
+  private touchLayerEl: HTMLDivElement;
+  private joyEl: HTMLDivElement;
+  private joyKnobEl: HTMLDivElement;
+  private dashBtnEl: HTMLButtonElement;
+  private dashRingCircle: SVGCircleElement;
+  private touchCapable = false;
+  private lastTouchShown: boolean | null = null;
+  private joyActive = false;
+  private joyPointerId: number | null = null;
+  private lastDashOffsetKey = -1;
+  private lastDashExhausted: boolean | null = null;
+
   // Top-right persistent controls
   private topRightEl: HTMLDivElement;
   private qualityBtn: HTMLButtonElement;
@@ -158,14 +231,33 @@ export class UIManager implements IUIManager {
   private pauseMuteBtn: HTMLButtonElement;
   private pauseQualityBtn: HTMLButtonElement;
   private summaryBackdrop: HTMLDivElement;
+  private summaryBoxEl: HTMLDivElement;
   private summaryKickerEl: HTMLDivElement;
   private summaryTitleEl: HTMLHeadingElement;
   private summaryStatsEl: HTMLDivElement;
   private summaryBreakdownEl: HTMLDivElement;
+  private shrineBackdrop: HTMLDivElement;
+  private shrineRupeesEl: HTMLSpanElement;
+  private shrineGridEl: HTMLDivElement;
+  private shrineRefundBtn: HTMLButtonElement;
+  private shrineOpen = false;
+  private codexBackdrop: HTMLDivElement;
+  private codexProgressEl: HTMLDivElement;
+  private codexTabsEl: HTMLDivElement;
+  private codexGridEl: HTMLDivElement;
+  private codexLifetimeEl: HTMLDivElement;
+  private codexTab: CodexTab = 'weapons';
+  private codexOpen = false;
+  private lastCodexSave: MetaSaveData | null = null;
+  private activeRunSummary: RunSummaryData | null = null;
   private showcaseOverlay: HTMLDivElement;
   private showcaseStateBtns = new Map<HeroAnimState, HTMLButtonElement>();
   private showcaseAngleBtns = new Map<number, HTMLButtonElement>();
   private showcaseCycleBtn: HTMLButtonElement;
+
+  // Window/document listener references for clean disposal
+  private handleResizeBound: () => void;
+  private handleBlurOrHideBound: () => void;
 
   // Diff-check caches to avoid redundant DOM writes
   private lastPhase: GamePhase | null = null;
@@ -343,6 +435,34 @@ export class UIManager implements IUIManager {
     this.staminaFillCircle = this.staminaEl.querySelector('.botw-stamina-ring-fill') as SVGCircleElement;
     this.root.appendChild(this.staminaEl);
 
+    // Mobile Touch Controls (Virtual Joystick + Wind-Dash Button)
+    this.touchLayerEl = document.createElement('div');
+    this.touchLayerEl.className = 'botw-touch-layer botw-hidden';
+    this.touchLayerEl.innerHTML = `
+      <div class="botw-touch-joystick" data-el="touchJoystick" role="application" aria-label="Movement Joystick">
+        <div class="botw-joy-base">
+          ${JOYSTICK_RING_SVG}
+          <div class="botw-joy-knob" data-el="touchKnob"></div>
+        </div>
+      </div>
+      <button type="button" class="botw-touch-dash is-ready" data-el="touchDash" aria-label="Wind Dash">
+        <svg class="botw-dash-ring-svg" viewBox="0 0 80 80">
+          <circle class="botw-dash-ring-bg" cx="40" cy="40" r="36"></circle>
+          <circle class="botw-dash-ring-fill" cx="40" cy="40" r="36"
+            stroke-dasharray="${DASH_RING_CIRCUMFERENCE.toFixed(2)}"
+            stroke-dashoffset="0"></circle>
+        </svg>
+        ${WIND_DASH_ICON}
+        <span class="botw-dash-label">Dash</span>
+      </button>
+    `;
+    this.joyEl = this.touchLayerEl.querySelector('[data-el="touchJoystick"]') as HTMLDivElement;
+    this.joyKnobEl = this.touchLayerEl.querySelector('[data-el="touchKnob"]') as HTMLDivElement;
+    this.dashBtnEl = this.touchLayerEl.querySelector('[data-el="touchDash"]') as HTMLButtonElement;
+    this.dashRingCircle = this.touchLayerEl.querySelector('.botw-dash-ring-fill') as SVGCircleElement;
+    this.bindTouchControls();
+    this.root.appendChild(this.touchLayerEl);
+
     // Dramatic Event Banner
     this.bannerEl = document.createElement('div');
     this.bannerEl.className = 'botw-banner';
@@ -402,8 +522,14 @@ export class UIManager implements IUIManager {
       </div>
       <div class="botw-title-footer">
         <div class="botw-title-actions">
-          <button type="button" class="botw-btn botw-btn-primary" data-act="start">Begin Journey</button>
-          <button type="button" class="botw-btn botw-btn-cyan" data-act="showcase">Hero Showcase</button>
+          <div class="botw-title-actions-primary">
+            <button type="button" class="botw-btn botw-btn-primary" data-act="start">Begin Journey</button>
+          </div>
+          <div class="botw-title-actions-secondary">
+            <button type="button" class="botw-btn botw-btn-sm botw-btn-gold-outline" data-act="shrine">Shrine of Blessings</button>
+            <button type="button" class="botw-btn botw-btn-sm botw-btn-cyan" data-act="codex">Codex</button>
+            <button type="button" class="botw-btn botw-btn-sm" data-act="showcase">Hero Showcase</button>
+          </div>
         </div>
         <div class="botw-controls-legend">
           <span><span class="botw-keycap">WASD / Arrows</span>Move</span>
@@ -415,6 +541,12 @@ export class UIManager implements IUIManager {
     `;
     (this.titleEl.querySelector('[data-act="start"]') as HTMLButtonElement).addEventListener('click', () => {
       this.callbacks.onStartGame();
+    });
+    (this.titleEl.querySelector('[data-act="shrine"]') as HTMLButtonElement).addEventListener('click', () => {
+      this.callbacks.onOpenShrine?.();
+    });
+    (this.titleEl.querySelector('[data-act="codex"]') as HTMLButtonElement).addEventListener('click', () => {
+      this.callbacks.onOpenCodex?.();
     });
     (this.titleEl.querySelector('[data-act="showcase"]') as HTMLButtonElement).addEventListener('click', () => {
       this.callbacks.onOpenShowcase();
@@ -499,19 +631,23 @@ export class UIManager implements IUIManager {
     // Victory / Game Over Summary Modal
     this.summaryBackdrop = document.createElement('div');
     this.summaryBackdrop.className = 'botw-modal-backdrop botw-hidden';
+    this.summaryBackdrop.setAttribute('data-modal', 'summary');
     this.summaryBackdrop.innerHTML = `
-      <div class="botw-panel botw-summary-box">
+      <div class="botw-panel botw-summary-box" data-el="sumBox">
         ${SHEIKAH_CORNERS}
-        <div class="botw-modal-kicker" data-el="sumKicker">CHRONICLE OF HYRULE</div>
-        <h2 class="botw-modal-title" data-el="sumTitle">Fallen in the Wild</h2>
+        <div class="botw-modal-kicker" data-el="sumKicker">CHRONICLE OF THE WILD</div>
+        <h2 class="botw-modal-title" data-el="sumTitle">Fallen Champion</h2>
+        <div class="botw-rune-divider"><span class="botw-rune-diamond"></span></div>
         <div class="botw-summary-stats" data-el="sumStats"></div>
         <div class="botw-dmg-breakdown" data-el="sumBreakdown"></div>
-        <div class="botw-title-actions">
+        <div class="botw-summary-actions">
           <button type="button" class="botw-btn botw-btn-primary" data-act="playAgain">Play Again</button>
-          <button type="button" class="botw-btn" data-act="returnTitle">Title Screen</button>
+          <button type="button" class="botw-btn botw-btn-gold-outline" data-act="summaryShrine">Shrine of Blessings</button>
+          <button type="button" class="botw-btn botw-btn-subtle" data-act="returnTitle">Title</button>
         </div>
       </div>
     `;
+    this.summaryBoxEl = this.summaryBackdrop.querySelector('[data-el="sumBox"]') as HTMLDivElement;
     this.summaryKickerEl = this.summaryBackdrop.querySelector('[data-el="sumKicker"]') as HTMLDivElement;
     this.summaryTitleEl = this.summaryBackdrop.querySelector('[data-el="sumTitle"]') as HTMLHeadingElement;
     this.summaryStatsEl = this.summaryBackdrop.querySelector('[data-el="sumStats"]') as HTMLDivElement;
@@ -519,10 +655,124 @@ export class UIManager implements IUIManager {
     (this.summaryBackdrop.querySelector('[data-act="playAgain"]') as HTMLButtonElement).addEventListener('click', () => {
       this.callbacks.onRestart();
     });
+    (this.summaryBackdrop.querySelector('[data-act="summaryShrine"]') as HTMLButtonElement).addEventListener('click', () => {
+      this.callbacks.onOpenShrine?.();
+    });
     (this.summaryBackdrop.querySelector('[data-act="returnTitle"]') as HTMLButtonElement).addEventListener('click', () => {
       this.callbacks.onReturnTitle();
     });
     this.root.appendChild(this.summaryBackdrop);
+
+    // Shrine of Blessings Modal
+    this.shrineBackdrop = document.createElement('div');
+    this.shrineBackdrop.className = 'botw-modal-backdrop botw-hidden';
+    this.shrineBackdrop.setAttribute('data-modal', 'shrine');
+    this.shrineBackdrop.innerHTML = `
+      <div class="botw-panel botw-shrine-box">
+        ${SHEIKAH_CORNERS}
+        <div class="botw-modal-header-row">
+          <div class="botw-modal-header-text">
+            <div class="botw-modal-kicker">ANCIENT SPIRIT ALTAR</div>
+            <h2 class="botw-modal-title">Shrine of Blessings</h2>
+          </div>
+          <div class="botw-rupee-bank-pill" aria-label="Rupee Bank">
+            ${RUPEE_ICON}
+            <span class="botw-rupee-bank-val" data-el="shrineRupees">0</span>
+            <span class="botw-rupee-bank-label">Rupees</span>
+          </div>
+        </div>
+        <div class="botw-rune-divider"><span class="botw-rune-diamond"></span></div>
+        <div class="botw-shrine-scroll">
+          <div class="botw-shrine-grid" data-el="shrineGrid"></div>
+        </div>
+        <div class="botw-modal-footer-row">
+          <button type="button" class="botw-btn botw-btn-subtle" data-act="refundShrine">Refund All</button>
+          <button type="button" class="botw-btn botw-btn-primary botw-btn-sm" data-act="closeShrine">Close</button>
+        </div>
+      </div>
+    `;
+    this.shrineRupeesEl = this.shrineBackdrop.querySelector('[data-el="shrineRupees"]') as HTMLSpanElement;
+    this.shrineGridEl = this.shrineBackdrop.querySelector('[data-el="shrineGrid"]') as HTMLDivElement;
+    this.shrineRefundBtn = this.shrineBackdrop.querySelector('[data-act="refundShrine"]') as HTMLButtonElement;
+    this.shrineGridEl.addEventListener('click', (e) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-shrine-buy]');
+      if (!target || target.disabled) return;
+      const id = target.getAttribute('data-shrine-buy') as MetaUpgradeId | null;
+      if (id) {
+        this.callbacks.onPurchaseMetaUpgrade?.(id);
+      }
+    });
+    this.shrineRefundBtn.addEventListener('click', () => {
+      this.callbacks.onRefundMetaUpgrades?.();
+    });
+    (this.shrineBackdrop.querySelector('[data-act="closeShrine"]') as HTMLButtonElement).addEventListener('click', () => {
+      if (this.callbacks.onCloseShrine) {
+        this.callbacks.onCloseShrine();
+      } else {
+        this.hideShrine();
+      }
+    });
+    this.shrineBackdrop.addEventListener('click', (e) => {
+      if (e.target === this.shrineBackdrop) {
+        if (this.callbacks.onCloseShrine) this.callbacks.onCloseShrine();
+        else this.hideShrine();
+      }
+    });
+    this.root.appendChild(this.shrineBackdrop);
+
+    // Unlock Codex (Sheikah Compendium) Modal
+    this.codexBackdrop = document.createElement('div');
+    this.codexBackdrop.className = 'botw-modal-backdrop botw-hidden';
+    this.codexBackdrop.setAttribute('data-modal', 'codex');
+    this.codexBackdrop.innerHTML = `
+      <div class="botw-panel botw-codex-box">
+        ${SHEIKAH_CORNERS}
+        <div class="botw-modal-header-row">
+          <div class="botw-modal-header-text">
+            <div class="botw-modal-kicker">SHEIKAH COMPENDIUM</div>
+            <h2 class="botw-modal-title">Codex of Hyrule</h2>
+          </div>
+          <div class="botw-codex-progress-pill" data-el="codexProgress">0 / 21 Discovered</div>
+        </div>
+        <div class="botw-codex-tabs" data-el="codexTabs"></div>
+        <div class="botw-codex-scroll">
+          <div class="botw-codex-grid" data-el="codexGrid"></div>
+        </div>
+        <div class="botw-modal-footer-row">
+          <div class="botw-codex-lifetime" data-el="codexLifetime"></div>
+          <button type="button" class="botw-btn botw-btn-primary botw-btn-sm" data-act="closeCodex">Close</button>
+        </div>
+      </div>
+    `;
+    this.codexProgressEl = this.codexBackdrop.querySelector('[data-el="codexProgress"]') as HTMLDivElement;
+    this.codexTabsEl = this.codexBackdrop.querySelector('[data-el="codexTabs"]') as HTMLDivElement;
+    this.codexGridEl = this.codexBackdrop.querySelector('[data-el="codexGrid"]') as HTMLDivElement;
+    this.codexLifetimeEl = this.codexBackdrop.querySelector('[data-el="codexLifetime"]') as HTMLDivElement;
+    this.codexTabsEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-codex-tab]');
+      if (!btn) return;
+      const tab = btn.getAttribute('data-codex-tab') as CodexTab | null;
+      if (tab && tab !== this.codexTab) {
+        this.codexTab = tab;
+        if (this.lastCodexSave) {
+          this.renderCodexContent(this.lastCodexSave);
+        }
+      }
+    });
+    (this.codexBackdrop.querySelector('[data-act="closeCodex"]') as HTMLButtonElement).addEventListener('click', () => {
+      if (this.callbacks.onCloseCodex) {
+        this.callbacks.onCloseCodex();
+      } else {
+        this.hideCodex();
+      }
+    });
+    this.codexBackdrop.addEventListener('click', (e) => {
+      if (e.target === this.codexBackdrop) {
+        if (this.callbacks.onCloseCodex) this.callbacks.onCloseCodex();
+        else this.hideCodex();
+      }
+    });
+    this.root.appendChild(this.codexBackdrop);
 
     // Showcase Mode Studio Overlay
     this.showcaseOverlay = document.createElement('div');
@@ -588,6 +838,150 @@ export class UIManager implements IUIManager {
 
     this.root.appendChild(this.showcaseOverlay);
     this.container.appendChild(this.root);
+
+    this.touchCapable = this.detectTouchCapable();
+    this.handleResizeBound = () => {
+      const next = this.detectTouchCapable();
+      if (next !== this.touchCapable) {
+        this.touchCapable = next;
+        this.syncTouchControlsVisibility();
+      }
+    };
+    this.handleBlurOrHideBound = () => {
+      this.resetTouchJoystick();
+    };
+    window.addEventListener('resize', this.handleResizeBound, { passive: true });
+    window.addEventListener('blur', this.handleBlurOrHideBound);
+    document.addEventListener('visibilitychange', this.handleBlurOrHideBound);
+  }
+
+  private detectTouchCapable(): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('touch') === '1') return true;
+    } catch {
+      // ignore malformed URL search
+    }
+    if (window.innerWidth <= 768) return true;
+    return typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  }
+
+  private bindTouchControls(): void {
+    const updateFromPointer = (clientX: number, clientY: number): void => {
+      const rect = this.joyEl.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > JOYSTICK_MAX_RADIUS) {
+        const scale = JOYSTICK_MAX_RADIUS / dist;
+        dx *= scale;
+        dy *= scale;
+      }
+      this.joyKnobEl.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+      const nx = Math.max(-1, Math.min(1, dx / JOYSTICK_MAX_RADIUS));
+      const nz = Math.max(-1, Math.min(1, dy / JOYSTICK_MAX_RADIUS));
+      this.callbacks.onTouchMove?.(nx, nz);
+    };
+
+    this.joyEl.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.joyActive = true;
+      this.joyPointerId = e.pointerId;
+      try {
+        this.joyEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic pointer events in tests may not support capture
+      }
+      this.joyEl.classList.add('is-active');
+      updateFromPointer(e.clientX, e.clientY);
+    });
+
+    this.joyEl.addEventListener('pointermove', (e) => {
+      if (!this.joyActive) return;
+      if (this.joyPointerId !== null && e.pointerId !== this.joyPointerId) return;
+      e.preventDefault();
+      updateFromPointer(e.clientX, e.clientY);
+    });
+
+    const endJoy = (e: PointerEvent): void => {
+      if (!this.joyActive) return;
+      if (this.joyPointerId !== null && e.pointerId !== this.joyPointerId) return;
+      this.resetTouchJoystick();
+    };
+    this.joyEl.addEventListener('pointerup', endJoy);
+    this.joyEl.addEventListener('pointercancel', endJoy);
+    this.joyEl.addEventListener('lostpointercapture', () => {
+      if (this.joyActive) this.resetTouchJoystick();
+    });
+
+    this.dashBtnEl.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.dashBtnEl.classList.add('is-pressed');
+      this.callbacks.onTouchDash?.();
+    });
+    const clearDashPress = (): void => {
+      this.dashBtnEl.classList.remove('is-pressed');
+    };
+    this.dashBtnEl.addEventListener('pointerup', clearDashPress);
+    this.dashBtnEl.addEventListener('pointercancel', clearDashPress);
+    this.dashBtnEl.addEventListener('pointerleave', clearDashPress);
+    this.dashBtnEl.addEventListener('click', (e) => {
+      if (e.detail === 0) {
+        this.callbacks.onTouchDash?.();
+      }
+    });
+  }
+
+  private resetTouchJoystick(): void {
+    if (this.joyPointerId !== null) {
+      try {
+        if (this.joyEl.hasPointerCapture(this.joyPointerId)) {
+          this.joyEl.releasePointerCapture(this.joyPointerId);
+        }
+      } catch {
+        // ignore if already released
+      }
+    }
+    const wasActive = this.joyActive;
+    this.joyActive = false;
+    this.joyPointerId = null;
+    this.joyEl.classList.remove('is-active');
+    this.joyKnobEl.style.transform = 'translate3d(0px, 0px, 0)';
+    if (wasActive) {
+      this.callbacks.onTouchMove?.(0, 0);
+    }
+  }
+
+  private syncTopRightVisibility(): void {
+    const phase = this.lastPhase;
+    const inModal =
+      phase === 'levelup' ||
+      phase === 'chest' ||
+      phase === 'paused' ||
+      phase === 'gameover' ||
+      phase === 'victory' ||
+      this.shrineOpen ||
+      this.codexOpen;
+    this.topRightEl.classList.toggle('botw-hidden', inModal);
+  }
+
+  private syncTouchControlsVisibility(): void {
+    this.touchCapable = this.detectTouchCapable();
+    const show =
+      this.touchCapable &&
+      this.lastPhase === 'playing' &&
+      !this.shrineOpen &&
+      !this.codexOpen;
+    if (this.lastTouchShown === show) return;
+    this.lastTouchShown = show;
+    this.touchLayerEl.classList.toggle('botw-hidden', !show);
+    this.hudEl.classList.toggle('has-touch-controls', show);
+    if (!show) {
+      this.resetTouchJoystick();
+    }
   }
 
   public update(snapshot: HudSnapshot, dt: number): void {
@@ -619,10 +1013,13 @@ export class UIManager implements IUIManager {
     if (snapshot.phase === 'gameover' || snapshot.phase === 'victory') {
       if (this.lastSummaryPhase !== snapshot.phase) {
         this.lastSummaryPhase = snapshot.phase;
-        this.renderSummary(snapshot);
+        if (!this.activeRunSummary || this.activeRunSummary.victory !== (snapshot.phase === 'victory')) {
+          this.renderSummary(snapshot);
+        }
       }
     } else {
       this.lastSummaryPhase = null;
+      this.activeRunSummary = null;
     }
   }
 
@@ -637,18 +1034,9 @@ export class UIManager implements IUIManager {
       phase === 'chest' ||
       phase === 'paused';
 
-    const inModal =
-      phase === 'levelup' ||
-      phase === 'chest' ||
-      phase === 'paused' ||
-      phase === 'gameover' ||
-      phase === 'victory';
-
     this.titleEl.classList.toggle('botw-hidden', phase !== 'title');
     this.hudEl.classList.toggle('botw-hidden', !inRun);
     this.xpTrackEl.classList.toggle('botw-hidden', !inRun);
-    // Hide top-right mute/pause controls while modals are open so they never overlap modal cards on mobile
-    this.topRightEl.classList.toggle('botw-hidden', inModal);
     this.pauseBtn.classList.toggle('botw-hidden', phase !== 'playing');
     this.pauseBackdrop.classList.toggle('botw-hidden', phase !== 'paused');
     this.summaryBackdrop.classList.toggle(
@@ -663,6 +1051,13 @@ export class UIManager implements IUIManager {
     if (phase !== 'chest') {
       this.chestBackdrop.classList.add('botw-hidden');
     }
+    if (phase === 'playing') {
+      this.hideShrine();
+      this.hideCodex();
+    }
+    this.syncTopRightVisibility();
+    this.syncTouchControlsVisibility();
+
     if (phase === 'title' || phase === 'showcase') {
       for (let i = 0; i < this.dmgPool.length; i++) {
         const d = this.dmgPool[i];
@@ -827,7 +1222,7 @@ export class UIManager implements IUIManager {
       for (let i = 0; i < 6; i++) {
         const w = snapshot.weapons[i];
         if (!w) {
-          html += '<div class="botw-slot"></div>';
+          html += '<div class="botw-slot is-empty"></div>';
         } else {
           html += `
             <div class="botw-slot is-filled ${w.evolved ? 'is-evolved' : ''}" title="${esc(w.evolved && w.evolvedName ? w.evolvedName : w.name)}">
@@ -868,11 +1263,12 @@ export class UIManager implements IUIManager {
     }
     if (relicsSig !== this.lastRelicsSig) {
       this.lastRelicsSig = relicsSig;
+      this.relicsRowEl.classList.toggle('is-empty-row', snapshot.relics.length === 0);
       let html = '<span class="botw-slot-tag">Relics</span>';
       for (let i = 0; i < 6; i++) {
         const r = snapshot.relics[i];
         if (!r) {
-          html += '<div class="botw-slot"></div>';
+          html += '<div class="botw-slot is-empty"></div>';
         } else {
           html += `
             <div class="botw-slot is-filled" title="${esc(r.name)}">
@@ -926,6 +1322,21 @@ export class UIManager implements IUIManager {
       if (offsetKey !== this.lastStaminaOffsetKey) {
         this.lastStaminaOffsetKey = offsetKey;
         this.staminaFillCircle.setAttribute('stroke-dashoffset', (offsetKey * 0.01).toFixed(2));
+      }
+    }
+
+    // Touch Dash Button Stamina Ring (cache-guarded writes)
+    if (this.lastTouchShown) {
+      const dashOffset = DASH_RING_CIRCUMFERENCE * (1 - ratio);
+      const dashOffsetKey = Math.round(dashOffset * 100);
+      if (dashOffsetKey !== this.lastDashOffsetKey) {
+        this.lastDashOffsetKey = dashOffsetKey;
+        this.dashRingCircle.setAttribute('stroke-dashoffset', (dashOffsetKey * 0.01).toFixed(2));
+      }
+      if (this.lastDashExhausted !== exhausted) {
+        this.lastDashExhausted = exhausted;
+        this.dashBtnEl.classList.toggle('is-exhausted', exhausted);
+        this.dashBtnEl.classList.toggle('is-ready', !exhausted);
       }
     }
   }
@@ -1033,41 +1444,64 @@ export class UIManager implements IUIManager {
   }
 
   private renderSummary(snapshot: HudSnapshot): void {
-    const isVictory = snapshot.phase === 'victory';
+    const p = snapshot.player;
+    const fallbackSummary: RunSummaryData = {
+      victory: snapshot.phase === 'victory',
+      timeSec: snapshot.timeSec,
+      kills: p.kills,
+      level: p.level,
+      rupeesEarned: p.rupees,
+      totalBankedRupees: p.rupees,
+      biome: snapshot.biome,
+      weaponDamageStats: snapshot.weaponDamageStats,
+    };
+    this.renderSummaryData(fallbackSummary);
+  }
+
+  private renderSummaryData(summary: RunSummaryData): void {
+    const isVictory = summary.victory;
+    this.summaryBoxEl.classList.toggle('is-victory', isVictory);
+    this.summaryBoxEl.classList.toggle('is-defeat', !isVictory);
     this.summaryKickerEl.textContent = isVictory
       ? 'DAWN BREAKS OVER HYRULE'
       : 'CHRONICLE OF THE WILD';
-    this.summaryTitleEl.textContent = isVictory ? 'Victory Achieved' : 'Fallen in the Wild';
+    this.summaryTitleEl.textContent = isVictory ? 'Hyrule Endures' : 'Fallen Champion';
 
-    const p = snapshot.player;
     this.summaryStatsEl.innerHTML = `
       <div class="botw-summary-cell">
-        <div class="botw-summary-label">Survived</div>
-        <div class="botw-summary-value">${formatTime(snapshot.timeSec)}</div>
+        <div class="botw-summary-label">Time Survived</div>
+        <div class="botw-summary-value">${formatTime(summary.timeSec)}</div>
+        <div class="botw-summary-sub">${esc(BIOME_LABELS[summary.biome])}</div>
+      </div>
+      <div class="botw-summary-cell">
+        <div class="botw-summary-label">Enemies Slain</div>
+        <div class="botw-summary-value">${formatNumber(summary.kills)}</div>
+        <div class="botw-summary-sub">Foes Vanquished</div>
       </div>
       <div class="botw-summary-cell">
         <div class="botw-summary-label">Level</div>
-        <div class="botw-summary-value">${p.level}</div>
+        <div class="botw-summary-value">LV ${summary.level}</div>
+        <div class="botw-summary-sub">Spirit Rank</div>
       </div>
       <div class="botw-summary-cell">
-        <div class="botw-summary-label">Foes Felled</div>
-        <div class="botw-summary-value">${formatNumber(p.kills)}</div>
-      </div>
-      <div class="botw-summary-cell">
-        <div class="botw-summary-label">Rupees</div>
-        <div class="botw-summary-value">${formatNumber(p.rupees)}</div>
+        <div class="botw-summary-label">Rupees Banked</div>
+        <div class="botw-summary-value is-rupee">+${formatNumber(summary.rupeesEarned)}</div>
+        <div class="botw-summary-sub">${formatNumber(summary.totalBankedRupees)} total</div>
       </div>
     `;
 
-    const stats = [...snapshot.weaponDamageStats].sort((a, b) => b.totalDamage - a.totalDamage);
+    const stats = [...summary.weaponDamageStats].sort((a, b) => b.totalDamage - a.totalDamage);
     const maxDmg = Math.max(1, ...stats.map((s) => s.totalDamage));
 
     if (stats.length === 0) {
-      this.summaryBreakdownEl.innerHTML = '';
+      this.summaryBreakdownEl.innerHTML = `
+        <div class="botw-dmg-breakdown-title">Damage Per Weapon</div>
+        <div class="botw-summary-label" style="margin:4px 0 0;">No weapon damage dealt this run.</div>
+      `;
       return;
     }
 
-    let html = '<div class="botw-dmg-breakdown-title">Damage Breakdown by Weapon</div>';
+    let html = '<div class="botw-dmg-breakdown-title">Damage Per Weapon</div>';
     for (const s of stats) {
       const pct = Math.max(4, Math.min(100, (s.totalDamage / maxDmg) * 100));
       const barBg = s.evolved
@@ -1075,7 +1509,10 @@ export class UIManager implements IUIManager {
         : `linear-gradient(90deg, #0ea5e9, ${esc(s.accentColor || '#38e8ff')})`;
       html += `
         <div class="botw-dmg-row">
-          <span>${s.evolved ? '★ ' : ''}${esc(s.name)}</span>
+          <div class="botw-dmg-weapon" title="${esc(s.name)}">
+            <span class="botw-dmg-icon">${getUpgradeIcon(s.id)}</span>
+            <span class="botw-dmg-name">${s.evolved ? '<span class="botw-dmg-evolved-star">★</span>' : ''}${esc(s.name)}</span>
+          </div>
           <div class="botw-dmg-bar-track">
             <div class="botw-dmg-bar-fill" style="width:${pct.toFixed(1)}%;background:${barBg};"></div>
           </div>
@@ -1084,6 +1521,224 @@ export class UIManager implements IUIManager {
       `;
     }
     this.summaryBreakdownEl.innerHTML = html;
+  }
+
+  public showRunSummary(summary: RunSummaryData): void {
+    this.activeRunSummary = summary;
+    this.hideShrine();
+    this.hideCodex();
+    this.renderSummaryData(summary);
+    this.summaryBackdrop.classList.remove('botw-hidden');
+    this.syncTopRightVisibility();
+    this.syncTouchControlsVisibility();
+  }
+
+  public showShrine(save: MetaSaveData, defs: readonly MetaUpgradeDef[]): void {
+    this.hideCodex();
+    this.shrineOpen = true;
+    this.shrineRupeesEl.textContent = formatNumber(save.rupees);
+
+    let totalOwnedRanks = 0;
+    let html = '';
+    for (const def of defs) {
+      const rank = Math.max(0, Math.min(def.maxRank, save.upgrades[def.id] ?? 0));
+      totalOwnedRanks += rank;
+      const maxed = rank >= def.maxRank;
+      const cost = def.baseCost + rank * def.costStep;
+      const affordable = !maxed && save.rupees >= cost;
+
+      let pipsHtml = '';
+      for (let i = 0; i < def.maxRank; i++) {
+        pipsHtml += `<span class="botw-rank-pip${i < rank ? ' is-owned' : ''}"></span>`;
+      }
+
+      const effectText = maxed
+        ? `Maxed: ${def.effectLabel(rank)}`
+        : rank > 0
+          ? `${def.effectLabel(rank)} → ${def.effectLabel(rank + 1)}`
+          : `Next: ${def.effectLabel(1)}`;
+
+      const actionHtml = maxed
+        ? '<div class="botw-shrine-max-badge">Maxed</div>'
+        : `<button type="button" class="botw-shrine-buy-btn" data-shrine-buy="${def.id}"${affordable ? '' : ' disabled'}>${RUPEE_ICON}<span>${formatNumber(cost)}</span></button>`;
+
+      html += `
+        <div class="botw-shrine-card${maxed ? ' is-maxed' : ''}">
+          <div class="botw-shrine-card-top">
+            <div class="botw-shrine-icon" style="border-color:${esc(def.accentColor)}">
+              ${META_UPGRADE_ICONS[def.id]}
+            </div>
+            <div class="botw-shrine-title-wrap">
+              <div class="botw-shrine-name">${esc(def.name)}</div>
+              <div class="botw-shrine-rank-text">Rank ${rank} / ${def.maxRank}</div>
+            </div>
+          </div>
+          <p class="botw-shrine-desc">${esc(def.description)}</p>
+          <div class="botw-shrine-effect">${esc(effectText)}</div>
+          <div class="botw-rank-pips">${pipsHtml}</div>
+          ${actionHtml}
+        </div>
+      `;
+    }
+
+    this.shrineGridEl.innerHTML = html;
+    this.shrineRefundBtn.disabled = totalOwnedRanks === 0;
+    this.shrineBackdrop.classList.remove('botw-hidden');
+    this.syncTopRightVisibility();
+    this.syncTouchControlsVisibility();
+  }
+
+  public hideShrine(): void {
+    if (!this.shrineOpen && this.shrineBackdrop.classList.contains('botw-hidden')) return;
+    this.shrineOpen = false;
+    this.shrineBackdrop.classList.add('botw-hidden');
+    this.syncTopRightVisibility();
+    this.syncTouchControlsVisibility();
+  }
+
+  public showCodex(save: MetaSaveData): void {
+    this.hideShrine();
+    this.codexOpen = true;
+    this.lastCodexSave = save;
+    this.renderCodexContent(save);
+    this.codexBackdrop.classList.remove('botw-hidden');
+    this.syncTopRightVisibility();
+    this.syncTouchControlsVisibility();
+  }
+
+  public hideCodex(): void {
+    if (!this.codexOpen && this.codexBackdrop.classList.contains('botw-hidden')) return;
+    this.codexOpen = false;
+    this.codexBackdrop.classList.add('botw-hidden');
+    this.syncTopRightVisibility();
+    this.syncTouchControlsVisibility();
+  }
+
+  private renderCodexContent(save: MetaSaveData): void {
+    const unlockedWeaponSet = new Set<WeaponId>(save.unlockedWeapons);
+    const unlockedEvoSet = new Set<WeaponId>(save.unlockedEvolutions);
+    const discoveredEnemySet = new Set<EnemyKind>(save.discoveredEnemies);
+    for (const kind of ENEMY_KINDS) {
+      if ((save.enemyKills[kind] ?? 0) > 0) {
+        discoveredEnemySet.add(kind);
+      }
+    }
+
+    const weaponsCount = WEAPON_IDS.filter((id) => unlockedWeaponSet.has(id)).length;
+    const evosCount = WEAPON_IDS.filter((id) => unlockedEvoSet.has(id)).length;
+    const enemiesCount = ENEMY_KINDS.filter((k) => discoveredEnemySet.has(k)).length;
+    const totalEntries = WEAPON_IDS.length * 2 + ENEMY_KINDS.length;
+    const totalDiscovered = weaponsCount + evosCount + enemiesCount;
+
+    this.codexProgressEl.textContent = `${totalDiscovered} / ${totalEntries} Discovered`;
+
+    this.codexTabsEl.innerHTML = `
+      <button type="button" class="botw-codex-tab${this.codexTab === 'weapons' ? ' is-active' : ''}" data-codex-tab="weapons">
+        <span>Weapons</span>
+        <span class="botw-codex-tab-count">${weaponsCount} / ${WEAPON_IDS.length}</span>
+      </button>
+      <button type="button" class="botw-codex-tab${this.codexTab === 'evolutions' ? ' is-active' : ''}" data-codex-tab="evolutions">
+        <span>Evolutions</span>
+        <span class="botw-codex-tab-count">${evosCount} / ${WEAPON_IDS.length}</span>
+      </button>
+      <button type="button" class="botw-codex-tab${this.codexTab === 'bestiary' ? ' is-active' : ''}" data-codex-tab="bestiary">
+        <span>Bestiary</span>
+        <span class="botw-codex-tab-count">${enemiesCount} / ${ENEMY_KINDS.length}</span>
+      </button>
+    `;
+
+    let gridHtml = '';
+    if (this.codexTab === 'weapons') {
+      for (const id of WEAPON_IDS) {
+        const meta = WEAPON_META[id];
+        const relic = RELIC_META[meta.evolutionRelic];
+        const unlocked = unlockedWeaponSet.has(id);
+        gridHtml += `
+          <div class="botw-codex-card${unlocked ? '' : ' is-locked'}">
+            <div class="botw-codex-card-head">
+              <div class="botw-codex-icon" style="${unlocked ? `border-color:${esc(meta.accentColor)}` : ''}">
+                ${WEAPON_ICONS[id] ?? getUpgradeIcon(id)}
+              </div>
+              <div class="botw-codex-head-meta">
+                <div class="botw-codex-name">${unlocked ? esc(meta.name) : '???'}</div>
+                <div class="botw-codex-badges">
+                  <span class="botw-codex-tag">${unlocked ? `Max Lv ${meta.maxLevel}` : 'Locked'}</span>
+                </div>
+              </div>
+            </div>
+            <p class="botw-codex-desc">${unlocked ? esc(meta.description) : 'Acquire this weapon via Level-Up or Shrine Chest to record it in the Sheikah Compendium.'}</p>
+            <div class="botw-codex-foot">
+              <span class="botw-codex-recipe">${unlocked ? `Synergy: ${esc(relic.name)}` : 'Synergy: ???'}</span>
+            </div>
+          </div>
+        `;
+      }
+    } else if (this.codexTab === 'evolutions') {
+      for (const id of WEAPON_IDS) {
+        const meta = WEAPON_META[id];
+        const relic = RELIC_META[meta.evolutionRelic];
+        const unlocked = unlockedEvoSet.has(id);
+        const baseKnown = unlockedWeaponSet.has(id);
+        const recipeText = unlocked || baseKnown
+          ? `${meta.name} (Lv ${meta.maxLevel}) + ${relic.name}`
+          : 'Max Weapon + Matching Synergy Relic';
+        gridHtml += `
+          <div class="botw-codex-card${unlocked ? ' is-evolved' : ' is-locked'}">
+            <div class="botw-codex-card-head">
+              <div class="botw-codex-icon" style="${unlocked ? 'border-color:#fde047' : ''}">
+                ${WEAPON_ICONS[id] ?? getUpgradeIcon(id)}
+              </div>
+              <div class="botw-codex-head-meta">
+                <div class="botw-codex-name">${unlocked ? `★ ${esc(meta.evolvedName)}` : '???'}</div>
+                <div class="botw-codex-badges">
+                  <span class="botw-codex-tag${unlocked ? ' is-evolved' : ''}">${unlocked ? 'Awakened' : 'Sealed'}</span>
+                </div>
+              </div>
+            </div>
+            <p class="botw-codex-desc">${unlocked ? esc(meta.evolvedDescription) : 'Claim a Shrine Chest or Level-Up evolution after pairing a Max Level weapon with its synergy relic.'}</p>
+            <div class="botw-codex-foot">
+              <span class="botw-codex-recipe">${esc(recipeText)}</span>
+            </div>
+          </div>
+        `;
+      }
+    } else {
+      for (const kind of ENEMY_KINDS) {
+        const entry = ENEMY_CODEX_META[kind];
+        const unlocked = discoveredEnemySet.has(kind);
+        const kills = save.enemyKills[kind] ?? 0;
+        const catLabel = entry.category === 'boss' ? 'Boss' : entry.category === 'elite' ? 'Elite' : 'Minion';
+        gridHtml += `
+          <div class="botw-codex-card${unlocked ? '' : ' is-locked'}">
+            <div class="botw-codex-card-head">
+              <div class="botw-codex-icon" style="${unlocked ? `border-color:${esc(entry.accentColor)}` : ''}">
+                ${ENEMY_CODEX_ICONS[kind]}
+              </div>
+              <div class="botw-codex-head-meta">
+                <div class="botw-codex-name">${unlocked ? esc(entry.name) : '???'}</div>
+                <div class="botw-codex-badges">
+                  <span class="botw-codex-tag is-${entry.category}">${catLabel}</span>
+                </div>
+              </div>
+            </div>
+            <p class="botw-codex-desc">${unlocked ? esc(entry.description) : 'Encounter this foe in Hyrule to log its combat profile.'}</p>
+            <div class="botw-codex-foot">
+              <span class="botw-stat-chip">${SKULL_ICON}<span>${formatNumber(kills)} Slain</span></span>
+              <span>${unlocked ? 'Logged' : 'Undiscovered'}</span>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    this.codexGridEl.innerHTML = gridHtml;
+    const st = save.stats;
+    this.codexLifetimeEl.innerHTML = `
+      <span>Runs<strong>${formatNumber(st.totalRuns)}</strong></span>
+      <span>Victories<strong>${formatNumber(st.victories)}</strong></span>
+      <span>Best<strong>${formatTime(st.bestTimeSec)}</strong></span>
+      <span>Slain<strong>${formatNumber(st.totalKills)}</strong></span>
+    `;
   }
 
   public showLevelUp(choices: UpgradeChoice[], level: number): void {
@@ -1316,6 +1971,10 @@ export class UIManager implements IUIManager {
   }
 
   public dispose(): void {
+    this.resetTouchJoystick();
+    window.removeEventListener('resize', this.handleResizeBound);
+    window.removeEventListener('blur', this.handleBlurOrHideBound);
+    document.removeEventListener('visibilitychange', this.handleBlurOrHideBound);
     this.root.remove();
   }
 }

@@ -14,6 +14,8 @@ export class InputManager {
   private pointerX = 0;
   private pointerY = 0;
   private pointerActive = false;
+  private touchMoveX = 0;
+  private touchMoveZ = 0;
   private hasGestured = false;
   private readonly callbacks: InputCallbacks;
   private readonly canvas: HTMLCanvasElement;
@@ -32,7 +34,10 @@ export class InputManager {
     this.onKeyUpBound = (e) => this.handleKeyUp(e);
     this.onPointerMoveBound = (e) => this.handlePointerMove(e);
     this.onPointerDownBound = (e) => this.handlePointerDown(e);
-    this.onBlurBound = () => this.keys.clear();
+    this.onBlurBound = () => {
+      this.keys.clear();
+      this.clearTouchInput();
+    };
 
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
@@ -87,6 +92,7 @@ export class InputManager {
   }
 
   private handlePointerMove(e: PointerEvent): void {
+    if (e.pointerType === 'touch') return;
     this.pointerX = e.clientX;
     this.pointerY = e.clientY;
     this.pointerActive = true;
@@ -94,9 +100,36 @@ export class InputManager {
 
   private handlePointerDown(e: PointerEvent): void {
     this.markGesture();
+    if (e.pointerType === 'touch') return;
     this.pointerX = e.clientX;
     this.pointerY = e.clientY;
     this.pointerActive = true;
+  }
+
+  public setTouchMove(x: number, z: number): void {
+    const safeX = Number.isFinite(x) ? x : 0;
+    const safeZ = Number.isFinite(z) ? z : 0;
+    const mag = Math.hypot(safeX, safeZ);
+    if (mag > 1) {
+      this.touchMoveX = safeX / mag;
+      this.touchMoveZ = safeZ / mag;
+    } else {
+      this.touchMoveX = safeX;
+      this.touchMoveZ = safeZ;
+    }
+    if (mag > 0.05) {
+      this.markGesture();
+    }
+  }
+
+  public triggerTouchDash(): void {
+    this.markGesture();
+    this.dashQueued = true;
+  }
+
+  public clearTouchInput(): void {
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
   }
 
   public getMoveVector(out: THREE.Vector2, heroScreenX?: number, heroScreenY?: number): THREE.Vector2 {
@@ -108,7 +141,21 @@ export class InputManager {
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) z -= 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) z += 1;
 
-    if (x === 0 && z === 0 && this.mouseFollow && this.pointerActive) {
+    if (x !== 0 || z !== 0) {
+      const len = Math.hypot(x, z);
+      out.set(x / len, z / len);
+      return out;
+    }
+
+    const touchMag = Math.hypot(this.touchMoveX, this.touchMoveZ);
+    if (touchMag > 0.05) {
+      const clampedMag = Math.min(1, touchMag);
+      const scale = clampedMag / touchMag;
+      out.set(this.touchMoveX * scale, this.touchMoveZ * scale);
+      return out;
+    }
+
+    if (this.mouseFollow && this.pointerActive) {
       const cx = heroScreenX ?? this.canvas.clientWidth * 0.5;
       const cy = heroScreenY ?? this.canvas.clientHeight * 0.5;
       const dx = this.pointerX - cx;
@@ -116,17 +163,12 @@ export class InputManager {
       const distSq = dx * dx + dy * dy;
       if (distSq > 36 * 36) {
         const dist = Math.sqrt(distSq);
-        x = dx / dist;
-        z = dy / dist;
+        out.set(dx / dist, dy / dist);
+        return out;
       }
     }
 
-    const len = Math.hypot(x, z);
-    if (len > 1e-4) {
-      out.set(x / len, z / len);
-    } else {
-      out.set(0, 0);
-    }
+    out.set(0, 0);
     return out;
   }
 
@@ -144,6 +186,7 @@ export class InputManager {
 
   public clearTransient(): void {
     this.dashQueued = false;
+    this.clearTouchInput();
   }
 
   public isMouseFollowEnabled(): boolean {
