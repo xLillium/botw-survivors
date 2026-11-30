@@ -581,12 +581,16 @@ export class HeroAnimator {
       }
 
       if (isUpperBodyAction(this.activeAction)) {
-        const inW = smoothstep01(actionNormT, 0, 0.14);
+        const inW = smoothstep01(actionNormT, 0, 0.08);
         const outW = 1 - smoothstep01(actionNormT, 0.78, 1.0);
         const rawWeight = inW * outW;
         const blendW = clamp01(
-          this.actionBlendSpring.update(rawWeight, actionNormT < 0.55 ? 38 : 20, dt)
+          this.actionBlendSpring.update(rawWeight, actionNormT < 0.55 ? 56 : 22, dt)
         );
+        if (this.activeAction === 'slash1' || this.activeAction === 'slash2') {
+          const stepScale = this.smoothedSpeed < 0.25 ? 1 - this.smoothedSpeed * 4 : 0;
+          this.actionPose.bodyOffset.z *= stepScale;
+        }
         layerUpperBodyPose(targetPose, this.actionPose, blendW);
         if (this.activeAction === 'slash1' || this.activeAction === 'slash2') {
           // Subtle lower-body hip torque & grounded lunge weight so legs participate in slashes
@@ -667,23 +671,23 @@ export class HeroAnimator {
   ): void {
     const o = this.poseOmegas;
     if (activeAction === 'slash1' || activeAction === 'slash2') {
-      if (normT >= 0.20 && normT < 0.48) {
+      if (normT >= 0.18 && normT < 0.48) {
         // Ultra-snappy whip strike & contact hold
-        o.body = 28;
+        o.body = 38;
+        o.spine = 54;
+        o.head = 34;
+        o.leftArm = 50;
+        o.rightArm = 58;
+        o.legs = 26;
+        o.face = 36;
+      } else if (normT < 0.18) {
+        // Coiled wind-up
+        o.body = 30;
         o.spine = 40;
-        o.head = 28;
+        o.head = 26;
         o.leftArm = 36;
         o.rightArm = 42;
         o.legs = 24;
-        o.face = 34;
-      } else if (normT < 0.20) {
-        // Coiled wind-up
-        o.body = 24;
-        o.spine = 30;
-        o.head = 22;
-        o.leftArm = 28;
-        o.rightArm = 32;
-        o.legs = 22;
         o.face = 30;
       } else {
         // Overshoot & spring settle
@@ -785,34 +789,38 @@ export class HeroAnimator {
     stopSettle: number = 0
   ): void {
     const breath1 = Math.sin(elapsed * 1.95);
+    const breathLag1 = Math.sin(elapsed * 1.95 - 0.35);
+    const breathLag2 = Math.sin(elapsed * 1.95 - 0.70);
+    const breathLag3 = Math.sin(elapsed * 1.95 - 1.05);
     const breath2 = Math.sin(elapsed * 0.78 + 0.8);
     const sway = Math.sin(elapsed * 0.96);
 
     // Heroic relaxed contrapposto + momentum plant-step cushion when decelerating from run
-    p.pelvisOffset.x = -0.022 + sway * 0.016;
+    p.pelvisOffset.x = -0.025 + sway * 0.032;
     p.pelvisOffset.y = -0.006 + breath1 * 0.010 - stopSettle * 0.045;
-    p.pelvis.y = -0.14 + sway * 0.028;
-    p.pelvis.z = 0.042 - sway * 0.018;
+    p.pelvis.y = -0.14 + sway * 0.045;
+    p.pelvis.z = 0.055 - sway * 0.042;
 
-    // Counter-balanced S-curve spine
-    p.spineLower.x = 0.02 + breath1 * 0.02 + stopSettle * 0.08;
-    p.spineLower.y = 0.05;
-    p.spineLower.z = -0.028 + sway * 0.014;
+    // Cascading S-curve spine breathing wave with natural phase lag
+    p.spineLower.x = 0.03 + breath1 * 0.045 + stopSettle * 0.08;
+    p.spineLower.y = 0.06 - sway * 0.024;
+    p.spineLower.z = -0.034 + sway * 0.028;
 
-    p.spineUpper.x = 0.025 - breath1 * 0.024 + stopSettle * 0.05;
-    p.spineUpper.y = 0.08;
-    p.spineUpper.z = -0.02 + sway * 0.01;
+    p.spineUpper.x = 0.035 - breathLag1 * 0.055 + stopSettle * 0.05;
+    p.spineUpper.y = 0.09 - sway * 0.030;
+    p.spineUpper.z = -0.024 + sway * 0.022;
 
-    p.chest.x = -0.02 - breath1 * 0.03;
-    p.chest.y = 0.14;
+    p.chest.x = -0.025 - breathLag2 * 0.070;
+    p.chest.y = 0.14 - sway * 0.025;
+    p.chest.z = 0.012 + sway * 0.015;
 
-    // Natural curious head gaze
-    const glance = Math.sin(elapsed * 0.58) * 0.16 + Math.sin(elapsed * 1.18) * 0.06;
-    p.neck.x = 0.03 + Math.sin(elapsed * 1.95 - 0.5) * 0.022;
-    p.neck.y = -0.05 + glance * 0.35;
-    p.head.x = -0.02 + breath2 * 0.03 - stopSettle * 0.06;
-    p.head.y = -0.08 + glance * 0.65;
-    p.head.z = Math.sin(elapsed * 0.66) * 0.055;
+    // Expressive natural idle head glances with subtle chin pitch/roll follow-through
+    const glance = Math.sin(elapsed * 0.58) * 0.21 + Math.sin(elapsed * 1.18) * 0.07;
+    p.neck.x = 0.035 + breathLag2 * 0.038;
+    p.neck.y = -0.05 + glance * 0.36;
+    p.head.x = -0.02 + breathLag3 * 0.045 + breath2 * 0.042 - stopSettle * 0.06;
+    p.head.y = -0.08 + glance * 0.64;
+    p.head.z = Math.sin(elapsed * 0.66) * 0.075 - sway * 0.03;
 
     // Grounded contrapposto legs + soft deceleration knee cushion
     p.leftHip.x = -0.11 - stopSettle * 0.12;
@@ -829,19 +837,19 @@ export class HeroAnimator {
     p.rightFoot.x = -0.10 - stopSettle * 0.11;
     p.rightFoot.z = 0.035;
 
-    // Relaxed arms: left arm poised casually, right arm holding Traveler's Broadsword heroically
-    p.leftShoulder.z = 0.04 + breath1 * 0.026;
-    p.leftUpperArm.x = 0.08 + breath2 * 0.038 + stopSettle * 0.14;
-    p.leftUpperArm.z = 0.16 + breath1 * 0.022;
-    p.leftForearm.x = -0.34 - breath1 * 0.04;
+    // Relaxed shoulder & arm poise: left arm relaxed bend + counter-sway, right arm broadsword down-and-out
+    p.leftShoulder.z = 0.06 + breathLag2 * 0.048;
+    p.leftUpperArm.x = 0.12 + breath2 * 0.055 - breathLag2 * 0.035 + stopSettle * 0.14;
+    p.leftUpperArm.z = 0.18 + breathLag2 * 0.042;
+    p.leftForearm.x = -0.42 - breathLag3 * 0.075;
     p.leftHand.z = -0.08;
 
-    p.rightShoulder.z = -0.04 - breath1 * 0.026;
-    p.rightUpperArm.x = 0.06 + breath1 * 0.026 + stopSettle * 0.12;
-    p.rightUpperArm.z = -0.26 - breath1 * 0.022;
-    p.rightForearm.x = -0.52 + breath2 * 0.04;
+    p.rightShoulder.z = -0.06 - breathLag2 * 0.048;
+    p.rightUpperArm.x = 0.16 + breath1 * 0.06 + stopSettle * 0.12;
+    p.rightUpperArm.z = -0.24 - breath1 * 0.04;
+    p.rightForearm.x = -0.34 + breath2 * 0.08;
     p.rightHand.y = 0.09;
-    p.swordMount.x = Math.PI * 0.48;
+    p.swordMount.x = Math.PI * 0.60 + breath1 * 0.05;
     p.swordMount.z = -0.18;
 
     // Warm friendly expression & gentle eye glances
@@ -948,49 +956,57 @@ export class HeroAnimator {
     p.pelvis.y = Math.cos(strideAngle) * (0.16 + sprintMix * 0.07) * speed;
 
     // Dynamic athletic forward lean proportional to speed & sprint
-    const forwardLean = (0.16 + sprintMix * 0.22) * speed;
-    p.pelvis.x = forwardLean * 0.35;
+    const forwardLean = (0.28 + sprintMix * 0.26) * speed;
+    p.pelvis.x = forwardLean * 0.32;
     p.spineLower.x = forwardLean * 0.42;
     p.spineUpper.x = forwardLean * 0.45;
-    p.chest.x = forwardLean * 0.28 + bounceWave * 0.025;
+    p.chest.x = forwardLean * 0.30 + bounceWave * 0.065 * speed;
 
-    // Shoulder-vs-hip counter-rotation (fluid athletic S-twist!)
-    const counterYaw = -Math.cos(strideAngle) * (0.24 + sprintMix * 0.11) * speed;
-    p.spineLower.y = counterYaw * 0.25;
-    p.spineUpper.y = counterYaw * 0.45;
-    p.chest.y = counterYaw * 0.85;
+    // Double shoulder-vs-hip counter-rotation (fluid athletic S-twist!)
+    const counterYaw = -Math.cos(strideAngle) * (0.42 + sprintMix * 0.16) * speed;
+    p.spineLower.y = counterYaw * 0.28;
+    p.spineUpper.y = counterYaw * 0.48;
+    p.chest.y = counterYaw * 0.88;
 
-    // Dynamic banking lean into turns!
+    // Dynamic banking lean into turns + lateral torso sway!
     // turnRate > 0 = turning LEFT (+X) -> bank top toward +X (bodyRot.z < 0)
     const bankAngle = THREE.MathUtils.clamp(-turnRate * (0.12 + sprintMix * 0.06), -0.34, 0.34) * speed;
     p.bodyRot.z = bankAngle;
-    p.spineUpper.z = bankAngle * 0.35;
+    p.spineLower.z = -weightSide * 0.035 * speed;
+    p.spineUpper.z = bankAngle * 0.38 + weightSide * 0.045 * speed;
+    p.chest.z = bankAngle * 0.22 + weightSide * 0.035 * speed;
     p.pelvisOffset.x -= bankAngle * 0.08;
 
-    // Head stabilizes horizon & looks eagerly INTO turns!
-    p.neck.x = -forwardLean * 0.55;
-    p.head.x = -forwardLean * 0.45;
-    p.head.y = THREE.MathUtils.clamp(turnRate * 0.14, -0.35, 0.35) - counterYaw * 0.38;
-    p.head.z = -bankAngle * 0.45;
+    // Un-frozen athletic head: ~65% pitch stabilization, subtle footfall bob, eager turn look & bank
+    p.neck.x = -forwardLean * 0.52;
+    p.head.x = -forwardLean * 0.45 + bounceWave * 0.045 * speed;
+    p.head.y = THREE.MathUtils.clamp(turnRate * 0.18, -0.44, 0.44) - counterYaw * 0.28;
+    p.head.z = -bankAngle * 0.35 + weightSide * 0.03 * speed;
 
-    // Left arm pumps athletically in opposite phase to left leg
+    // Full athletic left arm pump + active clavicle roll/pitch
     const armPhase = Math.cos(strideAngle); // + when left leg is back (so left arm drives forward!)
-    p.leftShoulder.y = armPhase * 0.12 * speed;
-    p.leftUpperArm.x = (-armPhase * (0.68 + sprintMix * 0.28) - 0.06) * speed;
-    p.leftUpperArm.z = 0.16 + sprintMix * 0.08;
-    p.leftForearm.x = -0.95 - sprintMix * 0.35 - Math.max(0, armPhase) * 0.38;
+    const armDrive01 = armPhase * 0.5 + 0.5;
+    p.leftShoulder.x = -armPhase * 0.08 * speed;
+    p.leftShoulder.y = armPhase * 0.20 * speed;
+    p.leftShoulder.z = 0.05 + armPhase * 0.07 * speed + bankAngle * 0.12;
+    p.leftUpperArm.x = THREE.MathUtils.lerp(0.82, -1.12, armDrive01) * speed;
+    p.leftUpperArm.z = 0.18 + sprintMix * 0.08 + Math.abs(turnRate) * 0.04 * speed + Math.max(0, -bankAngle) * 0.20;
+    p.leftForearm.x = THREE.MathUtils.lerp(-0.45, -1.38, armDrive01) - sprintMix * 0.10;
     p.leftHand.x = 0.08;
 
-    // Right arm carries Traveler's Broadsword ergonomically angled out & back (iconic BotW run!)
+    // Expressive right sword arm run: broader trailing carry + dynamic elbow flex + blade carry bounce
     const rightSwing = -armPhase;
-    p.rightShoulder.y = rightSwing * 0.08 * speed;
-    p.rightUpperArm.x = (0.36 + sprintMix * 0.24 - rightSwing * 0.28) * speed;
-    p.rightUpperArm.z = -0.28 - sprintMix * 0.12;
-    p.rightForearm.x = -0.42 - Math.max(0, rightSwing) * 0.24;
+    const rightDrive01 = rightSwing * 0.5 + 0.5;
+    p.rightShoulder.x = rightSwing * 0.07 * speed;
+    p.rightShoulder.y = rightSwing * 0.16 * speed;
+    p.rightShoulder.z = -0.06 - rightSwing * 0.07 * speed + bankAngle * 0.12;
+    p.rightUpperArm.x = THREE.MathUtils.lerp(0.88, 0.24, rightDrive01) * (0.45 + 0.55 * speed);
+    p.rightUpperArm.z = -0.34 - sprintMix * 0.14 - Math.abs(bankAngle) * 0.18;
+    p.rightForearm.x = THREE.MathUtils.lerp(-0.28, -0.72, rightDrive01);
     p.rightHand.y = 0.14;
-    // Angle blade backward-outward safely clear of legs & tunic!
-    p.swordMount.x = Math.PI * (0.64 + sprintMix * 0.1);
-    p.swordMount.z = -0.22;
+    // Angle blade backward-outward safely clear of legs & tunic with rhythmic carry bounce!
+    p.swordMount.x = Math.PI * (0.64 + sprintMix * 0.10) + bounceWave * 0.09 * speed - rightSwing * 0.08 * speed;
+    p.swordMount.z = -0.24 - rightSwing * 0.06 * speed;
 
     // Determined athletic facial expression
     p.face.eyeSquint = 0.14 + sprintMix * 0.22;
@@ -1016,18 +1032,25 @@ export class HeroAnimator {
     if (t < 0.22) {
       // Beat 1 (0.00..0.22): Deep coiled anticipation — zero premature windup trail!
       const u = easeOutCubic(t / 0.22);
-      p.pelvis.y = -0.14 * u;
+      p.bodyOffset.z = -0.04 * u;
+      p.pelvis.y = -0.26 * u;
       p.pelvisOffset.y = -0.016 * u;
       p.leftHip.x = -0.10 * u;
       p.leftShin.x = 0.14 * u;
       p.rightHip.x = 0.08 * u;
       p.rightShin.x = 0.10 * u;
 
-      p.spineLower.y = -0.26 * u;
-      p.spineUpper.y = -0.40 * u;
-      p.chest.y = -0.60 * u;
-      p.chest.x = -0.14 * u;
-      p.head.y = 0.62 * u;
+      p.spineLower.x = -0.08 * u;
+      p.spineLower.y = -0.32 * u;
+      p.spineUpper.x = -0.14 * u;
+      p.spineUpper.y = -0.46 * u;
+      p.spineUpper.z = -0.14 * u;
+      p.chest.x = -0.22 * u;
+      p.chest.y = -0.64 * u;
+      p.chest.z = -0.20 * u;
+      p.head.x = 0.16 * u;
+      p.head.y = 0.99 * u;
+      p.head.z = 0.14 * u;
 
       p.rightShoulder.z = -0.22 * u;
       p.rightUpperArm.x = -2.35 * u;
@@ -1037,26 +1060,36 @@ export class HeroAnimator {
       p.swordMount.x = Math.PI * 0.62;
       p.swordMount.z = -0.22;
 
-      p.leftUpperArm.x = -0.86 * u;
-      p.leftUpperArm.z = 0.28 * u;
-      p.leftForearm.x = -0.96 * u;
+      p.leftShoulder.y = -0.24 * u;
+      p.leftShoulder.z = 0.08 * u;
+      p.leftUpperArm.x = -1.05 * u;
+      p.leftUpperArm.y = 0.55 * u;
+      p.leftUpperArm.z = -0.22 * u;
+      p.leftForearm.x = -1.25 * u;
       p.trailStrength = 0;
     } else if (t < 0.36) {
       // Beat 2 (0.22..0.36): Ultra-fast whip strike across body!
       const u = easeOutCubic((t - 0.22) / 0.14);
       const arcMid = Math.sin(u * Math.PI);
-      p.pelvis.y = THREE.MathUtils.lerp(-0.14, 0.20, u);
+      p.bodyOffset.z = THREE.MathUtils.lerp(-0.04, 0.12, u);
+      p.pelvis.y = THREE.MathUtils.lerp(-0.26, 0.34, u);
       p.pelvisOffset.y = THREE.MathUtils.lerp(-0.016, -0.028, u);
       p.leftHip.x = THREE.MathUtils.lerp(-0.10, -0.22, u);
       p.leftShin.x = THREE.MathUtils.lerp(0.14, 0.22, u);
       p.rightHip.x = THREE.MathUtils.lerp(0.08, 0.18, u);
       p.rightShin.x = THREE.MathUtils.lerp(0.10, 0.16, u);
 
-      p.spineLower.y = THREE.MathUtils.lerp(-0.26, 0.28, u);
-      p.spineUpper.y = THREE.MathUtils.lerp(-0.40, 0.45, u);
-      p.chest.y = THREE.MathUtils.lerp(-0.60, 0.72, u);
-      p.chest.x = THREE.MathUtils.lerp(-0.14, 0.26, u);
-      p.head.y = THREE.MathUtils.lerp(0.62, -0.64, u);
+      p.spineLower.x = THREE.MathUtils.lerp(-0.08, 0.14, u);
+      p.spineLower.y = THREE.MathUtils.lerp(-0.32, 0.34, u);
+      p.spineUpper.x = THREE.MathUtils.lerp(-0.14, 0.22, u);
+      p.spineUpper.y = THREE.MathUtils.lerp(-0.46, 0.48, u);
+      p.spineUpper.z = THREE.MathUtils.lerp(-0.14, 0.14, u);
+      p.chest.x = THREE.MathUtils.lerp(-0.22, 0.34, u);
+      p.chest.y = THREE.MathUtils.lerp(-0.64, 0.64, u);
+      p.chest.z = THREE.MathUtils.lerp(-0.20, 0.20, u);
+      p.head.x = THREE.MathUtils.lerp(0.16, -0.26, u);
+      p.head.y = THREE.MathUtils.lerp(0.99, -1.02, u);
+      p.head.z = THREE.MathUtils.lerp(0.14, -0.18, u);
 
       p.rightShoulder.z = THREE.MathUtils.lerp(-0.22, 0.10, u);
       p.rightUpperArm.x = THREE.MathUtils.lerp(-2.35, -0.72, u) - arcMid * 0.46;
@@ -1066,25 +1099,35 @@ export class HeroAnimator {
       p.swordMount.x = Math.PI * (0.62 + 0.20 * u);
       p.swordMount.z = THREE.MathUtils.lerp(-0.22, 0.24, u);
 
-      p.leftUpperArm.x = THREE.MathUtils.lerp(-0.86, 0.66, u);
-      p.leftUpperArm.z = THREE.MathUtils.lerp(0.28, 0.56, u);
-      p.leftForearm.x = THREE.MathUtils.lerp(-0.96, -0.45, u);
+      p.leftShoulder.y = THREE.MathUtils.lerp(-0.24, 0.32, u);
+      p.leftShoulder.z = THREE.MathUtils.lerp(0.08, 0.18, u);
+      p.leftUpperArm.x = THREE.MathUtils.lerp(-1.05, 0.88, u);
+      p.leftUpperArm.y = THREE.MathUtils.lerp(0.55, -0.35, u);
+      p.leftUpperArm.z = THREE.MathUtils.lerp(-0.22, 0.72, u);
+      p.leftForearm.x = THREE.MathUtils.lerp(-1.25, -0.32, u);
       p.trailStrength = 1.0;
     } else if (t < 0.46) {
       // Beat 3 (0.36..0.46): Contact hold beat (locked extension + subtle micro-shudder ±0.014 rad)
       const shudder = Math.sin(elapsed * 95) * 0.014;
-      p.pelvis.y = 0.20;
+      p.bodyOffset.z = 0.12;
+      p.pelvis.y = 0.34;
       p.pelvisOffset.y = -0.028;
       p.leftHip.x = -0.22;
       p.leftShin.x = 0.22;
       p.rightHip.x = 0.18;
       p.rightShin.x = 0.16;
 
-      p.spineLower.y = 0.28;
-      p.spineUpper.y = 0.45;
-      p.chest.y = 0.72 + shudder;
-      p.chest.x = 0.26;
-      p.head.y = -0.64;
+      p.spineLower.x = 0.14;
+      p.spineLower.y = 0.34;
+      p.spineUpper.x = 0.22;
+      p.spineUpper.y = 0.48;
+      p.spineUpper.z = 0.14;
+      p.chest.x = 0.34;
+      p.chest.y = 0.64 + shudder;
+      p.chest.z = 0.20;
+      p.head.x = -0.26;
+      p.head.y = -1.02;
+      p.head.z = -0.18;
 
       p.rightShoulder.z = 0.10;
       p.rightUpperArm.x = -0.72 + shudder;
@@ -1094,39 +1137,52 @@ export class HeroAnimator {
       p.swordMount.x = Math.PI * 0.82;
       p.swordMount.z = 0.24 + shudder;
 
-      p.leftUpperArm.x = 0.66;
-      p.leftUpperArm.z = 0.56;
-      p.leftForearm.x = -0.45;
+      p.leftShoulder.y = 0.32;
+      p.leftShoulder.z = 0.18;
+      p.leftUpperArm.x = 0.88;
+      p.leftUpperArm.y = -0.35;
+      p.leftUpperArm.z = 0.72;
+      p.leftForearm.x = -0.32;
       p.trailStrength = 0.92;
     } else {
       // Beat 4 (0.46..1.00): Overshoot past end-angle (+0.16 rad) + clean settle clear of waist!
       const u = easeInOutCubic((t - 0.46) / 0.54);
       const overshoot = Math.sin(clamp01((t - 0.46) / 0.18) * Math.PI) * 0.16;
-      p.pelvis.y = THREE.MathUtils.lerp(0.20, 0, u);
+      p.bodyOffset.z = THREE.MathUtils.lerp(0.12, 0, u);
+      p.pelvis.y = THREE.MathUtils.lerp(0.34, 0, u);
       p.pelvisOffset.y = THREE.MathUtils.lerp(-0.028, 0, u);
       p.leftHip.x = THREE.MathUtils.lerp(-0.22, 0, u);
       p.leftShin.x = THREE.MathUtils.lerp(0.22, 0, u);
       p.rightHip.x = THREE.MathUtils.lerp(0.18, 0, u);
       p.rightShin.x = THREE.MathUtils.lerp(0.16, 0, u);
 
-      p.spineLower.y = THREE.MathUtils.lerp(0.28, 0.04, u);
-      p.spineUpper.y = THREE.MathUtils.lerp(0.45, 0.06, u);
-      p.chest.y = THREE.MathUtils.lerp(0.72, 0.12, u) + overshoot * 0.5;
-      p.chest.x = THREE.MathUtils.lerp(0.26, 0.02, u);
-      p.head.y = THREE.MathUtils.lerp(-0.64, -0.08, u);
+      p.spineLower.x = THREE.MathUtils.lerp(0.14, 0.02, u);
+      p.spineLower.y = THREE.MathUtils.lerp(0.34, 0.04, u);
+      p.spineUpper.x = THREE.MathUtils.lerp(0.22, 0.03, u);
+      p.spineUpper.y = THREE.MathUtils.lerp(0.48, 0.06, u);
+      p.spineUpper.z = THREE.MathUtils.lerp(0.14, 0, u);
+      p.chest.x = THREE.MathUtils.lerp(0.34, 0.02, u);
+      p.chest.y = THREE.MathUtils.lerp(0.64, 0.12, u) + overshoot * 0.5;
+      p.chest.z = THREE.MathUtils.lerp(0.20, 0, u);
+      p.head.x = THREE.MathUtils.lerp(-0.26, -0.02, u);
+      p.head.y = THREE.MathUtils.lerp(-1.02, -0.08, u);
+      p.head.z = THREE.MathUtils.lerp(-0.18, 0, u);
 
       p.rightShoulder.z = THREE.MathUtils.lerp(0.10, -0.04, u);
-      p.rightUpperArm.x = THREE.MathUtils.lerp(-0.72, 0.08, u) - overshoot;
+      p.rightUpperArm.x = THREE.MathUtils.lerp(-0.72, 0.12, u) - overshoot;
       p.rightUpperArm.y = THREE.MathUtils.lerp(0.38, 0.0, u);
-      p.rightUpperArm.z = THREE.MathUtils.lerp(0.32, -0.26, u) + overshoot * 0.4;
-      p.rightForearm.x = THREE.MathUtils.lerp(-0.20, -0.52, u);
+      p.rightUpperArm.z = THREE.MathUtils.lerp(0.32, -0.24, u) + overshoot * 0.4;
+      p.rightForearm.x = THREE.MathUtils.lerp(-0.20, -0.38, u);
       // Keep blade outward/forward while returning so slash1->slash2 never clips waist/scabbard
-      p.swordMount.x = Math.PI * THREE.MathUtils.lerp(0.82, 0.54, u);
+      p.swordMount.x = Math.PI * THREE.MathUtils.lerp(0.82, 0.58, u);
       p.swordMount.z = THREE.MathUtils.lerp(0.24, -0.18, u);
 
-      p.leftUpperArm.x = THREE.MathUtils.lerp(0.66, 0.08, u);
-      p.leftUpperArm.z = THREE.MathUtils.lerp(0.56, 0.16, u);
-      p.leftForearm.x = THREE.MathUtils.lerp(-0.45, -0.34, u);
+      p.leftShoulder.y = THREE.MathUtils.lerp(0.32, 0, u);
+      p.leftShoulder.z = THREE.MathUtils.lerp(0.18, 0.06, u);
+      p.leftUpperArm.x = THREE.MathUtils.lerp(0.88, 0.12, u);
+      p.leftUpperArm.y = THREE.MathUtils.lerp(-0.35, 0, u);
+      p.leftUpperArm.z = THREE.MathUtils.lerp(0.72, 0.18, u);
+      p.leftForearm.x = THREE.MathUtils.lerp(-0.32, -0.42, u);
       p.trailStrength = Math.max(0, 0.85 * (1 - u * 2.8));
     }
   }
@@ -1146,18 +1202,25 @@ export class HeroAnimator {
     if (t < 0.22) {
       // Beat 1 (0.00..0.22): Low-left forward coil clear of waist/hip — zero windup trail!
       const u = easeOutCubic(t / 0.22);
-      p.pelvis.y = 0.16 * u;
+      p.bodyOffset.z = -0.03 * u;
+      p.pelvis.y = 0.26 * u;
       p.pelvisOffset.y = -0.020 * u;
       p.leftHip.x = -0.14 * u;
       p.leftShin.x = 0.16 * u;
       p.rightHip.x = 0.10 * u;
       p.rightShin.x = 0.12 * u;
 
-      p.spineLower.y = 0.26 * u;
-      p.spineUpper.y = 0.38 * u;
-      p.chest.y = 0.60 * u;
-      p.chest.x = 0.24 * u;
-      p.head.y = -0.54 * u;
+      p.spineLower.x = 0.10 * u;
+      p.spineLower.y = 0.32 * u;
+      p.spineUpper.x = 0.18 * u;
+      p.spineUpper.y = 0.46 * u;
+      p.spineUpper.z = 0.14 * u;
+      p.chest.x = 0.32 * u;
+      p.chest.y = 0.64 * u;
+      p.chest.z = 0.20 * u;
+      p.head.x = -0.24 * u;
+      p.head.y = -0.99 * u;
+      p.head.z = -0.16 * u;
 
       p.rightUpperArm.x = -0.76 * u;
       p.rightUpperArm.y = 0.36 * u;
@@ -1166,26 +1229,36 @@ export class HeroAnimator {
       p.swordMount.x = Math.PI * 0.74;
       p.swordMount.z = 0.28;
 
-      p.leftUpperArm.x = 0.46 * u;
-      p.leftUpperArm.z = 0.48 * u;
-      p.leftForearm.x = -0.52 * u;
+      p.leftShoulder.y = 0.24 * u;
+      p.leftShoulder.z = 0.14 * u;
+      p.leftUpperArm.x = 0.68 * u;
+      p.leftUpperArm.y = -0.24 * u;
+      p.leftUpperArm.z = 0.58 * u;
+      p.leftForearm.x = -0.45 * u;
       p.trailStrength = 0;
     } else if (t < 0.36) {
       // Beat 2 (0.22..0.36): Rising explosive backhand diagonal sweep clear of head!
       const u = easeOutCubic((t - 0.22) / 0.14);
       const arcMid = Math.sin(u * Math.PI);
-      p.pelvis.y = THREE.MathUtils.lerp(0.16, -0.18, u);
+      p.bodyOffset.z = THREE.MathUtils.lerp(-0.03, 0.12, u);
+      p.pelvis.y = THREE.MathUtils.lerp(0.26, -0.34, u);
       p.pelvisOffset.y = THREE.MathUtils.lerp(-0.020, -0.028, u);
       p.leftHip.x = THREE.MathUtils.lerp(-0.14, 0.12, u);
       p.leftShin.x = THREE.MathUtils.lerp(0.16, 0.12, u);
       p.rightHip.x = THREE.MathUtils.lerp(0.10, -0.20, u);
       p.rightShin.x = THREE.MathUtils.lerp(0.12, 0.20, u);
 
-      p.spineLower.y = THREE.MathUtils.lerp(0.26, -0.28, u);
-      p.spineUpper.y = THREE.MathUtils.lerp(0.38, -0.44, u);
-      p.chest.y = THREE.MathUtils.lerp(0.60, -0.68, u);
-      p.chest.x = THREE.MathUtils.lerp(0.24, -0.14, u);
-      p.head.y = THREE.MathUtils.lerp(-0.54, 0.60, u);
+      p.spineLower.x = THREE.MathUtils.lerp(0.10, -0.10, u);
+      p.spineLower.y = THREE.MathUtils.lerp(0.32, -0.34, u);
+      p.spineUpper.x = THREE.MathUtils.lerp(0.18, -0.16, u);
+      p.spineUpper.y = THREE.MathUtils.lerp(0.46, -0.48, u);
+      p.spineUpper.z = THREE.MathUtils.lerp(0.14, -0.14, u);
+      p.chest.x = THREE.MathUtils.lerp(0.32, -0.22, u);
+      p.chest.y = THREE.MathUtils.lerp(0.64, -0.64, u);
+      p.chest.z = THREE.MathUtils.lerp(0.20, -0.20, u);
+      p.head.x = THREE.MathUtils.lerp(-0.24, 0.18, u);
+      p.head.y = THREE.MathUtils.lerp(-0.99, 1.02, u);
+      p.head.z = THREE.MathUtils.lerp(-0.16, 0.18, u);
 
       p.rightShoulder.z = THREE.MathUtils.lerp(0.08, -0.26, u);
       p.rightUpperArm.x = THREE.MathUtils.lerp(-0.76, -1.96, u) - arcMid * 0.28;
@@ -1195,24 +1268,34 @@ export class HeroAnimator {
       p.swordMount.x = Math.PI * (0.74 + 0.14 * u);
       p.swordMount.z = THREE.MathUtils.lerp(0.28, -0.46, u);
 
-      p.leftUpperArm.x = THREE.MathUtils.lerp(0.46, -0.58, u);
-      p.leftUpperArm.z = THREE.MathUtils.lerp(0.48, 0.34, u);
-      p.leftForearm.x = THREE.MathUtils.lerp(-0.52, -0.88, u);
+      p.leftShoulder.y = THREE.MathUtils.lerp(0.24, -0.30, u);
+      p.leftShoulder.z = THREE.MathUtils.lerp(0.14, 0.08, u);
+      p.leftUpperArm.x = THREE.MathUtils.lerp(0.68, -0.92, u);
+      p.leftUpperArm.y = THREE.MathUtils.lerp(-0.24, 0.42, u);
+      p.leftUpperArm.z = THREE.MathUtils.lerp(0.58, 0.36, u);
+      p.leftForearm.x = THREE.MathUtils.lerp(-0.45, -1.05, u);
       p.trailStrength = 1.0;
     } else if (t < 0.46) {
       // Beat 3 (0.36..0.46): Contact hold beat + micro-shudder ±0.014 rad
       const shudder = Math.sin(elapsed * 95) * 0.014;
-      p.pelvis.y = -0.18;
+      p.bodyOffset.z = 0.12;
+      p.pelvis.y = -0.34;
       p.pelvisOffset.y = -0.028;
       p.leftHip.x = 0.12;
       p.leftShin.x = 0.12;
       p.rightHip.x = -0.20;
       p.rightShin.x = 0.20;
-      p.spineLower.y = -0.28;
-      p.spineUpper.y = -0.44;
-      p.chest.y = -0.68 + shudder;
-      p.chest.x = -0.14;
-      p.head.y = 0.60;
+      p.spineLower.x = -0.10;
+      p.spineLower.y = -0.34;
+      p.spineUpper.x = -0.16;
+      p.spineUpper.y = -0.48;
+      p.spineUpper.z = -0.14;
+      p.chest.x = -0.22;
+      p.chest.y = -0.64 + shudder;
+      p.chest.z = -0.20;
+      p.head.x = 0.18;
+      p.head.y = 1.02;
+      p.head.z = 0.18;
 
       p.rightShoulder.z = -0.26;
       p.rightUpperArm.x = -1.96 + shudder;
@@ -1222,38 +1305,51 @@ export class HeroAnimator {
       p.swordMount.x = Math.PI * 0.88;
       p.swordMount.z = -0.46 + shudder;
 
-      p.leftUpperArm.x = -0.58;
-      p.leftUpperArm.z = 0.34;
-      p.leftForearm.x = -0.88;
+      p.leftShoulder.y = -0.30;
+      p.leftShoulder.z = 0.08;
+      p.leftUpperArm.x = -0.92;
+      p.leftUpperArm.y = 0.42;
+      p.leftUpperArm.z = 0.36;
+      p.leftForearm.x = -1.05;
       p.trailStrength = 0.92;
     } else {
       // Beat 4 (0.46..1.00): Overshoot past high-right + wide outward settle clear of face/head!
       const u = easeInOutCubic((t - 0.46) / 0.54);
       const overshoot = Math.sin(clamp01((t - 0.46) / 0.18) * Math.PI) * 0.15;
       const wideSweep = Math.sin(u * Math.PI);
-      p.pelvis.y = THREE.MathUtils.lerp(-0.18, 0, u);
+      p.bodyOffset.z = THREE.MathUtils.lerp(0.12, 0, u);
+      p.pelvis.y = THREE.MathUtils.lerp(-0.34, 0, u);
       p.pelvisOffset.y = THREE.MathUtils.lerp(-0.028, 0, u);
       p.leftHip.x = THREE.MathUtils.lerp(0.12, 0, u);
       p.leftShin.x = THREE.MathUtils.lerp(0.12, 0, u);
       p.rightHip.x = THREE.MathUtils.lerp(-0.20, 0, u);
       p.rightShin.x = THREE.MathUtils.lerp(0.20, 0, u);
-      p.spineLower.y = THREE.MathUtils.lerp(-0.28, 0.04, u);
-      p.spineUpper.y = THREE.MathUtils.lerp(-0.44, 0.06, u);
-      p.chest.y = THREE.MathUtils.lerp(-0.68, 0.12, u) - overshoot * 0.45;
-      p.chest.x = THREE.MathUtils.lerp(-0.14, 0.02, u);
-      p.head.y = THREE.MathUtils.lerp(0.60, -0.08, u);
+      p.spineLower.x = THREE.MathUtils.lerp(-0.10, 0.02, u);
+      p.spineLower.y = THREE.MathUtils.lerp(-0.34, 0.04, u);
+      p.spineUpper.x = THREE.MathUtils.lerp(-0.16, 0.03, u);
+      p.spineUpper.y = THREE.MathUtils.lerp(-0.48, 0.06, u);
+      p.spineUpper.z = THREE.MathUtils.lerp(-0.14, 0, u);
+      p.chest.x = THREE.MathUtils.lerp(-0.22, 0.02, u);
+      p.chest.y = THREE.MathUtils.lerp(-0.64, 0.12, u) - overshoot * 0.45;
+      p.chest.z = THREE.MathUtils.lerp(-0.20, 0, u);
+      p.head.x = THREE.MathUtils.lerp(0.18, -0.02, u);
+      p.head.y = THREE.MathUtils.lerp(1.02, -0.08, u);
+      p.head.z = THREE.MathUtils.lerp(0.18, 0, u);
 
       p.rightShoulder.z = THREE.MathUtils.lerp(-0.26, -0.04, u);
-      p.rightUpperArm.x = THREE.MathUtils.lerp(-1.96, 0.08, u) - overshoot;
+      p.rightUpperArm.x = THREE.MathUtils.lerp(-1.96, 0.12, u) - overshoot;
       p.rightUpperArm.y = THREE.MathUtils.lerp(-0.56, 0, u);
-      p.rightUpperArm.z = THREE.MathUtils.lerp(-1.08, -0.30, u) - wideSweep * 0.44;
-      p.rightForearm.x = THREE.MathUtils.lerp(-0.18, -0.52, u);
-      p.swordMount.x = Math.PI * THREE.MathUtils.lerp(0.88, 0.52, u);
-      p.swordMount.z = THREE.MathUtils.lerp(-0.46, -0.22, u) - wideSweep * 0.34;
+      p.rightUpperArm.z = THREE.MathUtils.lerp(-1.08, -0.24, u) - wideSweep * 0.44;
+      p.rightForearm.x = THREE.MathUtils.lerp(-0.18, -0.38, u);
+      p.swordMount.x = Math.PI * THREE.MathUtils.lerp(0.88, 0.56, u);
+      p.swordMount.z = THREE.MathUtils.lerp(-0.46, -0.20, u) - wideSweep * 0.34;
 
-      p.leftUpperArm.x = THREE.MathUtils.lerp(-0.58, 0.08, u);
-      p.leftUpperArm.z = THREE.MathUtils.lerp(0.34, 0.16, u);
-      p.leftForearm.x = THREE.MathUtils.lerp(-0.88, -0.34, u);
+      p.leftShoulder.y = THREE.MathUtils.lerp(-0.30, 0, u);
+      p.leftShoulder.z = THREE.MathUtils.lerp(0.08, 0.06, u);
+      p.leftUpperArm.x = THREE.MathUtils.lerp(-0.92, 0.12, u);
+      p.leftUpperArm.y = THREE.MathUtils.lerp(0.42, 0, u);
+      p.leftUpperArm.z = THREE.MathUtils.lerp(0.36, 0.18, u);
+      p.leftForearm.x = THREE.MathUtils.lerp(-1.05, -0.42, u);
       p.trailStrength = Math.max(0, 0.85 * (1 - u * 2.8));
     }
   }

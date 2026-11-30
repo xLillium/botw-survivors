@@ -396,10 +396,12 @@ export function layerUpperBodyPose(base: RigPose, upper: RigPose, weight: number
   const w = THREE.MathUtils.clamp(weight, 0, 1);
   if (w <= 0.001) return;
 
+  base.bodyOffset.z += (upper.bodyOffset.z - base.bodyOffset.z) * (w * 0.8);
+
   // Spine blends progressively more from lower spine -> chest -> arms
-  lerpEuler(base.spineLower, upper.spineLower, w * 0.45, base.spineLower);
-  lerpEuler(base.spineUpper, upper.spineUpper, w * 0.82, base.spineUpper);
-  lerpEuler(base.chest, upper.chest, w * 0.95, base.chest);
+  lerpEuler(base.spineLower, upper.spineLower, w * 0.78, base.spineLower);
+  lerpEuler(base.spineUpper, upper.spineUpper, w * 0.95, base.spineUpper);
+  lerpEuler(base.chest, upper.chest, w, base.chest);
   lerpEuler(base.neck, upper.neck, w * 0.85, base.neck);
   lerpEuler(base.head, upper.head, w * 0.85, base.head);
 

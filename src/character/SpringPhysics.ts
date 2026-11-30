@@ -325,7 +325,7 @@ export class SpringChain {
       const turnWhipOut = Math.abs(turnOmega) * (0.38 + t * 0.75);
 
       // Natural drape downward at calm idle, sweeping back heroically in motion!
-      const gravScale = 1.0 - Math.min(0.68, speedNorm * 0.54 + extraTurbulence * 0.28);
+      const gravScale = 1.0 - Math.min(0.38, speedNorm * 0.32 + extraTurbulence * 0.14);
       this._wind.set(
         this._backDir.x * (activeBackBias + windBase * (0.38 + t * 0.68) + turnWhipOut) +
           this._sideDir.x *
@@ -365,20 +365,37 @@ export class SpringChain {
           }
         }
 
-        // Push out of torso/head/back collision spheres
+        // Push out of torso/head/back collision spheres, biasing backward/outward rather than skyward
         for (let c = 0; c < colliders.length; c++) {
           const col = colliders[c];
           this._delta.subVectors(currP, col.center);
           const dSq = this._delta.lengthSq();
           const minR = col.radius;
-          if (dSq < minR * minR && dSq > 0.000001) {
-            const d = Math.sqrt(dSq);
-            this._delta.multiplyScalar((minR - d) / d);
-            currP.add(this._delta);
+          if (dSq < minR * minR) {
+            if (this._delta.y > 0) {
+              this._delta.y *= 0.22;
+            }
+            this._delta.x += this._backDir.x * 0.06;
+            this._delta.z += this._backDir.z * 0.06;
+            const d = this._delta.length();
+            if (d > 0.0001) {
+              this._delta.multiplyScalar(minR / d);
+              currP.copy(col.center).add(this._delta);
+            } else {
+              currP.set(
+                col.center.x + this._backDir.x * minR,
+                col.center.y,
+                col.center.z + this._backDir.z * minR
+              );
+            }
           }
         }
 
-        // Keep above ground
+        // Cap upward height so scarf billows behind Kael instead of shooting vertically, and keep above ground
+        const maxY = anchorWorld.y + 0.14;
+        if (currP.y > maxY) {
+          currP.y = maxY;
+        }
         if (currP.y < minY) {
           currP.y = minY;
         }
