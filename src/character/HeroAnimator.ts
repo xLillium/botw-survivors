@@ -7,6 +7,7 @@ import {
   createPoseSpringState,
   HeroRig,
   layerUpperBodyPose,
+  PELVIS_BASE_Y,
   PoseSpringOmegas,
   PoseSpringState,
   resetPoseSpringState,
@@ -83,6 +84,55 @@ function isOneShotAction(state: HeroAnimState): boolean {
   );
 }
 
+// Exact leg rig dimensions from HeroModel.ts
+const HIP_OFFSET_X = 0.106;
+const HIP_OFFSET_Y = -0.035;
+const THIGH_LEN = 0.39;
+const SHIN_LEN = 0.365;
+const TOTAL_LEG_LEN = THIGH_LEN + SHIN_LEN; // 0.755
+const SOLE_OFFSET = 0.080;
+const MAX_LEG_REACH_GUARD = 0.965 * TOTAL_LEG_LEN;
+const IK_LEG_MAX = 0.992 * TOTAL_LEG_LEN;
+const IK_LEG_MIN = 0.18;
+const KNEE_MIN_RAD = 0.08;
+const KNEE_MAX_RAD = 2.28;
+
+interface FootLockState {
+  locked: boolean;
+  wasInStance: boolean;
+  lockWeight: number;
+  stanceFlatness: number;
+  pushOffPitch: number;
+  lockWorldPos: THREE.Vector3;
+  liftStartWorldPos: THREE.Vector3;
+  footWorldPos: THREE.Vector3;
+}
+
+function createFootLockState(): FootLockState {
+  return {
+    locked: false,
+    wasInStance: false,
+    lockWeight: 0,
+    stanceFlatness: 1,
+    pushOffPitch: 0,
+    lockWorldPos: new THREE.Vector3(),
+    liftStartWorldPos: new THREE.Vector3(),
+    footWorldPos: new THREE.Vector3(),
+  };
+}
+
+export interface DebugAnimState {
+  activeState: HeroAnimState;
+  leftFootLocked: boolean;
+  rightFootLocked: boolean;
+  leftFootWorldY: number;
+  rightFootWorldY: number;
+  stridePhase: number;
+  actionTime: number;
+  actionDuration: number;
+  isContactHold: boolean;
+}
+
 export interface AnimatorUpdateInput {
   dt: number;
   elapsed: number;
@@ -152,8 +202,31 @@ export class HeroAnimator {
   private earTwitchAmount: number = 0;
   private earTwitchSide: number = 1;
 
-  // Footstep callback
+  // Footstep callback & terrain height provider
   private onFootstep?: (worldPos: THREE.Vector3) => void;
+  private groundHeightProvider?: (x: number, z: number) => number;
+  private isContactHoldActive: boolean = false;
+
+  // Foot locking & 2-bone leg IK state (zero per-frame allocations)
+  private readonly leftFootState: FootLockState = createFootLockState();
+  private readonly rightFootState: FootLockState = createFootLockState();
+  private readonly ikWeightSpring = new CritSpringValue(1);
+  private readonly pelvisSlopeDropSpring = new CritSpringValue(0);
+  private ikWeight: number = 1;
+  private pelvisSlopeDrop: number = 0;
+  private leftLockYaw: number = 0;
+  private rightLockYaw: number = 0;
+  private readonly debugAnimState: DebugAnimState = {
+    activeState: 'idle',
+    leftFootLocked: false,
+    rightFootLocked: false,
+    leftFootWorldY: 0,
+    rightFootWorldY: 0,
+    stridePhase: 0,
+    actionTime: 0,
+    actionDuration: 0,
+    isContactHold: false,
+  };
 
   // Secondary spring physics (scarf Verlet chain + head/sword/hair/bangs/tunic springs)
   private readonly scarfChain: SpringChain;
@@ -186,7 +259,33 @@ export class HeroAnimator {
   private readonly _anchorWorld = new THREE.Vector3();
   private readonly _forwardWorld = new THREE.Vector3();
   private readonly _invRootMat = new THREE.Matrix4();
-  private readonly _footWorld = new THREE.Vector3();
+  private readonly _invPelvisMat = new THREE.Matrix4();
+  private readonly _fkLeftFootWorld = new THREE.Vector3();
+  private readonly _fkRightFootWorld = new THREE.Vector3();
+  private readonly _leftHipWorld = new THREE.Vector3();
+  private readonly _rightHipWorld = new THREE.Vector3();
+  private readonly _ikTargetLocal = new THREE.Vector3();
+  private readonly _ikU0 = new THREE.Vector3();
+  private readonly _ikU1 = new THREE.Vector3();
+  private readonly _ikPole = new THREE.Vector3();
+  private readonly _ikSide0 = new THREE.Vector3(1, 0, 0);
+  private readonly _ikFwd0 = new THREE.Vector3();
+  private readonly _ikSide1 = new THREE.Vector3();
+  private readonly _ikFwd1 = new THREE.Vector3();
+  private readonly _ikMat0 = new THREE.Matrix4();
+  private readonly _ikMat1 = new THREE.Matrix4();
+  private readonly _ikMatRes = new THREE.Matrix4();
+  private readonly _ikEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+  private readonly _terrainNorm = new THREE.Vector3(0, 1, 0);
+  private readonly _upAxis = new THREE.Vector3(0, 1, 0);
+  private readonly _xAxis = new THREE.Vector3(1, 0, 0);
+  private readonly _pelvisWorldQuat = new THREE.Quaternion();
+  private readonly _shinWorldQuat = new THREE.Quaternion();
+  private readonly _tmpQuatA = new THREE.Quaternion();
+  private readonly _tmpQuatB = new THREE.Quaternion();
+  private readonly _tmpQuatC = new THREE.Quaternion();
+  private readonly _desiredFootQuat = new THREE.Quaternion();
+  private readonly _footLocalQuat = new THREE.Quaternion();
   private readonly _colliders: CollisionSphere[] = [
     { center: new THREE.Vector3(), radius: 0.23 }, // Chest
     { center: new THREE.Vector3(), radius: 0.22 }, // Lower back / pelvis
@@ -218,6 +317,24 @@ export class HeroAnimator {
 
   public setFootstepCallback(cb: (worldPos: THREE.Vector3) => void): void {
     this.onFootstep = cb;
+  }
+
+  public setGroundHeightProvider(fn: (x: number, z: number) => number): void {
+    this.groundHeightProvider = fn;
+  }
+
+  public getDebugAnimState(): DebugAnimState {
+    const s = this.debugAnimState;
+    s.activeState = this.getCurrentState();
+    s.leftFootLocked = this.leftFootState.locked;
+    s.rightFootLocked = this.rightFootState.locked;
+    s.leftFootWorldY = this.leftFootState.footWorldPos.y;
+    s.rightFootWorldY = this.rightFootState.footWorldPos.y;
+    s.stridePhase = this.gaitPhase;
+    s.actionTime = this.actionTime;
+    s.actionDuration = this.actionDuration;
+    s.isContactHold = this.isContactHoldActive;
+    return s;
   }
 
   public triggerAction(state: HeroAnimState, duration?: number): void {
@@ -316,27 +433,29 @@ export class HeroAnimator {
     const blinkVal = this.updateBlink(dt);
     this.updateEarTwitch(dt);
 
-    // 1. Evaluate base locomotion pose (idle / run / sprint)
+    // 1. Evaluate base locomotion pose (idle / run / sprint) with speed-matched gait phase
     this.resetPoseInPlace(this.basePose);
+    const realHorizSpeed = Math.hypot(input.worldVelocity.x, input.worldVelocity.z);
+    const isVirtualTreadmill =
+      (this.forcedState === 'run' || this.forcedState === 'sprint') && realHorizSpeed < 0.15;
+    const actualSpeed = isVirtualTreadmill
+      ? this.forcedState === 'sprint'
+        ? 10.6
+        : 6.6
+      : realHorizSpeed;
+
     if (this.smoothedSpeed < 0.04) {
       this.idleTime += dt;
       this.evaluateIdlePose(this.basePose, elapsed, this.idleTime, stopSettle);
     } else {
       this.idleTime = 0;
-      const cadence = THREE.MathUtils.lerp(1.9, isSprint ? 3.25 : 2.55, this.smoothedSpeed);
+      const strideCycleLen = THREE.MathUtils.lerp(
+        1.75,
+        isSprint ? 2.55 : 2.15,
+        clamp01(actualSpeed / 9.0)
+      );
       this.prevGaitPhase = this.gaitPhase;
-      this.gaitPhase = (this.gaitPhase + dt * cadence) % 1.0;
-
-      // Fire footstep callbacks at exact heel-strike phases
-      if (this.onFootstep && this.activeAction !== 'dash' && this.activeAction !== 'spinAttack') {
-        if (crossedPhase(this.prevGaitPhase, this.gaitPhase, 0.06)) {
-          this.rig.leftFoot.getWorldPosition(this._footWorld);
-          this.onFootstep(this._footWorld);
-        } else if (crossedPhase(this.prevGaitPhase, this.gaitPhase, 0.56)) {
-          this.rig.rightFoot.getWorldPosition(this._footWorld);
-          this.onFootstep(this._footWorld);
-        }
-      }
+      this.gaitPhase = (this.gaitPhase + (actualSpeed * dt) / strideCycleLen) % 1.0;
 
       this.evaluateLocomotionPose(
         this.basePose,
@@ -429,7 +548,15 @@ export class HeroAnimator {
     // 4. Apply skeletal & facial pose to Three.js rig
     applyPoseToRig(this.rig, this.currentPose);
 
-    // 5. Update world matrices, then drive secondary spring physics (head/sword lag, scarf, hair, bangs, ears, tunic flaps)
+    // 5. Update matrices, solve terrain-aware foot locking & 2-bone leg IK, then secondary physics
+    this.rig.root.updateMatrixWorld(true);
+    this.updateFootLockingAndLegIK(
+      dt,
+      input,
+      actionNormT,
+      actualSpeed,
+      isVirtualTreadmill
+    );
     this.rig.root.updateMatrixWorld(true);
     this.updateSecondaryPhysics(dt, elapsed, input, extraScarfTurbulence);
 
@@ -1418,6 +1545,417 @@ export class HeroAnimator {
     }
   }
 
+  private sampleGroundY(x: number, z: number): number {
+    return this.groundHeightProvider ? this.groundHeightProvider(x, z) : this.rig.root.position.y;
+  }
+
+  private updateFootLockingAndLegIK(
+    dt: number,
+    input: AnimatorUpdateInput,
+    actionNormT: number,
+    actualSpeed: number,
+    isVirtualTreadmill: boolean
+  ): void {
+    // Determine target IK weight (fade smoothly to 0 during airborne apexes and death)
+    let targetIkWeight = 1.0;
+    if (this.activeAction === 'death') {
+      targetIkWeight = 0.0;
+    } else if (this.activeAction === 'dash' && actionNormT > 0.14 && actionNormT < 0.78) {
+      targetIkWeight = 0.0;
+    } else if (this.activeAction === 'spinAttack' && actionNormT > 0.22 && actionNormT < 0.72) {
+      targetIkWeight = 0.0;
+    } else if (this.activeAction === 'levelUp' && actionNormT > 0.16 && actionNormT < 0.56) {
+      targetIkWeight = 0.0;
+    }
+    this.ikWeight = clamp01(this.ikWeightSpring.update(targetIkWeight, 22, dt));
+
+    // Read current FK foot & hip world positions before IK modifies legs
+    this.rig.leftFoot.getWorldPosition(this._fkLeftFootWorld);
+    this.rig.rightFoot.getWorldPosition(this._fkRightFootWorld);
+    this.rig.leftHip.getWorldPosition(this._leftHipWorld);
+    this.rig.rightHip.getWorldPosition(this._rightHipWorld);
+
+    this._forwardWorld.set(Math.sin(input.facingAngle), 0, Math.cos(input.facingAngle));
+
+    const isIdle = this.smoothedSpeed < 0.04;
+    const isAirborneOrDead = targetIkWeight < 0.5;
+    const allowFootstep =
+      this.onFootstep !== undefined &&
+      this.activeAction !== 'dash' &&
+      this.activeAction !== 'spinAttack' &&
+      this.activeAction !== 'death' &&
+      this.activeAction !== 'levelUp';
+
+    if (isAirborneOrDead) {
+      this.leftFootState.locked = false;
+      this.leftFootState.wasInStance = false;
+      this.leftFootState.lockWeight = 0;
+      this.leftFootState.stanceFlatness = 0;
+      this.leftFootState.pushOffPitch = 0;
+      this.leftFootState.footWorldPos.copy(this._fkLeftFootWorld);
+
+      this.rightFootState.locked = false;
+      this.rightFootState.wasInStance = false;
+      this.rightFootState.lockWeight = 0;
+      this.rightFootState.stanceFlatness = 0;
+      this.rightFootState.pushOffPitch = 0;
+      this.rightFootState.footWorldPos.copy(this._fkRightFootWorld);
+    } else if (isIdle) {
+      this.updateIdleFootLock(
+        this.leftFootState,
+        this._fkLeftFootWorld,
+        input.facingAngle + this.currentPose.leftHip.y,
+        true
+      );
+      this.updateIdleFootLock(
+        this.rightFootState,
+        this._fkRightFootWorld,
+        input.facingAngle + this.currentPose.rightHip.y,
+        false
+      );
+    } else {
+      const p = this.gaitPhase;
+      const leftInStance = p >= 0.0 && p <= 0.46;
+      const rightInStance = p >= 0.5 && p <= 0.96;
+      const leftStanceU = leftInStance ? p / 0.46 : 0;
+      const rightStanceU = rightInStance ? (p - 0.5) / 0.46 : 0;
+      const leftSwingU = leftInStance ? 0 : (p - 0.46) / 0.54;
+      const rightSwingU = rightInStance
+        ? 0
+        : (p >= 0.96 ? p - 0.96 : p + 0.04) / 0.54;
+
+      this.updateLocomotionFoot(
+        this.leftFootState,
+        this._fkLeftFootWorld,
+        this._leftHipWorld,
+        leftInStance,
+        leftStanceU,
+        leftSwingU,
+        actualSpeed,
+        input.facingAngle + this.currentPose.leftHip.y,
+        dt,
+        isVirtualTreadmill,
+        allowFootstep,
+        true
+      );
+      this.updateLocomotionFoot(
+        this.rightFootState,
+        this._fkRightFootWorld,
+        this._rightHipWorld,
+        rightInStance,
+        rightStanceU,
+        rightSwingU,
+        actualSpeed,
+        input.facingAngle + this.currentPose.rightHip.y,
+        dt,
+        isVirtualTreadmill,
+        allowFootstep,
+        false
+      );
+    }
+
+    // Drop pelvis slightly on sloped terrain so downhill leg never over-stretches
+    const minFootGroundY =
+      Math.min(this.leftFootState.footWorldPos.y, this.rightFootState.footWorldPos.y) - SOLE_OFFSET;
+    const rootGroundY = this.rig.root.position.y;
+    let targetSlopeDrop = THREE.MathUtils.clamp(rootGroundY - minFootGroundY + 0.015, 0, 0.24);
+
+    // Ensure neither hip-to-ankle distance exceeds comfortable IK reach on steep slopes
+    const leftDist = this._leftHipWorld.distanceTo(this.leftFootState.footWorldPos);
+    const rightDist = this._rightHipWorld.distanceTo(this.rightFootState.footWorldPos);
+    const maxDist = Math.max(leftDist, rightDist);
+    const safeReach = 0.94 * TOTAL_LEG_LEN;
+    if (maxDist > safeReach) {
+      targetSlopeDrop = Math.min(0.26, targetSlopeDrop + (maxDist - safeReach));
+    }
+
+    this.pelvisSlopeDrop = this.pelvisSlopeDropSpring.update(
+      targetSlopeDrop * this.ikWeight,
+      18,
+      dt
+    );
+    this.rig.pelvis.position.y =
+      PELVIS_BASE_Y + this.currentPose.pelvisOffset.y - this.pelvisSlopeDrop;
+    this.rig.pelvis.updateMatrixWorld(true);
+
+    if (this.ikWeight > 0.005) {
+      this._invPelvisMat.copy(this.rig.pelvis.matrixWorld).invert();
+      this.solveSingleLegIK(
+        1,
+        this.leftFootState,
+        this.rig.leftHip,
+        this.rig.leftShin,
+        this.rig.leftFoot,
+        this.rig.leftToe,
+        this.currentPose.leftHip,
+        this.currentPose.leftShin,
+        this.currentPose.leftFoot,
+        this.currentPose.leftToe,
+        this.leftLockYaw,
+        input.facingAngle
+      );
+      this.solveSingleLegIK(
+        -1,
+        this.rightFootState,
+        this.rig.rightHip,
+        this.rig.rightShin,
+        this.rig.rightFoot,
+        this.rig.rightToe,
+        this.currentPose.rightHip,
+        this.currentPose.rightShin,
+        this.currentPose.rightFoot,
+        this.currentPose.rightToe,
+        this.rightLockYaw,
+        input.facingAngle
+      );
+    }
+  }
+
+  private updateIdleFootLock(
+    foot: FootLockState,
+    fkAnkleWorld: THREE.Vector3,
+    targetYaw: number,
+    isLeft: boolean
+  ): void {
+    const dx = foot.lockWorldPos.x - fkAnkleWorld.x;
+    const dz = foot.lockWorldPos.z - fkAnkleWorld.z;
+    const drifted = dx * dx + dz * dz > 0.28 * 0.28;
+
+    if (!foot.locked || drifted) {
+      const groundY = this.sampleGroundY(fkAnkleWorld.x, fkAnkleWorld.z);
+      foot.lockWorldPos.set(fkAnkleWorld.x, groundY + SOLE_OFFSET, fkAnkleWorld.z);
+      foot.locked = true;
+      foot.lockWeight = 1;
+      if (isLeft) {
+        this.leftLockYaw = targetYaw;
+      } else {
+        this.rightLockYaw = targetYaw;
+      }
+    } else {
+      // Keep Y snapped to ground even if terrain provider changes
+      const groundY = this.sampleGroundY(foot.lockWorldPos.x, foot.lockWorldPos.z);
+      foot.lockWorldPos.y = groundY + SOLE_OFFSET;
+      if (isLeft) {
+        this.leftLockYaw = targetYaw;
+      } else {
+        this.rightLockYaw = targetYaw;
+      }
+    }
+
+    foot.wasInStance = true;
+    foot.stanceFlatness = 1.0;
+    foot.pushOffPitch = 0;
+    foot.footWorldPos.copy(foot.lockWorldPos);
+  }
+
+  private updateLocomotionFoot(
+    foot: FootLockState,
+    fkAnkleWorld: THREE.Vector3,
+    hipWorld: THREE.Vector3,
+    inStance: boolean,
+    stanceU: number,
+    swingU: number,
+    actualSpeed: number,
+    currentFootYaw: number,
+    dt: number,
+    isVirtualTreadmill: boolean,
+    allowFootstep: boolean,
+    isLeft: boolean
+  ): void {
+    if (isVirtualTreadmill) {
+      foot.lockWorldPos.addScaledVector(this._forwardWorld, -actualSpeed * dt);
+      foot.lockWorldPos.y =
+        this.sampleGroundY(foot.lockWorldPos.x, foot.lockWorldPos.z) + SOLE_OFFSET;
+      foot.liftStartWorldPos.addScaledVector(this._forwardWorld, -actualSpeed * dt);
+      foot.liftStartWorldPos.y =
+        this.sampleGroundY(foot.liftStartWorldPos.x, foot.liftStartWorldPos.z) + SOLE_OFFSET;
+    }
+
+    if (inStance) {
+      if (!foot.wasInStance) {
+        // Exact heel-strike lock moment!
+        const gy = this.sampleGroundY(fkAnkleWorld.x, fkAnkleWorld.z);
+        foot.lockWorldPos.set(fkAnkleWorld.x, gy + SOLE_OFFSET, fkAnkleWorld.z);
+        foot.locked = true;
+        foot.lockWeight = 1;
+        if (isLeft) {
+          this.leftLockYaw = currentFootYaw;
+        } else {
+          this.rightLockYaw = currentFootYaw;
+        }
+        if (allowFootstep) {
+          this.onFootstep?.(foot.lockWorldPos);
+        }
+      }
+
+      // Early release guard if hip moves beyond 0.965 * (L1 + L2)
+      if (foot.locked && hipWorld.distanceTo(foot.lockWorldPos) > MAX_LEG_REACH_GUARD) {
+        foot.locked = false;
+        foot.liftStartWorldPos.copy(foot.footWorldPos);
+      }
+
+      if (foot.locked) {
+        foot.footWorldPos.copy(foot.lockWorldPos);
+      } else {
+        const gy = this.sampleGroundY(fkAnkleWorld.x, fkAnkleWorld.z);
+        foot.footWorldPos.set(
+          fkAnkleWorld.x,
+          Math.max(fkAnkleWorld.y, gy + SOLE_OFFSET),
+          fkAnkleWorld.z
+        );
+      }
+
+      // Stance ankle roll: slight heel-strike settle -> flat midstance -> push-off onto toes
+      if (stanceU < 0.14) {
+        const u = stanceU / 0.14;
+        foot.pushOffPitch = -0.14 * (1 - u);
+      } else if (stanceU > 0.68) {
+        const u = smoothstep01(stanceU, 0.68, 1.0);
+        foot.pushOffPitch = 0.44 * u;
+      } else {
+        foot.pushOffPitch = 0;
+      }
+      foot.stanceFlatness = 1.0;
+    } else {
+      if (foot.wasInStance || foot.locked) {
+        foot.locked = false;
+        foot.liftStartWorldPos.copy(foot.footWorldPos);
+      }
+      foot.lockWeight = 0;
+      foot.stanceFlatness = 0;
+      foot.pushOffPitch = 0;
+
+      // Parabolic swing arc from liftStartWorldPos to predicted next heel-strike XZ
+      const horizU = easeInOutCubic(swingU);
+      const tx = THREE.MathUtils.lerp(foot.liftStartWorldPos.x, fkAnkleWorld.x, horizU);
+      const tz = THREE.MathUtils.lerp(foot.liftStartWorldPos.z, fkAnkleWorld.z, horizU);
+      const liftPeak = THREE.MathUtils.lerp(0.22, 0.34, clamp01(actualSpeed / 9.0));
+      const parabolicLift = 4 * swingU * (1 - swingU) * liftPeak;
+      const localTerrainY = this.sampleGroundY(tx, tz) + SOLE_OFFSET;
+      const baseSweepY = THREE.MathUtils.lerp(foot.liftStartWorldPos.y, localTerrainY, swingU);
+      const ty = Math.max(localTerrainY + parabolicLift, baseSweepY + parabolicLift);
+
+      foot.footWorldPos.set(tx, ty, tz);
+      if (isLeft) {
+        this.leftLockYaw = currentFootYaw;
+      } else {
+        this.rightLockYaw = currentFootYaw;
+      }
+    }
+
+    foot.wasInStance = inStance;
+  }
+
+  private solveSingleLegIK(
+    side: 1 | -1,
+    footState: FootLockState,
+    hip: THREE.Group,
+    shin: THREE.Group,
+    foot: THREE.Group,
+    toe: THREE.Group,
+    fkHip: { x: number; y: number; z: number },
+    fkShin: { x: number; y: number; z: number },
+    fkFoot: { x: number; y: number; z: number },
+    fkToe: { x: number; y: number; z: number },
+    footYaw: number,
+    facingAngle: number
+  ): void {
+    this._ikTargetLocal.copy(footState.footWorldPos).applyMatrix4(this._invPelvisMat);
+    const tx = this._ikTargetLocal.x - side * HIP_OFFSET_X;
+    const ty = this._ikTargetLocal.y - HIP_OFFSET_Y;
+    const tz = this._ikTargetLocal.z;
+
+    const rawDist = Math.hypot(tx, ty, tz);
+    const d = THREE.MathUtils.clamp(rawDist, IK_LEG_MIN, IK_LEG_MAX);
+    const cosKnee = THREE.MathUtils.clamp(
+      (d * d - THIGH_LEN * THIGH_LEN - SHIN_LEN * SHIN_LEN) / (2 * THIGH_LEN * SHIN_LEN),
+      -1,
+      1
+    );
+    const ikKneeX = THREE.MathUtils.clamp(Math.acos(cosKnee), KNEE_MIN_RAD, KNEE_MAX_RAD);
+
+    // Unrotated thigh-to-ankle direction for bent knee
+    const p0y = -THIGH_LEN - SHIN_LEN * Math.cos(ikKneeX);
+    const p0z = -SHIN_LEN * Math.sin(ikKneeX);
+    const p0Len = Math.hypot(p0y, p0z) || 1;
+    this._ikU0.set(0, p0y / p0Len, p0z / p0Len);
+    this._ikFwd0.set(0, -this._ikU0.z, this._ikU0.y);
+    this._ikMat0.makeBasis(this._ikSide0, this._ikU0, this._ikFwd0);
+
+    if (rawDist > 0.0001) {
+      this._ikU1.set(tx / rawDist, ty / rawDist, tz / rawDist);
+    } else {
+      this._ikU1.set(0, -1, 0);
+    }
+    const relYaw = THREE.MathUtils.clamp(wrapAngleRad(footYaw - facingAngle), -0.42, 0.42);
+    this._ikPole.set(Math.sin(relYaw), 0, Math.cos(relYaw));
+    this._ikSide1.crossVectors(this._ikPole, this._ikU1);
+    if (this._ikSide1.lengthSq() < 1e-5) {
+      this._ikSide1.set(Math.cos(relYaw), 0, -Math.sin(relYaw));
+    } else {
+      this._ikSide1.normalize();
+    }
+    this._ikFwd1.crossVectors(this._ikU1, this._ikSide1).normalize();
+    this._ikMat1.makeBasis(this._ikSide1, this._ikU1, this._ikFwd1);
+
+    this._ikMat0.transpose();
+    this._ikMatRes.multiplyMatrices(this._ikMat1, this._ikMat0);
+    this._ikEuler.setFromRotationMatrix(this._ikMatRes, 'XYZ');
+
+    const w = this.ikWeight;
+    hip.rotation.set(
+      fkHip.x + wrapAngleRad(this._ikEuler.x - fkHip.x) * w,
+      fkHip.y + wrapAngleRad(this._ikEuler.y - fkHip.y) * w,
+      fkHip.z + wrapAngleRad(this._ikEuler.z - fkHip.z) * w,
+      'XYZ'
+    );
+    shin.rotation.set(
+      fkShin.x + (ikKneeX - fkShin.x) * w,
+      fkShin.y * (1 - w),
+      fkShin.z * (1 - w),
+      'XYZ'
+    );
+    hip.updateMatrixWorld(true);
+
+    // Terrain normal alignment + push-off toe counter-rotation during stance
+    const footAlignW = w * footState.stanceFlatness;
+    if (footAlignW > 0.005) {
+      const wx = footState.footWorldPos.x;
+      const wz = footState.footWorldPos.z;
+      const hL = this.sampleGroundY(wx - 0.15, wz);
+      const hR = this.sampleGroundY(wx + 0.15, wz);
+      const hD = this.sampleGroundY(wx, wz - 0.15);
+      const hU = this.sampleGroundY(wx, wz + 0.15);
+      this._terrainNorm.set((hL - hR) / 0.30, 1.0, (hD - hU) / 0.30).normalize();
+
+      this._tmpQuatA.setFromUnitVectors(this._upAxis, this._terrainNorm);
+      this._tmpQuatB.setFromAxisAngle(this._upAxis, footYaw);
+      this._tmpQuatC.setFromAxisAngle(this._xAxis, footState.pushOffPitch);
+      this._desiredFootQuat
+        .copy(this._tmpQuatA)
+        .multiply(this._tmpQuatB)
+        .multiply(this._tmpQuatC);
+
+      shin.getWorldQuaternion(this._shinWorldQuat);
+      this._footLocalQuat.copy(this._shinWorldQuat).invert().multiply(this._desiredFootQuat);
+      this._ikEuler.setFromQuaternion(this._footLocalQuat, 'XYZ');
+
+      foot.rotation.set(
+        fkFoot.x + wrapAngleRad(this._ikEuler.x - fkFoot.x) * footAlignW,
+        fkFoot.y + wrapAngleRad(this._ikEuler.y - fkFoot.y) * footAlignW,
+        fkFoot.z + wrapAngleRad(this._ikEuler.z - fkFoot.z) * footAlignW,
+        'XYZ'
+      );
+
+      if (footState.pushOffPitch > 0.001) {
+        const ikToeX = -footState.pushOffPitch * 0.92;
+        toe.rotation.x = fkToe.x + (ikToeX - fkToe.x) * footAlignW;
+      } else {
+        toe.rotation.x = fkToe.x * (1 - footAlignW);
+      }
+    }
+  }
+
   // =========================================================================
   // SECONDARY SPRING PHYSICS: HEAD/SWORD LAG, SCARF, HAIR, BANGS, EARS, TUNIC
   // =========================================================================
@@ -1935,14 +2473,6 @@ function sampleAsymmetricStride(p: number, sprintMix: number): LegStrideSample {
     footX: THREE.MathUtils.lerp(0.08, -0.26, u),
     toeX: -0.08 * u,
   };
-}
-
-function crossedPhase(prev: number, curr: number, target: number): boolean {
-  if (prev <= curr) {
-    return prev < target && curr >= target;
-  }
-  // Wrapped around 1.0 -> 0.0
-  return prev < target || curr >= target;
 }
 
 function sampleCatmullChain(pts: THREE.Vector3[], u: number, out: THREE.Vector3): THREE.Vector3 {

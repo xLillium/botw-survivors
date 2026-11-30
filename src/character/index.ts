@@ -196,6 +196,14 @@ export class HeroController implements IHeroController {
     this.animator.setFootstepCallback(cb);
   }
 
+  public setGroundHeightProvider(fn: (x: number, z: number) => number): void {
+    this.animator.setGroundHeightProvider(fn);
+  }
+
+  public getDebugAnimState(): ReturnType<NonNullable<IHeroController['getDebugAnimState']>> {
+    return this.animator.getDebugAnimState();
+  }
+
   public update(dt: number, elapsed: number, windDir?: THREE.Vector2): void {
     const safeDt = Math.min(Math.max(dt, 0.0001), 0.05);
 
