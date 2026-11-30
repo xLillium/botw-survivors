@@ -94,7 +94,7 @@ const SOLE_OFFSET = 0.080;
 const MAX_LEG_REACH_GUARD = 0.965 * TOTAL_LEG_LEN;
 const IK_LEG_MAX = 0.992 * TOTAL_LEG_LEN;
 const IK_LEG_MIN = 0.18;
-const KNEE_MIN_RAD = 0.08;
+const KNEE_MIN_RAD = 0.06;
 const KNEE_MAX_RAD = 2.28;
 
 interface FootLockState {
@@ -507,9 +507,9 @@ export class HeroAnimator {
     } else {
       this.idleTime = 0;
       const strideCycleLen = THREE.MathUtils.lerp(
-        1.75,
-        isSprint ? 2.55 : 2.15,
-        clamp01(actualSpeed / 9.0)
+        1.42,
+        isSprint ? 1.98 : 1.72,
+        clamp01(actualSpeed / 9.5)
       );
       this.prevGaitPhase = this.gaitPhase;
       this.gaitPhase = (this.gaitPhase + (actualSpeed * simDt) / strideCycleLen) % 1.0;
@@ -790,7 +790,7 @@ export class HeroAnimator {
 
     // Heroic relaxed contrapposto + momentum plant-step cushion when decelerating from run
     p.pelvisOffset.x = -0.022 + sway * 0.016;
-    p.pelvisOffset.y = -0.018 + breath1 * 0.009 - stopSettle * 0.055;
+    p.pelvisOffset.y = -0.006 + breath1 * 0.010 - stopSettle * 0.045;
     p.pelvis.y = -0.14 + sway * 0.028;
     p.pelvis.z = 0.042 - sway * 0.018;
 
@@ -937,8 +937,8 @@ export class HeroAnimator {
     // Double-frequency asymmetric vertical bounce (low at mid-stance absorb, high at toe-off flight!)
     const strideAngle = phase * Math.PI * 2;
     const bounceWave = -Math.cos(strideAngle * 2 - 0.45);
-    const crouchBase = -0.055 - sprintMix * 0.045;
-    p.pelvisOffset.y = crouchBase + bounceWave * (0.042 + sprintMix * 0.028) * speed;
+    const crouchBase = -0.022 - sprintMix * 0.022;
+    p.pelvisOffset.y = crouchBase + bounceWave * (0.048 + sprintMix * 0.028) * speed;
 
     // Lateral weight shift over whichever leg is bearing weight!
     const weightSide = Math.sin(strideAngle); // + = left stance, - = right stance
@@ -1017,10 +1017,10 @@ export class HeroAnimator {
       // Beat 1 (0.00..0.22): Deep coiled anticipation — zero premature windup trail!
       const u = easeOutCubic(t / 0.22);
       p.pelvis.y = -0.14 * u;
-      p.pelvisOffset.y = -0.04 * u;
-      p.leftHip.x = -0.08 * u;
+      p.pelvisOffset.y = -0.016 * u;
+      p.leftHip.x = -0.10 * u;
       p.leftShin.x = 0.14 * u;
-      p.rightHip.x = 0.06 * u;
+      p.rightHip.x = 0.08 * u;
       p.rightShin.x = 0.10 * u;
 
       p.spineLower.y = -0.26 * u;
@@ -1046,11 +1046,11 @@ export class HeroAnimator {
       const u = easeOutCubic((t - 0.22) / 0.14);
       const arcMid = Math.sin(u * Math.PI);
       p.pelvis.y = THREE.MathUtils.lerp(-0.14, 0.20, u);
-      p.pelvisOffset.y = THREE.MathUtils.lerp(-0.04, -0.07, u);
-      p.leftHip.x = THREE.MathUtils.lerp(-0.08, -0.16, u);
-      p.leftShin.x = THREE.MathUtils.lerp(0.14, 0.24, u);
-      p.rightHip.x = THREE.MathUtils.lerp(0.06, 0.12, u);
-      p.rightShin.x = THREE.MathUtils.lerp(0.10, 0.18, u);
+      p.pelvisOffset.y = THREE.MathUtils.lerp(-0.016, -0.028, u);
+      p.leftHip.x = THREE.MathUtils.lerp(-0.10, -0.22, u);
+      p.leftShin.x = THREE.MathUtils.lerp(0.14, 0.22, u);
+      p.rightHip.x = THREE.MathUtils.lerp(0.08, 0.18, u);
+      p.rightShin.x = THREE.MathUtils.lerp(0.10, 0.16, u);
 
       p.spineLower.y = THREE.MathUtils.lerp(-0.26, 0.28, u);
       p.spineUpper.y = THREE.MathUtils.lerp(-0.40, 0.45, u);
@@ -1074,11 +1074,11 @@ export class HeroAnimator {
       // Beat 3 (0.36..0.46): Contact hold beat (locked extension + subtle micro-shudder ±0.014 rad)
       const shudder = Math.sin(elapsed * 95) * 0.014;
       p.pelvis.y = 0.20;
-      p.pelvisOffset.y = -0.07;
-      p.leftHip.x = -0.16;
-      p.leftShin.x = 0.24;
-      p.rightHip.x = 0.12;
-      p.rightShin.x = 0.18;
+      p.pelvisOffset.y = -0.028;
+      p.leftHip.x = -0.22;
+      p.leftShin.x = 0.22;
+      p.rightHip.x = 0.18;
+      p.rightShin.x = 0.16;
 
       p.spineLower.y = 0.28;
       p.spineUpper.y = 0.45;
@@ -1103,11 +1103,11 @@ export class HeroAnimator {
       const u = easeInOutCubic((t - 0.46) / 0.54);
       const overshoot = Math.sin(clamp01((t - 0.46) / 0.18) * Math.PI) * 0.16;
       p.pelvis.y = THREE.MathUtils.lerp(0.20, 0, u);
-      p.pelvisOffset.y = THREE.MathUtils.lerp(-0.07, 0, u);
-      p.leftHip.x = THREE.MathUtils.lerp(-0.16, 0, u);
-      p.leftShin.x = THREE.MathUtils.lerp(0.24, 0, u);
-      p.rightHip.x = THREE.MathUtils.lerp(0.12, 0, u);
-      p.rightShin.x = THREE.MathUtils.lerp(0.18, 0, u);
+      p.pelvisOffset.y = THREE.MathUtils.lerp(-0.028, 0, u);
+      p.leftHip.x = THREE.MathUtils.lerp(-0.22, 0, u);
+      p.leftShin.x = THREE.MathUtils.lerp(0.22, 0, u);
+      p.rightHip.x = THREE.MathUtils.lerp(0.18, 0, u);
+      p.rightShin.x = THREE.MathUtils.lerp(0.16, 0, u);
 
       p.spineLower.y = THREE.MathUtils.lerp(0.28, 0.04, u);
       p.spineUpper.y = THREE.MathUtils.lerp(0.45, 0.06, u);
@@ -1147,10 +1147,10 @@ export class HeroAnimator {
       // Beat 1 (0.00..0.22): Low-left forward coil clear of waist/hip — zero windup trail!
       const u = easeOutCubic(t / 0.22);
       p.pelvis.y = 0.16 * u;
-      p.pelvisOffset.y = -0.05 * u;
-      p.leftHip.x = -0.12 * u;
-      p.leftShin.x = 0.18 * u;
-      p.rightHip.x = 0.08 * u;
+      p.pelvisOffset.y = -0.020 * u;
+      p.leftHip.x = -0.14 * u;
+      p.leftShin.x = 0.16 * u;
+      p.rightHip.x = 0.10 * u;
       p.rightShin.x = 0.12 * u;
 
       p.spineLower.y = 0.26 * u;
@@ -1175,11 +1175,11 @@ export class HeroAnimator {
       const u = easeOutCubic((t - 0.22) / 0.14);
       const arcMid = Math.sin(u * Math.PI);
       p.pelvis.y = THREE.MathUtils.lerp(0.16, -0.18, u);
-      p.pelvisOffset.y = THREE.MathUtils.lerp(-0.05, -0.03, u);
-      p.leftHip.x = THREE.MathUtils.lerp(-0.12, 0.06, u);
-      p.leftShin.x = THREE.MathUtils.lerp(0.18, 0.10, u);
-      p.rightHip.x = THREE.MathUtils.lerp(0.08, -0.14, u);
-      p.rightShin.x = THREE.MathUtils.lerp(0.12, 0.22, u);
+      p.pelvisOffset.y = THREE.MathUtils.lerp(-0.020, -0.028, u);
+      p.leftHip.x = THREE.MathUtils.lerp(-0.14, 0.12, u);
+      p.leftShin.x = THREE.MathUtils.lerp(0.16, 0.12, u);
+      p.rightHip.x = THREE.MathUtils.lerp(0.10, -0.20, u);
+      p.rightShin.x = THREE.MathUtils.lerp(0.12, 0.20, u);
 
       p.spineLower.y = THREE.MathUtils.lerp(0.26, -0.28, u);
       p.spineUpper.y = THREE.MathUtils.lerp(0.38, -0.44, u);
@@ -1203,7 +1203,11 @@ export class HeroAnimator {
       // Beat 3 (0.36..0.46): Contact hold beat + micro-shudder ±0.014 rad
       const shudder = Math.sin(elapsed * 95) * 0.014;
       p.pelvis.y = -0.18;
-      p.pelvisOffset.y = -0.03;
+      p.pelvisOffset.y = -0.028;
+      p.leftHip.x = 0.12;
+      p.leftShin.x = 0.12;
+      p.rightHip.x = -0.20;
+      p.rightShin.x = 0.20;
       p.spineLower.y = -0.28;
       p.spineUpper.y = -0.44;
       p.chest.y = -0.68 + shudder;
@@ -1228,7 +1232,11 @@ export class HeroAnimator {
       const overshoot = Math.sin(clamp01((t - 0.46) / 0.18) * Math.PI) * 0.15;
       const wideSweep = Math.sin(u * Math.PI);
       p.pelvis.y = THREE.MathUtils.lerp(-0.18, 0, u);
-      p.pelvisOffset.y = THREE.MathUtils.lerp(-0.03, 0, u);
+      p.pelvisOffset.y = THREE.MathUtils.lerp(-0.028, 0, u);
+      p.leftHip.x = THREE.MathUtils.lerp(0.12, 0, u);
+      p.leftShin.x = THREE.MathUtils.lerp(0.12, 0, u);
+      p.rightHip.x = THREE.MathUtils.lerp(-0.20, 0, u);
+      p.rightShin.x = THREE.MathUtils.lerp(0.20, 0, u);
       p.spineLower.y = THREE.MathUtils.lerp(-0.28, 0.04, u);
       p.spineUpper.y = THREE.MathUtils.lerp(-0.44, 0.06, u);
       p.chest.y = THREE.MathUtils.lerp(-0.68, 0.12, u) - overshoot * 0.45;
@@ -1932,28 +1940,37 @@ export class HeroAnimator {
       this.rightFootState.pushOffPitch = 0;
       this.rightFootState.footWorldPos.copy(this._fkRightFootWorld);
     } else if (isIdle) {
+      const isCombatLunge =
+        this.activeAction === 'slash1' || this.activeAction === 'slash2';
       this.updateIdleFootLock(
         this.leftFootState,
         this._fkLeftFootWorld,
         input.facingAngle + this.currentPose.leftHip.y,
+        dt,
+        isCombatLunge,
         true
       );
       this.updateIdleFootLock(
         this.rightFootState,
         this._fkRightFootWorld,
         input.facingAngle + this.currentPose.rightHip.y,
+        dt,
+        isCombatLunge,
         false
       );
     } else {
+      const stanceFrac = THREE.MathUtils.lerp(0.42, 0.28, clamp01(actualSpeed / 9.5));
+      const swingFrac = 1.0 - stanceFrac;
+      const rightEnd = 0.5 + stanceFrac;
       const p = this.gaitPhase;
-      const leftInStance = p >= 0.0 && p <= 0.46;
-      const rightInStance = p >= 0.5 && p <= 0.96;
-      const leftStanceU = leftInStance ? p / 0.46 : 0;
-      const rightStanceU = rightInStance ? (p - 0.5) / 0.46 : 0;
-      const leftSwingU = leftInStance ? 0 : (p - 0.46) / 0.54;
+      const leftInStance = p >= 0.0 && p <= stanceFrac;
+      const rightInStance = p >= 0.5 && p <= rightEnd;
+      const leftStanceU = leftInStance ? p / stanceFrac : 0;
+      const rightStanceU = rightInStance ? (p - 0.5) / stanceFrac : 0;
+      const leftSwingU = leftInStance ? 0 : (p - stanceFrac) / swingFrac;
       const rightSwingU = rightInStance
         ? 0
-        : (p >= 0.96 ? p - 0.96 : p + 0.04) / 0.54;
+        : (p >= rightEnd ? p - rightEnd : p + (1.0 - rightEnd)) / swingFrac;
 
       this.updateLocomotionFoot(
         this.leftFootState,
@@ -1989,13 +2006,13 @@ export class HeroAnimator {
     const minFootGroundY =
       Math.min(this.leftFootState.footWorldPos.y, this.rightFootState.footWorldPos.y) - SOLE_OFFSET;
     const rootGroundY = this.rig.root.position.y;
-    let targetSlopeDrop = THREE.MathUtils.clamp(rootGroundY - minFootGroundY + 0.015, 0, 0.24);
+    let targetSlopeDrop = THREE.MathUtils.clamp(rootGroundY - minFootGroundY, 0, 0.22);
 
     // Ensure neither hip-to-ankle distance exceeds comfortable IK reach on steep slopes
     const leftDist = this._leftHipWorld.distanceTo(this.leftFootState.footWorldPos);
     const rightDist = this._rightHipWorld.distanceTo(this.rightFootState.footWorldPos);
     const maxDist = Math.max(leftDist, rightDist);
-    const safeReach = 0.94 * TOTAL_LEG_LEN;
+    const safeReach = 0.992 * TOTAL_LEG_LEN;
     if (maxDist > safeReach) {
       targetSlopeDrop = Math.min(0.26, targetSlopeDrop + (maxDist - safeReach));
     }
@@ -2046,6 +2063,8 @@ export class HeroAnimator {
     foot: FootLockState,
     fkAnkleWorld: THREE.Vector3,
     targetYaw: number,
+    dt: number,
+    isCombatLunge: boolean,
     isLeft: boolean
   ): void {
     const dx = foot.lockWorldPos.x - fkAnkleWorld.x;
@@ -2057,6 +2076,18 @@ export class HeroAnimator {
       foot.lockWorldPos.set(fkAnkleWorld.x, groundY + SOLE_OFFSET, fkAnkleWorld.z);
       foot.locked = true;
       foot.lockWeight = 1;
+      if (isLeft) {
+        this.leftLockYaw = targetYaw;
+      } else {
+        this.rightLockYaw = targetYaw;
+      }
+    } else if (isCombatLunge) {
+      // Allow front/rear feet to re-plant smoothly during grounded slash lunges
+      const follow = 1 - Math.exp(-14 * dt);
+      foot.lockWorldPos.x = THREE.MathUtils.lerp(foot.lockWorldPos.x, fkAnkleWorld.x, follow);
+      foot.lockWorldPos.z = THREE.MathUtils.lerp(foot.lockWorldPos.z, fkAnkleWorld.z, follow);
+      const groundY = this.sampleGroundY(foot.lockWorldPos.x, foot.lockWorldPos.z);
+      foot.lockWorldPos.y = groundY + SOLE_OFFSET;
       if (isLeft) {
         this.leftLockYaw = targetYaw;
       } else {
@@ -2122,18 +2153,24 @@ export class HeroAnimator {
       // Early release guard if hip moves beyond 0.965 * (L1 + L2)
       if (foot.locked && hipWorld.distanceTo(foot.lockWorldPos) > MAX_LEG_REACH_GUARD) {
         foot.locked = false;
-        foot.liftStartWorldPos.copy(foot.footWorldPos);
       }
 
-      if (foot.locked) {
-        foot.footWorldPos.copy(foot.lockWorldPos);
+      if (!foot.locked || stanceU > 0.78) {
+        foot.lockWeight = Math.max(0, foot.lockWeight - dt * 14);
       } else {
-        const gy = this.sampleGroundY(fkAnkleWorld.x, fkAnkleWorld.z);
+        foot.lockWeight = 1;
+      }
+
+      const gy = this.sampleGroundY(fkAnkleWorld.x, fkAnkleWorld.z);
+      const fkGroundY = Math.max(fkAnkleWorld.y, gy + SOLE_OFFSET);
+      if (foot.lockWeight > 0.001) {
         foot.footWorldPos.set(
-          fkAnkleWorld.x,
-          Math.max(fkAnkleWorld.y, gy + SOLE_OFFSET),
-          fkAnkleWorld.z
+          THREE.MathUtils.lerp(fkAnkleWorld.x, foot.lockWorldPos.x, foot.lockWeight),
+          THREE.MathUtils.lerp(fkGroundY, foot.lockWorldPos.y, foot.lockWeight),
+          THREE.MathUtils.lerp(fkAnkleWorld.z, foot.lockWorldPos.z, foot.lockWeight)
         );
+      } else {
+        foot.footWorldPos.set(fkAnkleWorld.x, fkGroundY, fkAnkleWorld.z);
       }
 
       // Stance ankle roll: slight heel-strike settle -> flat midstance -> push-off onto toes
@@ -2160,7 +2197,7 @@ export class HeroAnimator {
       const horizU = easeInOutCubic(swingU);
       const tx = THREE.MathUtils.lerp(foot.liftStartWorldPos.x, fkAnkleWorld.x, horizU);
       const tz = THREE.MathUtils.lerp(foot.liftStartWorldPos.z, fkAnkleWorld.z, horizU);
-      const liftPeak = THREE.MathUtils.lerp(0.22, 0.34, clamp01(actualSpeed / 9.0));
+      const liftPeak = THREE.MathUtils.lerp(0.12, 0.20, clamp01(actualSpeed / 9.5));
       const parabolicLift = 4 * swingU * (1 - swingU) * liftPeak;
       const localTerrainY = this.sampleGroundY(tx, tz) + SOLE_OFFSET;
       const baseSweepY = THREE.MathUtils.lerp(foot.liftStartWorldPos.y, localTerrainY, swingU);
@@ -2218,11 +2255,11 @@ export class HeroAnimator {
     } else {
       this._ikU1.set(0, -1, 0);
     }
-    const relYaw = THREE.MathUtils.clamp(wrapAngleRad(footYaw - facingAngle), -0.42, 0.42);
-    this._ikPole.set(Math.sin(relYaw), 0, Math.cos(relYaw));
+    const poleYaw = -this.currentPose.pelvis.y + side * 0.08;
+    this._ikPole.set(Math.sin(poleYaw), 0, Math.cos(poleYaw));
     this._ikSide1.crossVectors(this._ikPole, this._ikU1);
     if (this._ikSide1.lengthSq() < 1e-5) {
-      this._ikSide1.set(Math.cos(relYaw), 0, -Math.sin(relYaw));
+      this._ikSide1.set(Math.cos(poleYaw), 0, -Math.sin(poleYaw));
     } else {
       this._ikSide1.normalize();
     }
@@ -2259,8 +2296,10 @@ export class HeroAnimator {
       const hU = this.sampleGroundY(wx, wz + 0.15);
       this._terrainNorm.set((hL - hR) / 0.30, 1.0, (hD - hU) / 0.30).normalize();
 
+      const clampedFootYaw =
+        facingAngle + THREE.MathUtils.clamp(wrapAngleRad(footYaw - facingAngle), -0.28, 0.28);
       this._tmpQuatA.setFromUnitVectors(this._upAxis, this._terrainNorm);
-      this._tmpQuatB.setFromAxisAngle(this._upAxis, footYaw);
+      this._tmpQuatB.setFromAxisAngle(this._upAxis, clampedFootYaw);
       this._tmpQuatC.setFromAxisAngle(this._xAxis, footState.pushOffPitch);
       this._desiredFootQuat
         .copy(this._tmpQuatA)
