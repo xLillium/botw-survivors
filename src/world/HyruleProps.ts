@@ -10,13 +10,19 @@ import {
 } from './TerrainMath';
 import {
   type BotWLightingUniforms,
+  createBotWFoliageMaterial,
   createBotWToonMaterial,
   getBarkTexture,
-  getGrassBrushTexture,
   getShrineRuneEmissiveTexture,
   getShrineRuneTexture,
   getStoneBlockTexture,
 } from './ToonShaders';
+import {
+  createDepthSharedUniforms,
+  DEPTH_FADE_GLSL,
+  type DepthSharedUniforms,
+  SHEIKAH_SDF_GLSL,
+} from '../vfx/VfxAtlas';
 
 interface TreePlacement {
   x: number;
@@ -97,69 +103,107 @@ function buildSculptedBoulderGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Sculpts a charming curving tapered BotW tree trunk with gentle root flare.
+ * Sculpts a charming curving tapered BotW tree trunk with root flare
+ * and gnarled forked upper limbs branching into the painted leaf crown.
  */
 function buildTreeTrunkGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(0.28, 0.62, 4.4, 8, 6);
-  geo.translate(0, 2.2, 0);
-  const pos = geo.attributes.position;
+  const parts: THREE.BufferGeometry[] = [];
 
+  const mainTrunk = new THREE.CylinderGeometry(0.27, 0.64, 4.45, 8, 6);
+  mainTrunk.translate(0, 2.22, 0);
+  const pos = mainTrunk.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const z = pos.getZ(i);
-    const t = y / 4.4;
-
-    // Gentle artistic S-curve lean
+    const t = y / 4.45;
     const bendX = Math.sin(t * Math.PI * 0.95) * 0.34;
     const bendZ = Math.cos(t * Math.PI * 0.7) * 0.14 - 0.14;
-
-    // Root flare at base
-    const flare = t < 0.22 ? 1.0 + (1.0 - t / 0.22) * 0.36 * (0.7 + 0.3 * Math.sin(Math.atan2(z, x) * 4)) : 1.0;
-
+    const flare =
+      t < 0.22
+        ? 1.0 + (1.0 - t / 0.22) * 0.38 * (0.7 + 0.3 * Math.sin(Math.atan2(z, x) * 4))
+        : 1.0;
     pos.setXYZ(i, x * flare + bendX, y, z * flare + bendZ);
   }
+  mainTrunk.computeVertexNormals();
+  parts.push(mainTrunk.toNonIndexed());
+  mainTrunk.dispose();
 
-  geo.computeVertexNormals();
-  return geo;
+  // Three gnarled forked upper limbs extending into canopy lobes
+  const branches: Array<{ px: number; py: number; pz: number; rx: number; rz: number; len: number; rBot: number; rTop: number }> = [
+    { px: -0.45, py: 4.15, pz: 0.28, rx: 0.28, rz: 0.62, len: 1.55, rBot: 0.20, rTop: 0.09 },
+    { px: 0.68, py: 4.25, pz: -0.22, rx: -0.24, rz: -0.58, len: 1.62, rBot: 0.21, rTop: 0.09 },
+    { px: 0.12, py: 4.35, pz: -0.48, rx: -0.62, rz: 0.12, len: 1.45, rBot: 0.18, rTop: 0.08 },
+  ];
+  const m = new THREE.Matrix4();
+  const obj = new THREE.Object3D();
+  for (const b of branches) {
+    const bGeo = new THREE.CylinderGeometry(b.rTop, b.rBot, b.len, 6, 1);
+    obj.position.set(b.px, b.py, b.pz);
+    obj.rotation.set(b.rx, 0, b.rz);
+    obj.scale.set(1, 1, 1);
+    obj.updateMatrix();
+    m.copy(obj.matrix);
+    bGeo.applyMatrix4(m);
+    bGeo.computeVertexNormals();
+    parts.push(bGeo.toNonIndexed());
+    bGeo.dispose();
+  }
+
+  for (const p of parts) {
+    if (!p.attributes.uv) {
+      p.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(p.attributes.position.count * 2), 2));
+    }
+  }
+  const merged = mergeGeometries(parts, false)!;
+  for (const p of parts) p.dispose();
+  return merged;
 }
 
 /**
- * Builds a billowy clustered BotW cel-shaded tree foliage crown (merged multi-puff geometry
- * with rich warm-chartreuse top highlights and deep emerald undersides).
+ * Builds a lush BotW/Ghibli painterly tree canopy combining a sculpted shaded inner
+ * core volume + 44 outward-oriented crossed/cupped leaf-cluster cards so silhouettes
+ * read as crisp hand-painted foliage instead of smooth plastic spheres.
  */
 function buildTreeCanopyGeometry(): THREE.BufferGeometry {
   const puffs = [
-    { x: 0.25, y: 5.35, z: 0.0, rx: 2.15, ry: 1.55, rz: 2.08 },
-    { x: -1.25, y: 4.78, z: 0.7, rx: 1.5, ry: 1.18, rz: 1.48 },
-    { x: 1.42, y: 4.86, z: -0.5, rx: 1.58, ry: 1.22, rz: 1.52 },
-    { x: 0.1, y: 4.68, z: -1.28, rx: 1.48, ry: 1.14, rz: 1.44 },
-    { x: -0.26, y: 4.76, z: 1.32, rx: 1.44, ry: 1.12, rz: 1.4 },
-    { x: 0.32, y: 6.38, z: -0.08, rx: 1.42, ry: 1.08, rz: 1.38 },
+    { x: 0.25, y: 5.32, z: 0.0, rx: 1.58, ry: 1.15, rz: 1.52 },
+    { x: -1.12, y: 4.78, z: 0.62, rx: 1.10, ry: 0.88, rz: 1.08 },
+    { x: 1.28, y: 4.86, z: -0.44, rx: 1.15, ry: 0.90, rz: 1.10 },
+    { x: 0.1, y: 4.68, z: -1.12, rx: 1.08, ry: 0.84, rz: 1.05 },
+    { x: -0.24, y: 4.76, z: 1.15, rx: 1.06, ry: 0.82, rz: 1.02 },
+    { x: 0.3, y: 6.22, z: -0.08, rx: 1.05, ry: 0.80, rz: 1.02 },
   ];
 
   const base = new THREE.IcosahedronGeometry(1.0, 1);
   const nonIndexed = base.index ? base.toNonIndexed() : base.clone();
   const basePos = nonIndexed.attributes.position;
-  const totalVerts = basePos.count * puffs.length;
+
+  const CARD_COUNT = 44;
+  const CARD_VERTS = 4;
+  const CARD_INDICES = 6;
+  const coreVertCount = basePos.count * puffs.length;
+  const totalVerts = coreVertCount + CARD_COUNT * CARD_VERTS;
 
   const positions = new Float32Array(totalVerts * 3);
   const normals = new Float32Array(totalVerts * 3);
   const uvs = new Float32Array(totalVerts * 2);
+  const indices: number[] = [];
 
   let writeIdx = 0;
   const v = new THREE.Vector3();
   const n = new THREE.Vector3();
+  const centerY = 5.15;
 
+  // 1. Sculpted shaded inner canopy volume (UV mapped to center 0.5, 0.5 of leaf texture)
   for (let p = 0; p < puffs.length; p++) {
     const puff = puffs[p];
     for (let i = 0; i < basePos.count; i++) {
       v.fromBufferAttribute(basePos, i);
-      // Organic billowy lumpiness
       const lump =
         0.92 +
-        0.12 * Math.sin(v.x * 3.7 + p * 1.9) +
-        0.09 * Math.cos(v.z * 4.1 - p * 1.3);
+        0.10 * Math.sin(v.x * 3.7 + p * 1.9) +
+        0.08 * Math.cos(v.z * 4.1 - p * 1.3);
 
       const wx = v.x * puff.rx * lump + puff.x;
       const wy = v.y * puff.ry * lump + puff.y;
@@ -169,32 +213,103 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
       positions[writeIdx * 3 + 1] = wy;
       positions[writeIdx * 3 + 2] = wz;
 
-      // Soft outward spherical normal relative to canopy center gives classic BotW painterly shading!
       n.set(wx - 0.15, (wy - 4.1) * 1.15, wz).normalize();
       normals[writeIdx * 3 + 0] = n.x;
       normals[writeIdx * 3 + 1] = n.y;
       normals[writeIdx * 3 + 2] = n.z;
 
-      uvs[writeIdx * 2 + 0] = wx * 0.25;
-      uvs[writeIdx * 2 + 1] = wz * 0.25;
+      uvs[writeIdx * 2 + 0] = 0.5;
+      uvs[writeIdx * 2 + 1] = 0.5;
+      indices.push(writeIdx);
       writeIdx++;
     }
   }
 
+  // 2. 44 Outward-oriented cupped painterly leaf-cluster cards breaking up every silhouette edge
+  const dummy = new THREE.Object3D();
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const cardRight = new THREE.Vector3();
+  const cardUp = new THREE.Vector3();
+  const cardPos = new THREE.Vector3();
+  const golden = 2.399963229728653;
+
+  for (let c = 0; c < CARD_COUNT; c++) {
+    const t = (c + 0.5) / CARD_COUNT;
+    const phi = Math.acos(1 - 1.58 * t); // cover top dome & equatorial sides cleanly
+    const theta = c * golden;
+
+    const dirX = Math.sin(phi) * Math.cos(theta);
+    const dirY = Math.cos(phi);
+    const dirZ = Math.sin(phi) * Math.sin(theta);
+
+    const lobeScale = 1.0 + 0.22 * Math.sin(theta * 3.0 + dirY * 2.0);
+    const rx = 2.08 * lobeScale;
+    const ry = 1.48 * lobeScale;
+    const rz = 2.02 * lobeScale;
+
+    const cx = 0.22 + dirX * rx;
+    const cy = centerY + dirY * ry;
+    const cz = dirZ * rz;
+
+    n.set(cx - 0.15, (cy - 4.1) * 1.18, cz).normalize();
+
+    // Build tangent basis facing outward from canopy center + slight tilt
+    dummy.position.set(cx, cy, cz);
+    dummy.lookAt(cx + n.x, cy + n.y, cz + n.z);
+    dummy.rotateZ((hash2D(c, 19) - 0.5) * 1.1);
+    dummy.updateMatrix();
+
+    cardRight.set(1, 0, 0).transformDirection(dummy.matrix);
+    cardUp.set(0, 1, 0).transformDirection(dummy.matrix);
+
+    const cardW = 0.92 + hash2D(c, 31) * 0.42;
+    const cardH = 0.86 + hash2D(c, 47) * 0.36;
+
+    const corners: Array<[number, number, number, number]> = [
+      [-1, -1, 0, 0],
+      [1, -1, 1, 0],
+      [1, 1, 1, 1],
+      [-1, 1, 0, 1],
+    ];
+    const baseV = writeIdx;
+    for (let k = 0; k < 4; k++) {
+      const [sx, sy, u, vv] = corners[k];
+      cardPos
+        .set(cx, cy, cz)
+        .addScaledVector(cardRight, sx * cardW)
+        .addScaledVector(cardUp, sy * cardH);
+
+      positions[writeIdx * 3 + 0] = cardPos.x;
+      positions[writeIdx * 3 + 1] = cardPos.y;
+      positions[writeIdx * 3 + 2] = cardPos.z;
+
+      normals[writeIdx * 3 + 0] = n.x;
+      normals[writeIdx * 3 + 1] = n.y;
+      normals[writeIdx * 3 + 2] = n.z;
+
+      uvs[writeIdx * 2 + 0] = u;
+      uvs[writeIdx * 2 + 1] = vv;
+      writeIdx++;
+    }
+    indices.push(baseV + 0, baseV + 1, baseV + 2, baseV + 0, baseV + 2, baseV + 3);
+  }
+
   base.dispose();
   nonIndexed.dispose();
+  void upVec;
 
   const merged = new THREE.BufferGeometry();
   merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.setIndex(indices);
 
   return paintVerticalVertexColors(
     merged,
-    new THREE.Color('#294d38'), // Deep painted forest green underside
-    new THREE.Color('#447849'), // BotW canopy foliage green (#458557 family)
-    new THREE.Color('#7e9143'), // Warm sunlit olive-green crown
-    0.05,
+    new THREE.Color('#274d35'), // Deep painted forest underside
+    new THREE.Color('#478048'), // Lush BotW canopy emerald
+    new THREE.Color('#92a846'), // Sunlit warm chartreuse crown
+    0.06,
   );
 }
 
@@ -229,8 +344,96 @@ function normalizeForBatch(
   return g;
 }
 
+const GOD_RAY_VERT = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
+  void main() {
+    vUv = uv;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const GOD_RAY_FRAG = /* glsl */ `
+  ${DEPTH_FADE_GLSL}
+  uniform float uTime;
+  uniform float uBloodMoon;
+  uniform vec3 uRayColor;
+
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
+
+  void main() {
+    float dayVis = 1.0 - smoothstep(0.10, 0.55, uBloodMoon);
+    if (dayVis <= 0.01) discard;
+
+    vec3 N = normalize(vWorldNormal + vec3(1e-5));
+    vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
+    float fresnel = pow(max(0.0001, abs(dot(N, V))), 1.65);
+
+    float vFade = smoothstep(0.0, 0.28, vUv.y) * (1.0 - smoothstep(0.65, 1.0, vUv.y));
+    float shimmer = 0.78 + 0.22 * sin(vUv.x * 12.0 + uTime * 0.85);
+    float depthSoft = smoothstep(0.0, 1.2, getSceneDepthDiff());
+
+    float alpha = fresnel * vFade * shimmer * depthSoft * dayVis * 0.16;
+    if (alpha < 0.005) discard;
+
+    gl_FragColor = vec4(uRayColor, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+const GATE_SDF_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const GATE_SDF_FRAG = /* glsl */ `
+  ${SHEIKAH_SDF_GLSL}
+  uniform float uTime;
+  uniform float uBloodMoon;
+
+  varying vec2 vUv;
+
+  void main() {
+    vec2 p = vUv * 2.0 - 1.0;
+    float r = length(p);
+    if (r > 0.99) discard;
+
+    float ang = atan(p.y, p.x + 1e-5);
+    float rotA = ang + uTime * 0.42;
+    vec2 pr = vec2(cos(uTime * 0.28) * p.x - sin(uTime * 0.28) * p.y,
+                   sin(uTime * 0.28) * p.x + cos(uTime * 0.28) * p.y);
+
+    float outerLine = glowLine(r - 0.92, 42.0);
+    float innerOct = glowLine(sdPolygon(pr, 0.72, 8.0), 46.0);
+    float ticks = smoothstep(0.88, 0.98, cos(rotA * 16.0)) * glowLine(r - 0.83, 30.0);
+    float pulse = 0.78 + 0.22 * sin(uTime * 2.6);
+
+    float intensity = clamp(outerLine * 0.95 + innerOct * 0.65 + ticks * 0.8, 0.0, 1.4) * pulse;
+    if (intensity < 0.015) discard;
+
+    vec3 dayCyan = vec3(0.08, 1.45, 2.25);
+    vec3 bmCyan = vec3(0.22, 1.35, 2.15);
+    vec3 col = mix(dayCyan, bmCyan, uBloodMoon * 0.4) * intensity;
+
+    gl_FragColor = vec4(col, clamp(intensity * 0.72, 0.0, 0.88));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
 export class HyruleProps {
   readonly group = new THREE.Group();
+  readonly vfxGroup = new THREE.Group();
   private readonly scene: THREE.Scene;
   private readonly lighting: BotWLightingUniforms;
   private readonly obstacles: WorldObstacle[] = [];
@@ -254,14 +457,18 @@ export class HyruleProps {
   private readonly childObj = new THREE.Object3D();
   private readonly worldMat = new THREE.Matrix4();
 
-  constructor(scene: THREE.Scene, lighting: BotWLightingUniforms) {
+  constructor(
+    scene: THREE.Scene,
+    lighting: BotWLightingUniforms,
+    depthUniforms: DepthSharedUniforms = createDepthSharedUniforms(),
+  ) {
     this.scene = scene;
     this.lighting = lighting;
     this.group.name = 'HyruleProps';
+    this.vfxGroup.name = 'HyrulePropVfx';
 
     const stoneTex = getStoneBlockTexture();
     const barkTex = getBarkTexture();
-    const grassTex = getGrassBrushTexture();
     const shrineTex = getShrineRuneTexture();
     const shrineEmissiveTex = getShrineRuneEmissiveTexture();
 
@@ -379,29 +586,15 @@ export class HyruleProps {
     );
 
     const canopyEmeraldMat = this.trackMat(
-      createBotWToonMaterial(lighting, {
+      createBotWFoliageMaterial(lighting, {
         color: '#ffffff',
-        useVertexColors: true,
-        map: grassTex,
-        uvScale: 1.0,
-        windSway: 0.24,
-        rimStrength: 0.36,
-        rimPower: 2.8,
-        playerCutaway: true,
         cutawayRadius: 3.35,
       }),
     );
 
     const canopyAutumnGoldMat = this.trackMat(
-      createBotWToonMaterial(lighting, {
-        color: '#d9b062', // Soft Akkala golden-amber accent tree
-        useVertexColors: true,
-        map: grassTex,
-        uvScale: 1.0,
-        windSway: 0.24,
-        rimStrength: 0.36,
-        rimPower: 2.8,
-        playerCutaway: true,
+      createBotWFoliageMaterial(lighting, {
+        color: '#e6b656', // Sunlit Akkala golden-amber accent tree
         cutawayRadius: 3.35,
       }),
     );
@@ -439,8 +632,11 @@ export class HyruleProps {
     // 5. Weathered Mossy Boulders & Natural Perimeter Standing Stones
     this.buildBouldersAndPerimeter(boulderMat);
 
-    // 6. Flush all batched static prop geometry into 1 merged Mesh per shared material
-    //    + 1 InstancedMesh for wind-swaying archway moss tufts (reduces ~245 static meshes to 10 draw calls!)
+    // 6. Sunlit Volumetric Archway God-Ray Shafts & Hovering SDF Sheikah Gate Aura (in vfxGroup)
+    this.buildPropAtmosphereVfx(depthUniforms);
+
+    // 7. Flush all batched static prop geometry into 1 merged Mesh per shared material
+    //    + 1 InstancedMesh for wind-swaying archway moss tufts
     this.flushStaticBatch('dais', sheikahDaisMat, false, true, 'BatchedSheikahDais');
     this.flushStaticBatch('stone', stoneMat, true, true, 'BatchedRuinSandstone');
     this.flushStaticBatch('mossyStone', mossyStoneMat, true, true, 'BatchedMossyRuinsAndWalls');
@@ -452,6 +648,7 @@ export class HyruleProps {
     this.flushInstancedMoss(mossDrapMat);
 
     this.scene.add(this.group);
+    this.scene.add(this.vfxGroup);
   }
 
   private trackMat<T extends THREE.Material>(m: T): T {
@@ -618,15 +815,23 @@ export class HyruleProps {
     const halfSpan = span * 0.5;
     const colGeo = new THREE.BoxGeometry(1.55, height, 1.55);
     const plinthGeo = new THREE.BoxGeometry(2.15, 0.85, 2.15);
+    const stepPlinthGeo = new THREE.BoxGeometry(2.65, 0.42, 2.65);
     const capitalGeo = new THREE.BoxGeometry(2.1, 0.65, 2.05);
+    const corniceGeo = new THREE.BoxGeometry(lintelLenOrCap(span, brokenRight), 0.34, 2.05);
+    const rubbleGeo = new THREE.DodecahedronGeometry(0.62, 0);
     const runeBandGeo = new THREE.BoxGeometry(1.66, 0.22, 1.66);
     const sconceFrameGeo = new THREE.BoxGeometry(0.46, 0.64, 0.42);
     const sconceLampGeo = new THREE.OctahedronGeometry(0.18, 0);
 
+    function lintelLenOrCap(s: number, br: boolean): number {
+      return br ? s * 0.88 : s + 2.75;
+    }
+
     // Left & right massive temple columns
     for (const side of [-1, 1]) {
       const lx = side * halfSpan;
-      this.pushStatic('mossyStone', plinthGeo, this.composeChild(archMat, lx, 0.42, 0));
+      this.pushStatic('mossyStone', stepPlinthGeo, this.composeChild(archMat, lx, 0.20, 0));
+      this.pushStatic('mossyStone', plinthGeo, this.composeChild(archMat, lx, 0.48, 0));
 
       const colH = side === 1 && brokenRight ? height * 0.92 : height;
       this.pushStatic('stone', colGeo, this.composeChild(archMat, lx, 0.8 + colH * 0.5, 0, 0, 0, 0, 1, colH / height, 1));
@@ -647,6 +852,13 @@ export class HyruleProps {
 
       this.pushStatic('darkSlate', capitalGeo, this.composeChild(archMat, lx, 0.8 + colH + 0.28, 0));
 
+      // Weathered fallen rubble stones beside column bases
+      this.pushStatic(
+        'mossyStone',
+        rubbleGeo,
+        this.composeChild(archMat, lx + side * 1.48, 0.28, 0.65 * side, 0.2, side * 0.8, 0.15, 1.05, 0.65, 0.88),
+      );
+
       // Register world-space obstacle for each column foot (leaving the archway passage wide open!)
       const cosR = Math.cos(rotY);
       const sinR = Math.sin(rotY);
@@ -655,7 +867,7 @@ export class HyruleProps {
       this.addObstacle(wx, wz, 1.25);
     }
 
-    // Weathered stone lintel spanning the archway
+    // Weathered stone lintel + carved top cornice spanning the archway
     const lintelLen = brokenRight ? span * 0.84 : span + 2.5;
     const lintelGeo = new THREE.BoxGeometry(lintelLen, 1.18, 1.75);
     this.pushStatic(
@@ -663,6 +875,22 @@ export class HyruleProps {
       lintelGeo,
       this.composeChild(archMat, brokenRight ? -span * 0.08 : 0, height + 1.35, 0, 0, 0, brokenRight ? -0.045 : 0),
     );
+    this.pushStatic(
+      'stone',
+      corniceGeo,
+      this.composeChild(archMat, brokenRight ? -span * 0.08 : 0, height + 2.02, 0, 0, 0, brokenRight ? -0.045 : 0),
+    );
+
+    colGeo.dispose();
+    plinthGeo.dispose();
+    stepPlinthGeo.dispose();
+    capitalGeo.dispose();
+    corniceGeo.dispose();
+    rubbleGeo.dispose();
+    runeBandGeo.dispose();
+    sconceFrameGeo.dispose();
+    sconceLampGeo.dispose();
+    lintelGeo.dispose();
 
     // Decorative ancient slate keystone medallion
     const crestGeo = new THREE.OctahedronGeometry(0.65, 0);
@@ -693,13 +921,6 @@ export class HyruleProps {
       this.mossMatrices.push(mWorld.clone());
     }
 
-    colGeo.dispose();
-    plinthGeo.dispose();
-    capitalGeo.dispose();
-    runeBandGeo.dispose();
-    sconceFrameGeo.dispose();
-    sconceLampGeo.dispose();
-    lintelGeo.dispose();
     crestGeo.dispose();
     crestGlowGeo.dispose();
   }
@@ -800,6 +1021,36 @@ export class HyruleProps {
     postGeo.dispose();
     boardGeo.dispose();
     arrowTipGeo.dispose();
+
+    // 6 Weathered BotW Wooden Ranch Fence segments along outer meadow borders (ref-002, 0 extra draw calls)
+    const fencePostGeo = new THREE.CylinderGeometry(0.11, 0.14, 1.35, 6);
+    const fenceRailGeo = new THREE.BoxGeometry(3.8, 0.14, 0.11);
+    const fenceCoords: Array<[number, number, number]> = [
+      [-18.5, -28.5, 0.28],
+      [18.5, -29.0, -0.32],
+      [-32.0, -8.5, 1.38],
+      [33.5, 11.0, -1.42],
+      [-24.0, 29.0, -0.55],
+      [25.5, 28.5, 0.48],
+    ];
+
+    for (const [fx, fz, rotY] of fenceCoords) {
+      const fy = sampleGroundHeight(fx, fz);
+      this.parentObj.position.set(fx, fy, fz);
+      this.parentObj.rotation.set(0, rotY, 0);
+      this.parentObj.scale.set(1, 1, 1);
+      this.parentObj.updateMatrix();
+      const fMat = this.parentObj.matrix;
+
+      this.pushStatic('wood', fencePostGeo, this.composeChild(fMat, -1.6, 0.62, 0, 0, 0, 0.06));
+      this.pushStatic('wood', fencePostGeo, this.composeChild(fMat, 1.6, 0.62, 0, 0, 0, -0.05));
+      this.pushStatic('wood', fenceRailGeo, this.composeChild(fMat, 0, 0.98, 0.04, 0, 0, 0.02));
+      this.pushStatic('wood', fenceRailGeo, this.composeChild(fMat, 0, 0.56, -0.03, 0, 0, -0.03));
+
+      this.addObstacle(fx, fz, 1.35);
+    }
+    fencePostGeo.dispose();
+    fenceRailGeo.dispose();
 
     // Ancient Dark-Teal Sheikah Stone Lanterns framing outer road approaches (r >= 22, zero central camera occlusion)
     const lBaseGeo = new THREE.CylinderGeometry(0.42, 0.55, 0.4, 6);
@@ -1096,6 +1347,70 @@ export class HyruleProps {
     beaconGeo.dispose();
   }
 
+  private buildPropAtmosphereVfx(depthUniforms: DepthSharedUniforms): void {
+    // 1. Two soft additive sunlit volumetric god-ray shafts slanting through northern vista archway
+    const rayGeo = this.trackGeo(new THREE.CylinderGeometry(1.15, 2.95, 15.5, 14, 1, true));
+    const rayMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        vertexShader: GOD_RAY_VERT,
+        fragmentShader: GOD_RAY_FRAG,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+        uniforms: {
+          tDepth: depthUniforms.tDepth,
+          uResolution: depthUniforms.uResolution,
+          uCameraNear: depthUniforms.uCameraNear,
+          uCameraFar: depthUniforms.uCameraFar,
+          uHasDepth: depthUniforms.uHasDepth,
+          uTime: this.lighting.uTime,
+          uBloodMoon: this.lighting.uBloodMoon,
+          uRayColor: { value: new THREE.Color('#ffe8a6') },
+        },
+      }),
+    );
+
+    const rayConfigs: Array<[number, number, number, number, number]> = [
+      [-1.4, 5.2, -21.2, 0.34, -0.28],
+      [1.9, 5.4, -22.2, 0.30, -0.24],
+    ];
+    for (let i = 0; i < rayConfigs.length; i++) {
+      const [x, y, z, rx, rz] = rayConfigs[i];
+      const rayMesh = new THREE.Mesh(rayGeo, rayMat);
+      rayMesh.name = `VistaGodRay_${i}`;
+      rayMesh.position.set(x, sampleGroundHeight(x, z) + y, z);
+      rayMesh.rotation.set(rx, 0, rz);
+      rayMesh.renderOrder = 3;
+      this.vfxGroup.add(rayMesh);
+    }
+
+    // 2. Pulsing concentric SDF Sheikah energy ring hovering subtly above the central Travel Gate
+    const sdfGeo = this.trackGeo(new THREE.PlaneGeometry(5.9, 5.9));
+    sdfGeo.rotateX(-Math.PI / 2);
+    const sdfMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        vertexShader: GATE_SDF_VERT,
+        fragmentShader: GATE_SDF_FRAG,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+        uniforms: {
+          uTime: this.lighting.uTime,
+          uBloodMoon: this.lighting.uBloodMoon,
+        },
+      }),
+    );
+    const sdfMesh = new THREE.Mesh(sdfGeo, sdfMat);
+    sdfMesh.name = 'SheikahGateSdfRing';
+    sdfMesh.position.set(0, 0.09, 0);
+    sdfMesh.renderOrder = 2;
+    this.vfxGroup.add(sdfMesh);
+  }
+
   getObstacles(): readonly WorldObstacle[] {
     return this.obstacles;
   }
@@ -1128,5 +1443,6 @@ export class HyruleProps {
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
     this.scene.remove(this.group);
+    this.scene.remove(this.vfxGroup);
   }
 }

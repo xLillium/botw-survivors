@@ -196,27 +196,39 @@ const SKY_FRAG = /* glsl */ `
     float sunHorizVeil = exp(-abs(h) * 6.0) * pow(sunDot, 2.2) * 0.24 * sunDay;
     skyCol += uHorizon * horizGlow + uSunColor * sunHorizVeil;
 
-    // Painterly Ghibli / BotW stylized drifting clouds in upper hemisphere
+    // Painterly Ghibli / BotW stylized multi-layered drifting cumulus clouds
     if (h > 0.01) {
       vec2 cloudUv = dir.xz / (h + 0.24) * 1.15;
       cloudUv += vec2(uTime * 0.014, uTime * 0.008);
-      float n1 = fbm(cloudUv * 1.25);
-      float n2 = fbm(cloudUv * 2.6 - vec2(uTime * 0.01, -uTime * 0.006));
-      float shape = n1 * 0.72 + n2 * 0.35;
+      float n1 = fbm(cloudUv * 1.20);
+      float n2 = fbm(cloudUv * 2.55 - vec2(uTime * 0.01, -uTime * 0.006));
+      float billow = fbm(cloudUv * 4.4 + vec2(0.4, -0.3));
+      float shape = n1 * 0.66 + n2 * 0.28 + billow * 0.14;
 
       // Crisp painterly stepped cloud edges (more ragged scarlet wisps during Blood Moon)
       float edgeLo = mix(0.54, 0.49, uBloodMoon);
-      float edgeHi = mix(0.64, 0.65, uBloodMoon);
-      float cloudAlpha = smoothstep(edgeLo, edgeHi, shape) * smoothstep(0.02, 0.16, h) * (1.0 - smoothstep(0.65, 0.96, h));
+      float edgeHi = mix(0.62, 0.64, uBloodMoon);
+      float cloudAlpha = smoothstep(edgeLo, edgeHi, shape) * smoothstep(0.02, 0.15, h) * (1.0 - smoothstep(0.65, 0.96, h));
 
-      // Directional sunlit tops vs soft cool undersides
-      float litOffset = fbm((cloudUv + sunD.xz * 0.08) * 1.25);
-      float cloudLight = smoothstep(0.45, 0.68, litOffset + 0.14);
-      vec3 cloudCol = mix(uCloudShadow, uCloudLit, cloudLight);
+      // Directional sunlit cream-white tops vs soft cool periwinkle undersides
+      float litOffset = fbm((cloudUv + sunD.xz * 0.09) * 1.20);
+      float cloudLight = smoothstep(0.42, 0.68, litOffset + billow * 0.12 + 0.10);
+      vec3 coolUnderside = mix(uCloudShadow, vec3(0.56, 0.70, 0.86), 0.22 * sunDay);
+      vec3 cloudCol = mix(coolUnderside, uCloudLit, cloudLight);
 
-      // Subtle sun silver-lining on clouds near sun (capped sub-bloom)
-      cloudCol += uSunColor * pow(sunDot, 5.0) * 0.22 * sunDay;
-      skyCol = mix(skyCol, cloudCol, cloudAlpha * mix(0.86, 0.92, uBloodMoon));
+      // Warm golden silver-lining rim on clouds near sun (capped sub-bloom)
+      cloudCol += uSunColor * pow(sunDot, 4.5) * 0.26 * sunDay;
+      skyCol = mix(skyCol, cloudCol, cloudAlpha * mix(0.88, 0.93, uBloodMoon));
+    }
+
+    // Subtle Death Mountain volcanic magma-plume shimmer above north-east horizon
+    {
+      vec3 dmDir = normalize(vec3(0.66, 0.11, -0.74));
+      float dmDot = max(dot(dir, dmDir), 0.0);
+      float dmAngle = acos(clamp(dmDot, -1.0, 1.0));
+      float plumeWave = 0.75 + 0.25 * sin(uTime * 1.8 + dir.x * 18.0);
+      float magmaGlow = exp(-dmAngle * 14.0) * 0.34 * plumeWave * smoothstep(-0.04, 0.08, h);
+      skyCol += mix(vec3(1.15, 0.34, 0.08), vec3(1.35, 0.16, 0.10), uBloodMoon) * magmaGlow;
     }
 
     // Clamp base sky + clouds strictly below bloom threshold (1.05)

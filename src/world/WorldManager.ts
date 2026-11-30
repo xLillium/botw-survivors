@@ -17,6 +17,8 @@ import {
   createBotWLightingUniforms,
   createBotWTerrainMaterial,
 } from './ToonShaders';
+import { createDepthSharedUniforms, type DepthSharedUniforms } from '../vfx/VfxAtlas';
+import type { VfxLightPool } from '../vfx/VfxLightPool';
 
 const TERRAIN_SEGMENTS = 160;
 
@@ -38,10 +40,19 @@ export class WorldManager implements IWorldManager {
 
   private readonly windDir = new THREE.Vector2(0.84, 0.54).normalize();
   private readonly tmpShadowCol = new THREE.Color();
+  private readonly depthExcludedGroups: THREE.Object3D[];
 
-  constructor(scene: THREE.Scene) {
+  constructor(
+    scene: THREE.Scene,
+    options: {
+      depthUniforms?: DepthSharedUniforms;
+      lightPool?: VfxLightPool;
+      onShockwave?: (pos: THREE.Vector3, strength?: number, duration?: number) => void;
+    } = {},
+  ) {
     this.scene = scene;
     this.group.name = 'HyruleWorld';
+    const depthUniforms = options.depthUniforms ?? createDepthSharedUniforms();
 
     // 1. Shared BotW cel-shading & atmospheric uniforms
     this.lighting = createBotWLightingUniforms();
@@ -72,14 +83,22 @@ export class WorldManager implements IWorldManager {
 
     this.scene.add(this.group);
 
-    // 4. Stylized Hyrule Landmarks, Shrine Plaza, Ruined Arches, Trees & Boulders
-    this.props = new HyruleProps(scene, this.lighting);
+    // 4. Stylized Hyrule Landmarks, Shrine Plaza, Ruined Arches, Painted Trees & Boulders
+    this.props = new HyruleProps(scene, this.lighting, depthUniforms);
 
     // 5. GPU-Instanced Wind-Swept Grass & Wildflowers (aware of plaza, roads & obstacles)
     this.grass = new GrassSystem(scene, this.lighting, this.props.getObstacles());
 
-    // 6. Ambient Dust Motes, Fluttering Hyrule Butterflies, Blood Moon Embers & Burst VFX
-    this.particles = new WorldParticles(scene, this.lighting);
+    // 6. Ambient Dust Motes, Wind Streamlines, Shrine Level-Up Beam, Butterflies & Burst VFX
+    this.particles = new WorldParticles(
+      scene,
+      this.lighting,
+      depthUniforms,
+      options.lightPool,
+      options.onShockwave,
+    );
+
+    this.depthExcludedGroups = [this.grass.group, this.particles.group, this.props.vfxGroup];
   }
 
   private buildTerrainGeometry(): THREE.BufferGeometry {
@@ -90,13 +109,13 @@ export class WorldManager implements IWorldManager {
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
 
-    const deepOlive = new THREE.Color('#5b6131');
-    const meadowOlive = new THREE.Color('#7c7f3c');
-    const sunlitMeadow = new THREE.Color('#929044');
-    const dirtPath = new THREE.Color('#917346');
-    const dirtEdge = new THREE.Color('#837641');
-    const shrineStone = new THREE.Color('#4a5d63');
-    const highlandSage = new THREE.Color('#5c6e44');
+    const deepOlive = new THREE.Color('#4e6233');
+    const meadowOlive = new THREE.Color('#728137');
+    const sunlitMeadow = new THREE.Color('#8f9940');
+    const dirtPath = new THREE.Color('#a07c49');
+    const dirtEdge = new THREE.Color('#887943');
+    const shrineStone = new THREE.Color('#435b62');
+    const highlandSage = new THREE.Color('#5a6d43');
     const tmp = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -199,6 +218,10 @@ export class WorldManager implements IWorldManager {
 
   spawnLevelUpBurst(pos: THREE.Vector3): void {
     this.particles.spawnLevelUpBurst(pos);
+  }
+
+  getDepthExcludedGroups(): THREE.Object3D[] {
+    return this.depthExcludedGroups;
   }
 
   update(dt: number, elapsed: number, focusPos: THREE.Vector3): void {

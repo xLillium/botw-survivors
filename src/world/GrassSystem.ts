@@ -10,8 +10,8 @@ import {
 } from './TerrainMath';
 import type { BotWLightingUniforms } from './ToonShaders';
 
-const GRASS_BLADE_COUNT = 16500;
-const WILDFLOWER_COUNT = 520;
+const GRASS_BLADE_COUNT = 26000;
+const WILDFLOWER_COUNT = 640;
 
 const GRASS_VERT = /* glsl */ `
   attribute vec3 aBladeMeta; // x = hueTint, y = phaseOffset, z = bendStiffness
@@ -87,37 +87,40 @@ const GRASS_FRAG = /* glsl */ `
   varying vec3 vWorldPos;
 
   void main() {
-    // Linear-space BotW warm olive meadow gradient matching terrain (#5b6131 -> #7c7f3c -> #989446)
-    // Kept calm in luminance so grass blends into the meadow without spiky pale-tip noise
-    vec3 rootCol = vec3(0.11, 0.12, 0.032);
-    vec3 midCol = mix(vec3(0.18, 0.19, 0.040), vec3(0.23, 0.23, 0.048), vHueTint);
-    vec3 tipCol = mix(vec3(0.27, 0.265, 0.056), vec3(0.33, 0.315, 0.068), vHueTint);
+    // Sunlit BotW meadow gradient (#3f5024 shadowed root -> #738534 body -> #a8b24c sunlit chartreuse tip)
+    // Linear-space values calibrated to match TerrainMath meadow while catching golden wind-wave crests
+    vec3 rootCol = vec3(0.056, 0.082, 0.020);
+    vec3 midCol = mix(vec3(0.165, 0.220, 0.042), vec3(0.225, 0.275, 0.052), vHueTint);
+    vec3 tipCol = mix(vec3(0.320, 0.380, 0.068), vec3(0.420, 0.455, 0.084), vHueTint);
 
-    vec3 col = mix(rootCol, midCol, smoothstep(0.0, 0.54, vHeightT));
-    col = mix(col, tipCol, smoothstep(0.46, 1.0, vHeightT));
+    vec3 col = mix(rootCol, midCol, smoothstep(0.0, 0.50, vHeightT));
+    col = mix(col, tipCol, smoothstep(0.42, 1.0, vHeightT));
 
-    // Gentle sunlit wind-wave shimmer across blade tips
-    float waveHighlight = vWindCrest * smoothstep(0.45, 1.0, vHeightT);
-    col = mix(col, col * uSunColor * 1.05, 0.24 + waveHighlight * 0.20);
+    // Rolling golden-chartreuse sunlit wind-wave crests across blade tips
+    float waveHighlight = smoothstep(0.35, 0.95, vWindCrest) * smoothstep(0.36, 1.0, vHeightT);
+    col = mix(col, col * uSunColor * 1.12, 0.22 + waveHighlight * 0.34);
 
-    // Subtle cool root ambient occlusion tinted with BotW atmospheric shadow
-    col = mix(col * mix(vec3(0.76), uShadowColor * 1.15, 0.35), col, smoothstep(0.0, 0.34, vHeightT));
+    // Cool root ambient occlusion tinted with BotW atmospheric shadow
+    col = mix(col * mix(vec3(0.68), uShadowColor * 1.15, 0.38), col, smoothstep(0.0, 0.36, vHeightT));
 
-    // Soft catchlight at grass tips (low amplitude to avoid high-frequency white spikes)
-    col += uRimColor * pow(vHeightT, 3.0) * (0.018 + 0.03 * vWindCrest);
+    // Soft catchlight at grass tips
+    col += uRimColor * pow(max(0.0001, vHeightT), 2.8) * (0.022 + 0.045 * waveHighlight);
 
-    // Blood moon eerie moody crimson-violet meadow cast
+    // Blood Moon: shift cleanly into deep obsidian-plum roots + dark burgundy-crimson moonlit tips
     if (uBloodMoon > 0.001) {
-      float lum = dot(col, vec3(0.299, 0.587, 0.114));
-      vec3 bmCol = mix(vec3(lum) * vec3(0.60, 0.22, 0.32), col * vec3(0.74, 0.38, 0.46), 0.5);
-      col = mix(col, bmCol, uBloodMoon * 0.80);
+      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      vec3 bmRoot = vec3(0.022, 0.008, 0.026);
+      vec3 bmTip = vec3(0.24, 0.036, 0.086) * (0.78 + 0.48 * vWindCrest) + vec3(lum) * vec3(0.26, 0.04, 0.09);
+      vec3 bmCol = mix(bmRoot, bmTip, smoothstep(0.08, 0.92, vHeightT));
+      col = mix(col, bmCol, uBloodMoon * 0.94);
     }
 
     // Smooth aerial-perspective fog
     float dist = length(cameraPosition - vWorldPos);
     float fogFactor = smoothstep(uFogNear, uFogFar, dist);
-    col = mix(col, uFogColor, fogFactor * 0.94);
+    col = mix(col, min(uFogColor, vec3(0.90)), fogFactor * 0.94);
 
+    col = clamp(col, vec3(0.0), vec3(0.92));
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -203,10 +206,11 @@ function buildStylizedGrassTuftGeometry(): THREE.BufferGeometry {
   const uvs: number[] = [];
   const indices: number[] = [];
 
-  // Two gently fanned blades per tuft -> 16,500 instances = 33,000 individual curved grass blades in 1 draw call!
+  // Three gracefully fanned, wider painterly blades per tuft -> 26,000 instances = 78,000 blades in 1 draw call!
   const bladeConfigs = [
-    { rotY: 0.0, lean: 0.14, width: 0.115, height: 1.0, offsetX: -0.05, offsetZ: 0.0 },
-    { rotY: 1.95, lean: 0.18, width: 0.10, height: 0.86, offsetX: 0.05, offsetZ: 0.03 },
+    { rotY: 0.0, lean: 0.15, width: 0.155, height: 1.04, offsetX: -0.06, offsetZ: 0.0 },
+    { rotY: 2.08, lean: 0.19, width: 0.145, height: 0.92, offsetX: 0.06, offsetZ: 0.035 },
+    { rotY: 4.18, lean: 0.14, width: 0.135, height: 0.78, offsetX: 0.0, offsetZ: -0.055 },
   ];
 
   let vertOffset = 0;
@@ -320,7 +324,7 @@ export class GrassSystem {
         uTime: lighting.uTime,
         uWindDir: lighting.uWindDir,
         uPlayerPos: this.uPlayerPos,
-        uPushRadius: { value: 2.65 },
+        uPushRadius: { value: 2.9 },
         uSunColor: lighting.uSunColor,
         uShadowColor: lighting.uShadowColor,
         uRimColor: lighting.uRimColor,
@@ -408,10 +412,10 @@ export class GrassSystem {
     while (placed < GRASS_BLADE_COUNT && attempts < maxAttempts) {
       attempts++;
 
-      // Slight density bias toward central/mid playable ring so both showcase and combat look lush!
-      const isHeroRing = placed < 4200;
+      // Concentrate 10,000 lush tufts inside central/mid playable ring so both showcase & combat feel rich
+      const isHeroRing = placed < 10000;
       const r = isHeroRing
-        ? SHRINE_PLAZA_RADIUS + 0.2 + Math.pow(rand(), 0.78) * 34
+        ? SHRINE_PLAZA_RADIUS + 0.15 + Math.pow(rand(), 0.78) * 34
         : SHRINE_PLAZA_RADIUS + 0.3 + Math.sqrt(rand()) * (maxRadius - SHRINE_PLAZA_RADIUS);
       const angle = rand() * Math.PI * 2;
       const x = Math.cos(angle) * r;

@@ -6,12 +6,14 @@ import {
   EffectComposer,
   EffectPass,
   RenderPass,
+  ShaderPass,
   SMAAEffect,
   SMAAPreset,
   ToneMappingEffect,
   ToneMappingMode,
 } from 'postprocessing';
 import type { BiomePhase } from '../types';
+import { createDepthSharedUniforms, type DepthSharedUniforms } from '../vfx/VfxAtlas';
 
 interface BotWGradePreset {
   exposure: number;
@@ -29,55 +31,55 @@ interface BotWGradePreset {
 const GRADE_PRESETS: Record<BiomePhase, BotWGradePreset> = {
   // ref-001 / ref-002 / ref-006: warm golden sunlit morning, grounded shadows, subtle top-edge blue-grey aerial haze
   morning: {
-    exposure: 1.04,
-    contrast: 1.03,
-    saturation: 1.05,
-    highlightTint: new THREE.Color('#fff4db'),
+    exposure: 1.05,
+    contrast: 1.04,
+    saturation: 1.06,
+    highlightTint: new THREE.Color('#fff3d6'),
     gradeColor: new THREE.Color('#fffaf0'),
-    hazeColor: new THREE.Color('#7faab5'),
-    hazeStrength: 0.05,
+    hazeColor: new THREE.Color('#7ca8b5'),
+    hazeStrength: 0.055,
     hazeStartY: 0.78,
-    vignetteTint: new THREE.Color('#6f8091'),
+    vignetteTint: new THREE.Color('#5f7082'),
     vignetteStrength: 0.16,
   },
   // ref-003: crisp bright sunlit noon, clean highlights, subtle azure-grey top-edge haze
   noon: {
-    exposure: 1.08,
-    contrast: 1.04,
-    saturation: 1.06,
+    exposure: 1.09,
+    contrast: 1.05,
+    saturation: 1.07,
     highlightTint: new THREE.Color('#fffdf4'),
     gradeColor: new THREE.Color('#ffffff'),
-    hazeColor: new THREE.Color('#88b5c2'),
-    hazeStrength: 0.04,
-    hazeStartY: 0.8,
-    vignetteTint: new THREE.Color('#778796'),
+    hazeColor: new THREE.Color('#86b4c2'),
+    hazeStrength: 0.045,
+    hazeStartY: 0.80,
+    vignetteTint: new THREE.Color('#6a7b8c'),
     vignetteStrength: 0.14,
   },
   // Akkala Amber Dusk: warm amber-apricot sun, rich contrast, warm peach-lavender top-edge haze
   dusk: {
-    exposure: 1.02,
-    contrast: 1.04,
-    saturation: 1.08,
-    highlightTint: new THREE.Color('#ffd39c'),
+    exposure: 1.03,
+    contrast: 1.06,
+    saturation: 1.09,
+    highlightTint: new THREE.Color('#ffd096'),
     gradeColor: new THREE.Color('#ffe8d4'),
-    hazeColor: new THREE.Color('#c9858d'),
-    hazeStrength: 0.08,
-    hazeStartY: 0.74,
-    vignetteTint: new THREE.Color('#6b4d70'),
-    vignetteStrength: 0.2,
+    hazeColor: new THREE.Color('#c7818b'),
+    hazeStrength: 0.085,
+    hazeStartY: 0.73,
+    vignetteTint: new THREE.Color('#5a3d62'),
+    vignetteStrength: 0.21,
   },
-  // ref-013 / ref-014 / ref-015: deep cool plum-crimson Blood Moon with crimson upper haze & darkened plum vignette
+  // ref-013 / ref-014 / ref-015: deep cool twilight plum-crimson Blood Moon with dramatic contrast
   bloodmoon: {
-    exposure: 0.96,
-    contrast: 1.05,
+    exposure: 0.98,
+    contrast: 1.08,
     saturation: 1.08,
-    highlightTint: new THREE.Color('#ffc4cc'),
-    gradeColor: new THREE.Color('#e8c4d2'),
-    hazeColor: new THREE.Color('#8a162b'),
+    highlightTint: new THREE.Color('#ffbbc4'),
+    gradeColor: new THREE.Color('#e6c2d0'),
+    hazeColor: new THREE.Color('#7a1226'),
     hazeStrength: 0.22,
     hazeStartY: 0.62,
-    vignetteTint: new THREE.Color('#5a182d'),
-    vignetteStrength: 0.32,
+    vignetteTint: new THREE.Color('#220919'),
+    vignetteStrength: 0.36,
   },
 };
 
@@ -94,7 +96,7 @@ uniform vec3 uVignetteTint;
 uniform float uVignetteStrength;
 uniform float uBloodMoon;
 
-// Portable GLSL ES 1.00 / 3.00 NaN & Inf guard (NaN fails x >= 0.0; +Inf fails x < 1e20)
+// Portable GLSL ES 1.00 / 3.00 NaN & Inf guard
 vec3 botwSanitizeHdr(const in vec3 col) {
   float r = (col.r >= 0.0 && col.r < 1e20) ? col.r : 0.0;
   float g = (col.g >= 0.0 && col.g < 1e20) ? col.g : 0.0;
@@ -105,42 +107,213 @@ vec3 botwSanitizeHdr(const in vec3 col) {
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
   vec3 c = botwSanitizeHdr(inputColor.rgb);
 
-  // Base exposure in linear HDR space
   c *= uExposure;
 
   float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  // Preserve bright HDR emissives (> 1.0) so Sheikah cyan, crits, and glowing eyes stay vivid
   float hdrKeep = 1.0 / (1.0 + max(0.0, luma - 0.9) * 1.45);
 
-  // Gentle biome color balance & warm/crimson highlight tint on lit mid-highs (zero black lift)
   c *= mix(vec3(1.0), uGradeColor, 0.22 * hdrKeep);
   float hiWeight = smoothstep(0.28, 1.05, luma) * hdrKeep;
   c *= mix(vec3(1.0), uHighlightTint, 0.16 * hiWeight);
 
-  // Painterly midtone contrast pivoted around linear 0.18 middle grey (keeps darks grounded)
   vec3 contrasted = max(vec3(0.0), (c - 0.18) * uContrast + 0.18);
   c = mix(c, contrasted, 0.65 * hdrKeep);
 
-  // Saturation control (keeps daylight meadow natural while preserving actor/emissive vibrancy)
   float postLuma = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = max(vec3(0.0), mix(vec3(postLuma), c, mix(1.0, uSaturation, 0.75 + 0.25 * hdrKeep)));
 
-  // Top-edge aerial-perspective haze strictly restricted to upper horizon band (zero foreground veil)
   float topMask = smoothstep(uHazeStartY, 1.0, uv.y);
   float hazeFactor = clamp(topMask * topMask * uHazeStrength * hdrKeep, 0.0, 0.30);
   vec3 hazeTarget = uHazeColor * (1.0 + uBloodMoon * 0.18);
   c = mix(c, hazeTarget, hazeFactor);
 
-  // Multiplicative vignette only (subtly darkens outer edges, never lifts shadows to pale grey)
   vec2 centered = (uv - 0.5) * vec2(1.12, 1.0);
   float radial = dot(centered, centered);
   float vigMask = smoothstep(0.22, 0.78, radial);
-  float vigAmount = clamp(vigMask * uVignetteStrength, 0.0, 0.55);
+  float vigAmount = clamp(vigMask * uVignetteStrength, 0.0, 0.58);
   c *= mix(vec3(1.0), uVignetteTint, vigAmount * (0.45 + 0.55 * hdrKeep));
 
-  // Final NaN/Inf safety clamp before ToneMappingEffect
   c = botwSanitizeHdr(c);
   outputColor = vec4(c, clamp(inputColor.a, 0.0, 1.0));
+}
+`;
+
+// ============================================================================
+// Unified Optical ImpactPostPass (Shockwave Refraction + Heat-Haze + Impact Frame)
+// Placed AFTER EffectPass (ToneMapping) with a 1-fetch dormant fast-path.
+// ============================================================================
+
+const IMPACT_POST_VERT = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = position.xy * 0.5 + 0.5;
+  gl_Position = vec4(position.xy, 1.0, 1.0);
+}
+`;
+
+const IMPACT_POST_FRAG = /* glsl */ `
+uniform sampler2D tDiffuse;
+uniform float uTime;
+uniform float uAspect;
+uniform vec2 uTargetUV;
+uniform vec2 uHeatUV;
+uniform float uShockwaveProgress;
+uniform float uShockwaveStrength;
+uniform float uHeatHaze;
+uniform float uImpactFrame;
+uniform float uImpactMode;
+uniform float uImpactAngle;
+uniform float uFlash;
+uniform vec3 uWashColorA;
+uniform vec3 uWashColorB;
+
+varying vec2 vUv;
+
+float sq(float x) {
+  return x * x;
+}
+
+float hash11(float p) {
+  p = fract(p * 0.1031);
+  p *= p + 33.33;
+  p *= p + p;
+  return fract(p);
+}
+
+vec2 hash22(vec2 p) {
+  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+  return fract(sin(p) * 43758.5453);
+}
+
+float angularNoise(float ang, float freq, float seed) {
+  float x = (ang / 6.2831853 + 0.5) * freq;
+  float i = floor(x);
+  float f = fract(x);
+  float u = f * f * (3.0 - 2.0 * f);
+  float a = hash11(mod(i, freq) + seed * 37.0);
+  float b = hash11(mod(i + 1.0, freq) + seed * 37.0);
+  return mix(a, b, u);
+}
+
+float voronoiCrack(vec2 x) {
+  vec2 n = floor(x);
+  vec2 f = fract(x);
+  float md = 8.0;
+  vec2 mr = vec2(0.0);
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 g = vec2(float(i), float(j));
+      vec2 r = g + hash22(n + g) - f;
+      float d = dot(r, r);
+      if (d < md) {
+        md = d;
+        mr = r;
+      }
+    }
+  }
+  md = 8.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 g = vec2(float(i), float(j));
+      vec2 r = g + hash22(n + g) - f;
+      vec2 diff = r - mr;
+      if (dot(diff, diff) > 0.0001) {
+        md = min(md, dot(0.5 * (mr + r), normalize(diff + vec2(1e-5))));
+      }
+    }
+  }
+  return md;
+}
+
+float speedLines(float ang, float r, float seed) {
+  float l1 = angularNoise(ang, 140.0, 2.0 + seed);
+  float l2 = angularNoise(ang, 280.0, 8.0 + seed);
+  float base = clamp(l1 * 0.5 + l2 * 0.65, 0.0, 1.0);
+  return pow(max(0.0001, base), 3.0) * smoothstep(0.14, 0.42, r);
+}
+
+void main() {
+  float activeSum = uShockwaveStrength + uHeatHaze + uImpactFrame + uFlash;
+  if (activeSum <= 0.001) {
+    gl_FragColor = texture2D(tDiffuse, vUv);
+    #include <colorspace_fragment>
+    return;
+  }
+
+  vec2 uv = vUv;
+  vec2 toTarget = uv - uTargetUV;
+  vec2 toAspect = vec2(toTarget.x * uAspect, toTarget.y);
+  float r = length(toAspect);
+  float ang = atan(toAspect.y, toAspect.x + 1e-5);
+  vec2 radDir = (r > 1e-4) ? (toTarget / max(length(toTarget), 1e-4)) : vec2(0.0);
+
+  // 1. Expanding radial optical shockwave refraction + chromatic ring fringe
+  float shockCa = 0.0;
+  if (uShockwaveStrength > 0.001 && uShockwaveProgress > 0.001 && uShockwaveProgress < 0.999) {
+    float waveR = uShockwaveProgress * 0.92;
+    float distWave = r - waveR;
+    float bandArg = distWave / 0.058;
+    float waveBand = exp(-(bandArg * bandArg));
+    float fadeWave = (1.0 - uShockwaveProgress) * uShockwaveStrength;
+    uv += radDir * sin(distWave * 44.0) * waveBand * 0.018 * fadeWave;
+    shockCa = waveBand * fadeWave * 0.011;
+  }
+
+  // 2. Localized thermal heat-haze shimmer
+  if (uHeatHaze > 0.001) {
+    vec2 toHeat = uv - uHeatUV;
+    vec2 heatAspect = vec2(toHeat.x * uAspect, toHeat.y);
+    float hr = length(heatAspect);
+    float heatMask = exp(-hr * hr * 7.5) * uHeatHaze;
+    float hX = sin(uv.y * 64.0 - uTime * 15.0 + uv.x * 16.0);
+    float hY = cos(uv.x * 52.0 - uTime * 12.0);
+    uv += vec2(hX, hY) * 0.0036 * heatMask;
+  }
+
+  vec3 col;
+  if (shockCa > 0.0004) {
+    vec2 caOff = radDir * shockCa;
+    col.r = texture2D(tDiffuse, clamp(uv + caOff, 0.001, 0.999)).r;
+    col.g = texture2D(tDiffuse, clamp(uv, 0.001, 0.999)).g;
+    col.b = texture2D(tDiffuse, clamp(uv - caOff, 0.001, 0.999)).b;
+  } else {
+    col = texture2D(tDiffuse, clamp(uv, 0.001, 0.999)).rgb;
+  }
+
+  // 3. Soft radial impact bloom-wash
+  if (uFlash > 0.001) {
+    float radialFlash = exp(-r * r * 3.2) * uFlash;
+    col += mix(uWashColorA, uWashColorB, 0.5) * radialFlash * 0.22;
+  }
+
+  // 4. Brief calligraphic BotW impact frame (mode 0: Sheikah dial, 1: blade cut, 2: Voronoi electric)
+  if (uImpactFrame > 0.001) {
+    float lines = speedLines(ang, r, floor(uImpactMode + 0.5));
+    vec3 impactCol = col * 0.72;
+
+    if (uImpactMode < 0.5) {
+      // Mode 0: Sheikah concentric rune dial pulse
+      float dial = exp(-sq((r - 0.30) * 44.0)) + exp(-sq((r - 0.40) * 36.0));
+      float ticks = smoothstep(0.93, 0.99, cos(ang * 12.0)) * smoothstep(0.28, 0.32, r) * (1.0 - smoothstep(0.38, 0.42, r));
+      impactCol += uWashColorA * (dial * 0.65 + ticks * 0.7 + lines * 0.45);
+    } else if (uImpactMode < 1.5) {
+      // Mode 1: Crisp diagonal Skyward blade cut + speed lines (zero half-screen color wash)
+      float ca = cos(uImpactAngle), sa = sin(uImpactAngle);
+      vec2 rot = vec2(toAspect.x * ca - toAspect.y * sa, toAspect.x * sa + toAspect.y * ca);
+      float cut = exp(-abs(rot.y) * 64.0);
+      impactCol += uWashColorB * cut * 1.15 + uWashColorA * lines * 0.48;
+    } else {
+      // Mode 2: Urbosa electric Voronoi arc lines
+      float crack = 1.0 - smoothstep(0.012, 0.055, voronoiCrack(toAspect * 6.8));
+      impactCol += mix(uWashColorB, vec3(1.0), 0.55) * (crack * 0.85 + lines * 0.42);
+    }
+
+    col = mix(col, impactCol, clamp(uImpactFrame, 0.0, 0.44));
+  }
+
+  col = clamp(col, vec3(0.0), vec3(4.0));
+  gl_FragColor = vec4(col, 1.0);
+  #include <colorspace_fragment>
 }
 `;
 
@@ -211,11 +384,16 @@ export class BotWGradeEffect extends Effect {
 }
 
 export class PostProcessingPipeline {
+  public readonly depthUniforms: DepthSharedUniforms;
+
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
-  private readonly camera: THREE.Camera;
+  private readonly camera: THREE.PerspectiveCamera;
   private readonly composer: EffectComposer;
   private readonly renderPass: RenderPass;
+  private readonly depthTarget: THREE.WebGLRenderTarget;
+  private readonly impactMat: THREE.ShaderMaterial;
+  private readonly impactPass: ShaderPass;
 
   private effectPass: EffectPass | null = null;
   private bloomEffect: BloomEffect | null = null;
@@ -223,18 +401,37 @@ export class PostProcessingPipeline {
   private smaaEffect: SMAAEffect | null = null;
   private toneMappingEffect: ToneMappingEffect | null = null;
 
+  private beforeDepthPass: (() => void) | null = null;
+  private afterDepthPass: (() => void) | null = null;
+
   private lowQuality = false;
+  private reducedMotion = false;
   private width = 1;
   private height = 1;
 
-  // Zero-allocation live grade state + scratch color
+  // Active optical impact state timers (zero-alloc)
+  private shockAge = 0;
+  private shockDur = 0;
+  private shockPeakStrength = 0;
+  private heatAge = 0;
+  private heatDur = 0;
+  private heatPeakStrength = 0;
+  private impactAge = 0;
+  private impactDur = 0;
+  private impactPeakStrength = 0;
+  private flashAge = 0;
+  private flashDur = 0;
+  private flashPeakStrength = 0;
+
   private readonly gradeState: BotWGradeState = createInitialGradeState();
   private readonly tmpColor = new THREE.Color();
+  private readonly tmpDrawBuf = new THREE.Vector2();
+  private readonly tmpProj = new THREE.Vector3();
 
   constructor(
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
-    camera: THREE.Camera,
+    camera: THREE.PerspectiveCamera,
     initialLowQuality = false,
   ) {
     this.renderer = renderer;
@@ -244,9 +441,30 @@ export class PostProcessingPipeline {
 
     // EffectComposer handles tone mapping via ToneMappingEffect; keep renderer linear
     this.renderer.toneMapping = THREE.NoToneMapping;
-    // Accumulate true per-frame draw calls & triangles across shadow, scene, and post passes
     this.renderer.info.autoReset = false;
 
+    // 1. Opaque Depth Pre-Pass RenderTarget (WebGL2 FloatType DepthTexture)
+    this.renderer.getDrawingBufferSize(this.tmpDrawBuf);
+    const dw = Math.max(1, this.tmpDrawBuf.x);
+    const dh = Math.max(1, this.tmpDrawBuf.y);
+    this.depthTarget = new THREE.WebGLRenderTarget(dw, dh, {
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    this.depthTarget.depthTexture = new THREE.DepthTexture(dw, dh, THREE.FloatType);
+    this.depthTarget.depthTexture.format = THREE.DepthFormat;
+
+    this.depthUniforms = createDepthSharedUniforms();
+    this.depthUniforms.tDepth.value = this.depthTarget.depthTexture;
+    this.depthUniforms.uResolution.value.set(dw, dh);
+    this.depthUniforms.uCameraNear.value = this.camera.near;
+    this.depthUniforms.uCameraFar.value = this.camera.far;
+    this.depthUniforms.uHasDepth.value =
+      !this.lowQuality && this.renderer.capabilities.isWebGL2 ? 1.0 : 0.0;
+
+    // 2. HalfFloatType EffectComposer
     this.composer = new EffectComposer(renderer, {
       frameBufferType: THREE.HalfFloatType,
       multisampling: 0,
@@ -255,6 +473,32 @@ export class PostProcessingPipeline {
     this.renderPass = new RenderPass(this.scene, this.camera);
     this.composer.addPass(this.renderPass);
 
+    // 3. Unified Optical ImpactPostPass (inserted after EffectPass)
+    this.impactMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: null },
+        uTime: { value: 0 },
+        uAspect: { value: 16 / 9 },
+        uTargetUV: { value: new THREE.Vector2(0.5, 0.5) },
+        uHeatUV: { value: new THREE.Vector2(0.5, 0.5) },
+        uShockwaveProgress: { value: 0 },
+        uShockwaveStrength: { value: 0 },
+        uHeatHaze: { value: 0 },
+        uImpactFrame: { value: 0 },
+        uImpactMode: { value: 0 },
+        uImpactAngle: { value: -0.45 },
+        uFlash: { value: 0 },
+        uWashColorA: { value: new THREE.Color('#38e8ff') },
+        uWashColorB: { value: new THREE.Color('#fff2a6') },
+      },
+      vertexShader: IMPACT_POST_VERT,
+      fragmentShader: IMPACT_POST_FRAG,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.impactPass = new ShaderPass(this.impactMat, 'tDiffuse');
+
     this.width = Math.max(1, window.innerWidth);
     this.height = Math.max(1, window.innerHeight);
 
@@ -262,8 +506,86 @@ export class PostProcessingPipeline {
     this.setSize(this.width, this.height);
   }
 
+  public setDepthPrePassHooks(onBefore: () => void, onAfter: () => void): void {
+    this.beforeDepthPass = onBefore;
+    this.afterDepthPass = onAfter;
+  }
+
+  public setReducedMotion(enabled: boolean): void {
+    this.reducedMotion = Boolean(enabled);
+    if (this.reducedMotion) {
+      this.impactAge = 0;
+      this.impactDur = 0;
+      this.impactPeakStrength = 0;
+      this.impactMat.uniforms.uImpactFrame.value = 0;
+    }
+  }
+
+  private projectToImpactUv(
+    worldPos: THREE.Vector3,
+    targetUniform: THREE.Vector2,
+  ): boolean {
+    this.tmpProj.copy(worldPos).project(this.camera);
+    if (this.tmpProj.z > 1.0 || this.tmpProj.z < -1.0) return false;
+    targetUniform.set(
+      THREE.MathUtils.clamp(this.tmpProj.x * 0.5 + 0.5, 0.02, 0.98),
+      THREE.MathUtils.clamp(this.tmpProj.y * 0.5 + 0.5, 0.02, 0.98),
+    );
+    return true;
+  }
+
+  public triggerShockwave(
+    worldPos: THREE.Vector3,
+    strength = 0.85,
+    duration = 0.42,
+  ): void {
+    if (this.lowQuality || this.reducedMotion) return;
+    const targetUv = this.impactMat.uniforms.uTargetUV.value as THREE.Vector2;
+    if (!this.projectToImpactUv(worldPos, targetUv)) return;
+    this.shockAge = 0;
+    this.shockDur = Math.max(0.16, duration);
+    this.shockPeakStrength = THREE.MathUtils.clamp(strength, 0, 1.35);
+    this.flashAge = 0;
+    this.flashDur = Math.min(0.22, duration * 0.55);
+    this.flashPeakStrength = Math.min(0.65, strength * 0.45);
+  }
+
+  public triggerHeatHaze(
+    worldPos: THREE.Vector3,
+    strength = 0.8,
+    duration = 0.75,
+  ): void {
+    if (this.lowQuality || this.reducedMotion) return;
+    const heatUv = this.impactMat.uniforms.uHeatUV.value as THREE.Vector2;
+    if (!this.projectToImpactUv(worldPos, heatUv)) return;
+    this.heatAge = 0;
+    this.heatDur = Math.max(0.2, duration);
+    this.heatPeakStrength = THREE.MathUtils.clamp(strength, 0, 1.2);
+  }
+
+  public triggerImpactFrame(
+    worldPos: THREE.Vector3,
+    mode: 0 | 1 | 2,
+    colorA: number,
+    colorB: number,
+    strength = 0.65,
+    duration = 0.065,
+    angle = -0.45,
+  ): void {
+    if (this.lowQuality || this.reducedMotion) return;
+    const targetUv = this.impactMat.uniforms.uTargetUV.value as THREE.Vector2;
+    this.projectToImpactUv(worldPos, targetUv);
+    this.impactAge = 0;
+    this.impactDur = Math.max(0.032, Math.min(0.11, duration));
+    this.impactPeakStrength = THREE.MathUtils.clamp(strength, 0, 0.85);
+    this.impactMat.uniforms.uImpactMode.value = mode;
+    this.impactMat.uniforms.uImpactAngle.value = angle;
+    (this.impactMat.uniforms.uWashColorA.value as THREE.Color).setHex(colorA);
+    (this.impactMat.uniforms.uWashColorB.value as THREE.Color).setHex(colorB);
+  }
+
   private rebuildEffectPass(): void {
-    // Cleanly remove & dispose previous EffectPass and all its owned effects/targets
+    this.composer.removePass(this.impactPass);
     if (this.effectPass !== null) {
       this.composer.removePass(this.effectPass);
       this.effectPass.dispose();
@@ -276,16 +598,14 @@ export class PostProcessingPipeline {
 
     const isLow = this.lowQuality;
 
-    // Tight selective HDR bloom: threshold 1.05 ensures daylight meadow (<= 0.95) never blooms,
-    // while tight radius/levels give Sheikah cyan, XP gems, weapon cores, and Blood Moon eyes crisp halos
-    // without fogging foreground actors.
+    // Disciplined selective HDR bloom: threshold 1.08 keeps sunlit cel world & outlines razor crisp
     const bloom = new BloomEffect({
       blendFunction: BlendFunction.ADD,
       mipmapBlur: true,
-      luminanceThreshold: 1.05,
-      luminanceSmoothing: 0.14,
-      intensity: isLow ? 0.52 : 0.56,
-      radius: isLow ? 0.4 : 0.44,
+      luminanceThreshold: 1.08,
+      luminanceSmoothing: 0.12,
+      intensity: isLow ? 0.44 : 0.50,
+      radius: isLow ? 0.34 : 0.38,
       levels: isLow ? 4 : 5,
       resolutionScale: isLow ? 0.5 : 1.0,
     });
@@ -294,8 +614,6 @@ export class PostProcessingPipeline {
     }
 
     const grade = new BotWGradeEffect(this.gradeState);
-    // Khronos Neutral tone mapping preserves BotW cyan (#5be1ff), fiery orange (#ff5500),
-    // and Blood Moon scarlet (#d70012) saturation without AGX highlight desaturation.
     const toneMode =
       ToneMappingMode.NEUTRAL !== undefined
         ? ToneMappingMode.NEUTRAL
@@ -306,11 +624,9 @@ export class PostProcessingPipeline {
 
     let effectPass: EffectPass;
     if (isLow) {
-      // Low quality: half-res bloom + BotW grade + ToneMappingEffect LAST (no SMAA)
       effectPass = new EffectPass(this.camera, bloom, grade, toneMapping);
       this.smaaEffect = null;
     } else {
-      // High quality: SMAA (MEDIUM) + tight selective mipmap Bloom + BotW grade + ToneMappingEffect LAST
       const smaa = new SMAAEffect({
         preset: SMAAPreset.MEDIUM,
       });
@@ -324,6 +640,7 @@ export class PostProcessingPipeline {
     this.effectPass = effectPass;
 
     this.composer.addPass(effectPass);
+    this.composer.addPass(this.impactPass);
   }
 
   public isLowQuality(): boolean {
@@ -333,8 +650,34 @@ export class PostProcessingPipeline {
   public setLowQuality(enabled: boolean): void {
     if (this.lowQuality === enabled) return;
     this.lowQuality = enabled;
+    this.depthUniforms.uHasDepth.value =
+      !this.lowQuality && this.renderer.capabilities.isWebGL2 ? 1.0 : 0.0;
+    if (this.lowQuality) {
+      this.resetOpticalEffects();
+    }
     this.rebuildEffectPass();
     this.setSize(this.width, this.height);
+  }
+
+  public resetOpticalEffects(): void {
+    this.shockAge = 0;
+    this.shockDur = 0;
+    this.shockPeakStrength = 0;
+    this.heatAge = 0;
+    this.heatDur = 0;
+    this.heatPeakStrength = 0;
+    this.impactAge = 0;
+    this.impactDur = 0;
+    this.impactPeakStrength = 0;
+    this.flashAge = 0;
+    this.flashDur = 0;
+    this.flashPeakStrength = 0;
+    const u = this.impactMat.uniforms;
+    u.uShockwaveProgress.value = 0;
+    u.uShockwaveStrength.value = 0;
+    u.uHeatHaze.value = 0;
+    u.uImpactFrame.value = 0;
+    u.uFlash.value = 0;
   }
 
   public snapToBiome(biome: BiomePhase, bloodMoonIntensity = 0): void {
@@ -345,6 +688,56 @@ export class PostProcessingPipeline {
     const safeDt = Math.min(Math.max(dt, 0), 0.1);
     const rate = 1 - Math.exp(-safeDt * 2.2);
     this.applyBiomeBlend(biome, bloodMoonIntensity, rate);
+
+    const u = this.impactMat.uniforms;
+    u.uTime.value = (u.uTime.value as number) + safeDt;
+
+    if (this.shockDur > 0) {
+      this.shockAge += safeDt;
+      const p = this.shockAge / this.shockDur;
+      if (p >= 1) {
+        this.shockDur = 0;
+        u.uShockwaveProgress.value = 0;
+        u.uShockwaveStrength.value = 0;
+      } else {
+        const eased = 1 - Math.pow(1 - p, 2.0);
+        u.uShockwaveProgress.value = eased;
+        u.uShockwaveStrength.value = this.shockPeakStrength * (1 - p);
+      }
+    }
+
+    if (this.heatDur > 0) {
+      this.heatAge += safeDt;
+      const p = this.heatAge / this.heatDur;
+      if (p >= 1) {
+        this.heatDur = 0;
+        u.uHeatHaze.value = 0;
+      } else {
+        u.uHeatHaze.value = this.heatPeakStrength * (1 - p) * (1 - p);
+      }
+    }
+
+    if (this.impactDur > 0) {
+      this.impactAge += safeDt;
+      const p = this.impactAge / this.impactDur;
+      if (p >= 1) {
+        this.impactDur = 0;
+        u.uImpactFrame.value = 0;
+      } else {
+        u.uImpactFrame.value = this.impactPeakStrength * (1 - p);
+      }
+    }
+
+    if (this.flashDur > 0) {
+      this.flashAge += safeDt;
+      const p = this.flashAge / this.flashDur;
+      if (p >= 1) {
+        this.flashDur = 0;
+        u.uFlash.value = 0;
+      } else {
+        u.uFlash.value = this.flashPeakStrength * (1 - p);
+      }
+    }
   }
 
   private lerpScalar(cur: number, a: number, b: number, bmWeight: number, rate: number): number {
@@ -410,16 +803,32 @@ export class PostProcessingPipeline {
       this.gradeEffect.syncFromState(s);
     }
 
-    // Slight bloom lift during Blood Moon so glowing eyes & crimson corona read sharply
     if (this.bloomEffect !== null) {
-      const baseIntensity = this.lowQuality ? 0.52 : 0.56;
-      this.bloomEffect.intensity = baseIntensity + s.bloodMoon * 0.06;
+      const baseIntensity = this.lowQuality ? 0.44 : 0.50;
+      const climaxLift = Math.max(
+        this.impactMat.uniforms.uFlash.value as number,
+        this.impactMat.uniforms.uShockwaveStrength.value as number,
+      );
+      this.bloomEffect.intensity = baseIntensity + s.bloodMoon * 0.05 + climaxLift * 0.08;
     }
   }
 
   public render(dt: number): void {
-    // Reset once per frame so renderer.info.render accumulates shadow + scene + post passes
     this.renderer.info.reset();
+
+    // Opaque depth pre-pass (skipped on lowQuality; hides transparent VFX & grass to prevent feedback loops)
+    if (this.depthUniforms.uHasDepth.value > 0.5 && this.beforeDepthPass && this.afterDepthPass) {
+      const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
+      this.renderer.shadowMap.autoUpdate = false;
+      this.beforeDepthPass();
+      this.renderer.setRenderTarget(this.depthTarget);
+      this.renderer.clear();
+      this.renderer.render(this.scene, this.camera);
+      this.renderer.setRenderTarget(null);
+      this.afterDepthPass();
+      this.renderer.shadowMap.autoUpdate = prevShadowAuto;
+    }
+
     this.composer.render(dt);
   }
 
@@ -427,10 +836,21 @@ export class PostProcessingPipeline {
     this.width = Math.max(1, Math.floor(width));
     this.height = Math.max(1, Math.floor(height));
     this.composer.setSize(this.width, this.height, false);
+
+    this.renderer.getDrawingBufferSize(this.tmpDrawBuf);
+    const dw = Math.max(1, this.tmpDrawBuf.x);
+    const dh = Math.max(1, this.tmpDrawBuf.y);
+    this.depthTarget.setSize(dw, dh);
+    this.depthUniforms.uResolution.value.set(dw, dh);
+    this.depthUniforms.uCameraNear.value = this.camera.near;
+    this.depthUniforms.uCameraFar.value = this.camera.far;
+    this.impactMat.uniforms.uAspect.value = this.width / Math.max(1, this.height);
   }
 
   public dispose(): void {
     this.composer.dispose();
+    this.depthTarget.dispose();
+    this.impactMat.dispose();
     this.effectPass = null;
     this.bloomEffect = null;
     this.gradeEffect = null;

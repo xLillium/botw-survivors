@@ -2,6 +2,14 @@ import * as THREE from 'three';
 import { sampleGroundHeight } from './TerrainMath';
 import type { BotWLightingUniforms } from './ToonShaders';
 import { rng } from '../utils/rng';
+import {
+  createDepthSharedUniforms,
+  DEPTH_FADE_GLSL,
+  type DepthSharedUniforms,
+  getSharedVfxAtlas,
+  SHEIKAH_SDF_GLSL,
+} from '../vfx/VfxAtlas';
+import type { VfxLightPool } from '../vfx/VfxLightPool';
 
 // ============================================================================
 // Ambient Particles (Dust Motes, Sheikah Spawn Wisps, Blood Moon Ash & Embers)
@@ -191,7 +199,122 @@ const EMBER_FRAG = /* glsl */ `
   }
 `;
 
-// Subtle rising cyan Sheikah spark wisps localized to the central spawn pad (ref-006)
+const WIND_RIBBON_COUNT = 14;
+const WIND_RIBBON_SEGS = 14;
+
+const WIND_RIBBON_VERT = /* glsl */ `
+  attribute float aRibbonAlpha;
+  varying vec2 vUv;
+  varying float vRibbonAlpha;
+
+  void main() {
+    vUv = uv;
+    vRibbonAlpha = aRibbonAlpha;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const WIND_RIBBON_FRAG = /* glsl */ `
+  uniform float uBloodMoon;
+  varying vec2 vUv;
+  varying float vRibbonAlpha;
+
+  void main() {
+    float along = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
+    float across = 1.0 - smoothstep(0.15, 1.0, abs(vUv.y * 2.0 - 1.0));
+    float alpha = along * along * across * vRibbonAlpha;
+    if (alpha < 0.008) discard;
+
+    vec3 dayCol = mix(vec3(0.92, 0.96, 0.78), vec3(1.18, 1.15, 0.92), across);
+    vec3 bmCol = mix(vec3(0.75, 0.08, 0.18), vec3(1.15, 0.22, 0.30), across);
+    vec3 col = mix(dayCol, bmCol, uBloodMoon);
+
+    gl_FragColor = vec4(col, clamp(alpha * mix(0.28, 0.22, uBloodMoon), 0.0, 0.45));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+const LEVELUP_BEAM_VERT = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
+  void main() {
+    vUv = uv;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const LEVELUP_BEAM_FRAG = /* glsl */ `
+  ${DEPTH_FADE_GLSL}
+  uniform float uProgress;
+  uniform float uTime;
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
+
+  void main() {
+    vec3 N = normalize(vWorldNormal + vec3(1e-5));
+    vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
+    float rim = pow(max(0.0001, abs(dot(N, V))), 1.35);
+
+    float vFade = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.45, 1.0, vUv.y));
+    float streak = 0.72 + 0.28 * sin(vUv.x * 24.0 + uTime * 6.5 - vUv.y * 10.0);
+    float env = sin(clamp(uProgress, 0.0, 1.0) * 3.14159265);
+    float depthSoft = smoothstep(0.0, 0.95, getSceneDepthDiff());
+
+    float alpha = rim * vFade * streak * env * depthSoft * 0.38;
+    if (alpha < 0.01) discard;
+
+    vec3 col = mix(vec3(0.14, 1.25, 1.85), vec3(1.85, 1.60, 0.62), smoothstep(0.1, 0.75, vUv.y) * 0.55 + rim * 0.35);
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.68));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+const LEVELUP_RING_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const LEVELUP_RING_FRAG = /* glsl */ `
+  ${SHEIKAH_SDF_GLSL}
+  uniform float uProgress;
+  uniform float uTime;
+  uniform float uTintFlip;
+  varying vec2 vUv;
+
+  void main() {
+    vec2 p = vUv * 2.0 - 1.0;
+    float r = length(p);
+    if (r > 0.99) discard;
+
+    float env = sin(clamp(uProgress, 0.0, 1.0) * 3.14159265);
+    float ring = glowLine(r - 0.86, 32.0);
+    float hex = glowLine(sdPolygon(p, 0.68, 6.0), 36.0);
+    float ang = atan(p.y, p.x + 1e-5);
+    float ticks = smoothstep(0.85, 0.98, cos(ang * 12.0 + uTime * 4.0)) * glowLine(r - 0.77, 26.0);
+
+    float intensity = clamp(ring + hex * 0.75 + ticks * 0.85, 0.0, 1.4) * env;
+    if (intensity < 0.015) discard;
+
+    vec3 cCyan = vec3(0.18, 1.75, 2.65);
+    vec3 cGold = vec3(2.65, 2.15, 0.68);
+    vec3 col = mix(cCyan, cGold, uTintFlip) * intensity;
+    gl_FragColor = vec4(col, clamp(intensity * 0.88, 0.0, 0.92));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+// Subtle rising cyan Sheikah calligraphic spark streaks around the central spawn pad (ref-006)
 const WISP_VERT = /* glsl */ `
   attribute float aScale;
   attribute float aPhase;
@@ -200,25 +323,27 @@ const WISP_VERT = /* glsl */ `
 
   varying float vAlpha;
   varying float vHeightT;
+  varying float vTilt;
 
   void main() {
-    float cycle = fract(aPhase * 0.15915 + uTime * (0.24 + fract(aPhase * 1.73) * 0.14));
-    float swirlAngle = atan(position.z, position.x) + uTime * 0.35 + cycle * 0.9;
-    float radius = length(position.xz) + sin(uTime * 1.9 + aPhase) * 0.12;
+    float cycle = fract(aPhase * 0.15915 + uTime * (0.26 + fract(aPhase * 1.73) * 0.16));
+    float swirlAngle = atan(position.z, position.x) + uTime * 0.42 + cycle * 1.15;
+    float radius = length(position.xz) + sin(uTime * 2.1 + aPhase) * 0.15;
     vec3 worldPos = vec3(
       cos(swirlAngle) * radius,
-      0.08 + cycle * 2.85,
+      0.08 + cycle * 3.15,
       sin(swirlAngle) * radius
     );
 
     vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
     gl_Position = projectionMatrix * mvPos;
-    gl_PointSize = clamp((aScale * 130.0) / max(-mvPos.z, 1.0), 2.5, 7.5);
+    gl_PointSize = clamp((aScale * 175.0) / max(-mvPos.z, 1.0), 3.5, 11.0);
 
     vHeightT = cycle;
-    float fadeIn = smoothstep(0.0, 0.18, cycle);
-    float fadeOut = 1.0 - smoothstep(0.58, 1.0, cycle);
-    float shimmer = 0.72 + 0.28 * sin(uTime * 5.2 + aPhase * 6.0);
+    vTilt = sin(uTime * 2.4 + aPhase) * 0.35;
+    float fadeIn = smoothstep(0.0, 0.16, cycle);
+    float fadeOut = 1.0 - smoothstep(0.55, 1.0, cycle);
+    float shimmer = 0.72 + 0.28 * sin(uTime * 5.6 + aPhase * 6.0);
     vAlpha = fadeIn * fadeOut * shimmer;
   }
 `;
@@ -227,19 +352,21 @@ const WISP_FRAG = /* glsl */ `
   uniform float uBloodMoon;
   varying float vAlpha;
   varying float vHeightT;
+  varying float vTilt;
 
   void main() {
     vec2 uv = gl_PointCoord - vec2(0.5);
-    // Slightly vertically elongated rising Sheikah wisp spark
-    vec2 st = vec2(uv.x * 1.45, uv.y * 0.92);
+    // Curved rising calligraphic Sheikah wisp tail
+    float curveX = uv.x - sin((uv.y + 0.5) * 3.14159) * 0.14 * vTilt;
+    vec2 st = vec2(curveX * 2.3, uv.y * 0.85);
     float d = length(st);
     if (d > 0.5) discard;
-    float core = pow(max(1.0 - d * 2.0, 0.0), 1.65);
+    float core = pow(max(1.0 - d * 2.0, 0.0), 1.55);
 
-    vec3 dayCyan = mix(vec3(0.04, 1.55, 2.55), vec3(0.65, 2.35, 3.0), smoothstep(0.48, 0.96, core));
-    vec3 bmCyan = mix(vec3(0.18, 1.40, 2.45), vec3(0.95, 2.10, 2.9), smoothstep(0.48, 0.96, core));
+    vec3 dayCyan = mix(vec3(0.04, 1.55, 2.55), vec3(0.72, 2.45, 3.1), smoothstep(0.45, 0.96, core));
+    vec3 bmCyan = mix(vec3(0.22, 1.45, 2.45), vec3(0.95, 2.15, 2.9), smoothstep(0.45, 0.96, core));
     vec3 col = clamp(mix(dayCyan, bmCyan, uBloodMoon * 0.45), vec3(0.0), vec3(4.5));
-    float alpha = clamp(core * vAlpha * 0.85, 0.0, 1.0);
+    float alpha = clamp(core * vAlpha * 0.90, 0.0, 1.0);
     gl_FragColor = vec4(col, alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -333,6 +460,7 @@ const BILLBOARD_BURST_VERT = /* glsl */ `
 `;
 
 const BILLBOARD_PUFF_FRAG = /* glsl */ `
+  ${DEPTH_FADE_GLSL}
   uniform sampler2D uMap;
 
   varying vec2 vUv;
@@ -340,9 +468,12 @@ const BILLBOARD_PUFF_FRAG = /* glsl */ `
 
   void main() {
     vec4 tex = texture2D(uMap, vUv);
-    float alpha = clamp(tex.a * vColorAlpha.a, 0.0, 0.92);
+    float depthSoft = smoothstep(0.0, 0.72, getSceneDepthDiff());
+    float alpha = clamp(tex.a * vColorAlpha.a * depthSoft, 0.0, 0.92);
     if (alpha <= 0.004) discard;
-    vec3 col = clamp(tex.rgb * vColorAlpha.rgb, vec3(0.0), vec3(0.95));
+    // Top-lit painterly smoke shading (tex.r) with slightly darker outer rim
+    vec3 shaded = vColorAlpha.rgb * mix(0.76, 1.10, tex.r);
+    vec3 col = clamp(shaded, vec3(0.0), vec3(0.95));
     gl_FragColor = vec4(col, alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -366,96 +497,6 @@ const BILLBOARD_GLINT_FRAG = /* glsl */ `
     #include <colorspace_fragment>
   }
 `;
-
-function createSoftPuffCanvasTexture(): THREE.CanvasTexture {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, size, size);
-
-  const cx = size * 0.5;
-  const cy = size * 0.5;
-
-  // Painterly multi-lobe BotW cel-smoke puff with smooth feathered radial falloff
-  const lobes: ReadonlyArray<[number, number, number, number]> = [
-    [0, 0, 54, 0.72],
-    [-14, -8, 36, 0.45],
-    [15, -6, 34, 0.42],
-    [-8, 13, 32, 0.38],
-    [12, 11, 30, 0.36],
-  ];
-  for (let i = 0; i < lobes.length; i++) {
-    const [ox, oy, rad, peak] = lobes[i];
-    const grad = ctx.createRadialGradient(cx + ox, cy + oy, rad * 0.08, cx + ox, cy + oy, rad);
-    grad.addColorStop(0.0, `rgba(255, 255, 255, ${peak})`);
-    grad.addColorStop(0.55, `rgba(244, 242, 248, ${peak * 0.68})`);
-    grad.addColorStop(0.84, `rgba(225, 222, 232, ${peak * 0.22})`);
-    grad.addColorStop(1.0, 'rgba(220, 220, 228, 0.0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(cx + ox, cy + oy, rad, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createStarGlintCanvasTexture(): THREE.CanvasTexture {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  const img = ctx.createImageData(size, size);
-  const data = img.data;
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const nx = ((x + 0.5) / size) * 2 - 1;
-      const ny = ((y + 0.5) / size) * 2 - 1;
-      const ax = Math.abs(nx);
-      const ay = Math.abs(ny);
-      const r = Math.hypot(nx, ny);
-
-      // Crisp 4-point star flare + subtle diagonal cross-glint + soft glowing radial core
-      const cross =
-        Math.exp(-ax * 13.5) * Math.max(0, 1.0 - ay) +
-        Math.exp(-ay * 13.5) * Math.max(0, 1.0 - ax);
-      const diagA = Math.abs(nx - ny) * 0.7071;
-      const diagB = Math.abs(nx + ny) * 0.7071;
-      const diag =
-        (Math.exp(-diagA * 17.0) * Math.max(0, 1.0 - diagB * 1.45) +
-          Math.exp(-diagB * 17.0) * Math.max(0, 1.0 - diagA * 1.45)) *
-        0.38;
-      const core = Math.exp(-(r * r) / (2.0 * 0.15 * 0.15));
-      const halo = Math.exp(-(r * r) / (2.0 * 0.34 * 0.34)) * 0.24;
-      const edgeFade = r >= 1.0 ? 0 : Math.max(0, Math.min(1, (1.0 - r) / 0.16));
-      const intensity = Math.min(1, (cross * 0.88 + diag + core + halo) * edgeFade);
-
-      const idx = (y * size + x) * 4;
-      data[idx] = 255;
-      data[idx + 1] = 255;
-      data[idx + 2] = 255;
-      data[idx + 3] = Math.round(intensity * 255);
-    }
-  }
-
-  ctx.putImageData(img, 0, 0);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.needsUpdate = true;
-  return tex;
-}
 
 // Pre-allocated color constants (zero CSS string parsing or allocations in combat spawn paths)
 const COL_WHITE = new THREE.Color('#ffffff');
@@ -498,10 +539,24 @@ interface ButterflyAgent {
   heightOffset: number;
 }
 
+interface WindRibbon {
+  offsetX: number;
+  offsetZ: number;
+  baseY: number;
+  length: number;
+  halfWidth: number;
+  speed: number;
+  phase: number;
+  curlAmp: number;
+  alpha: number;
+}
+
 export class WorldParticles {
   readonly group = new THREE.Group();
   private readonly scene: THREE.Scene;
   private readonly lighting: BotWLightingUniforms;
+  private readonly lightPool?: VfxLightPool;
+  private readonly onShockwave?: (pos: THREE.Vector3, strength?: number, duration?: number) => void;
 
   private readonly motePoints: THREE.Points;
   private readonly moteMat: THREE.ShaderMaterial;
@@ -512,12 +567,32 @@ export class WorldParticles {
   private readonly wispPoints: THREE.Points;
   private readonly wispMat: THREE.ShaderMaterial;
 
+  // Signature Hyrule Wind Streamlines (1 dynamic batched ribbon mesh!)
+  private readonly windRibbonGeo: THREE.BufferGeometry;
+  private readonly windRibbonMat: THREE.ShaderMaterial;
+  private readonly windRibbonMesh: THREE.Mesh;
+  private readonly windRibbonPosArr: Float32Array;
+  private readonly windRibbonAlphaArr: Float32Array;
+  private readonly windRibbonPosAttr: THREE.BufferAttribute;
+  private readonly windRibbonAlphaAttr: THREE.BufferAttribute;
+  private readonly windRibbons: WindRibbon[] = [];
+
+  // Towering Shrine Blessing Level-Up Pillar + 2 counter-rotating SDF Sheikah rune rings
+  private readonly lvlBeamMesh: THREE.Mesh;
+  private readonly lvlBeamMat: THREE.ShaderMaterial;
+  private readonly lvlRingAMesh: THREE.Mesh;
+  private readonly lvlRingAMat: THREE.ShaderMaterial;
+  private readonly lvlRingBMesh: THREE.Mesh;
+  private readonly lvlRingBMat: THREE.ShaderMaterial;
+  private lvlAge = -1;
+  private readonly lvlDur = 1.15;
+  private readonly lvlPos = new THREE.Vector3();
+
   private readonly butterflyMesh: THREE.InstancedMesh;
   private readonly butterflyMat: THREE.ShaderMaterial;
   private readonly butterflies: ButterflyAgent[] = [];
 
-  // Soft painterly puff billboard pool (footstep dust, monster death clouds)
-  private readonly puffTexture: THREE.CanvasTexture;
+  // Soft painterly puff billboard pool (footsteps & monster death clouds)
   private readonly puffMat: THREE.ShaderMaterial;
   private readonly puffMesh: THREE.InstancedMesh;
   private readonly puffPosScale: Float32Array;
@@ -529,8 +604,7 @@ export class WorldParticles {
   private readonly puffPool: BurstParticle[] = [];
   private puffCursor = 0;
 
-  // Crisp 4-point HDR star-glint billboard pool (hit sparks, death pop-stars, level-up spirals)
-  private readonly glintTexture: THREE.CanvasTexture;
+  // Crisp 4-point HDR star-glint billboard pool
   private readonly glintMat: THREE.ShaderMaterial;
   private readonly glintMesh: THREE.InstancedMesh;
   private readonly glintPosScale: Float32Array;
@@ -546,10 +620,19 @@ export class WorldParticles {
   private readonly dummy = new THREE.Object3D();
   private readonly tmpColor = new THREE.Color();
 
-  constructor(scene: THREE.Scene, lighting: BotWLightingUniforms) {
+  constructor(
+    scene: THREE.Scene,
+    lighting: BotWLightingUniforms,
+    depthUniforms: DepthSharedUniforms = createDepthSharedUniforms(),
+    lightPool?: VfxLightPool,
+    onShockwave?: (pos: THREE.Vector3, strength?: number, duration?: number) => void,
+  ) {
     this.scene = scene;
     this.lighting = lighting;
+    this.lightPool = lightPool;
+    this.onShockwave = onShockwave;
     this.group.name = 'WorldParticles';
+    const atlas = getSharedVfxAtlas();
 
     // 1. Floating Golden Sunlit Dust Motes
     const moteGeo = new THREE.BufferGeometry();
@@ -735,8 +818,7 @@ export class WorldParticles {
     this.butterflyMesh.frustumCulled = false;
     this.group.add(this.butterflyMesh);
 
-    // 4a. Soft Painterly Puff Billboard Pool (Footsteps & Monster Death Smoke — zero flat hexagons!)
-    this.puffTexture = createSoftPuffCanvasTexture();
+    // 4a. Soft Painterly Puff Billboard Pool (Depth-softened via VfxAtlas.smokePuff + tDepth)
     const puffGeo = new THREE.PlaneGeometry(1, 1);
     this.puffPosScale = new Float32Array(PUFF_POOL_SIZE * 4);
     this.puffColorAlpha = new Float32Array(PUFF_POOL_SIZE * 4);
@@ -758,7 +840,12 @@ export class WorldParticles {
       depthWrite: false,
       blending: THREE.NormalBlending,
       uniforms: {
-        uMap: { value: this.puffTexture },
+        uMap: { value: atlas.smokePuff },
+        tDepth: depthUniforms.tDepth,
+        uResolution: depthUniforms.uResolution,
+        uCameraNear: depthUniforms.uCameraNear,
+        uCameraFar: depthUniforms.uCameraFar,
+        uHasDepth: depthUniforms.uHasDepth,
       },
     });
     this.puffMesh = new THREE.InstancedMesh(puffGeo, this.puffMat, PUFF_POOL_SIZE);
@@ -773,8 +860,7 @@ export class WorldParticles {
       this.puffPool.push(this.createEmptyBurstParticle());
     }
 
-    // 4b. Crisp 4-Point HDR Star-Glint Billboard Pool (Hit Sparks, Death Pop-Stars, Level-Up Spirals)
-    this.glintTexture = createStarGlintCanvasTexture();
+    // 4b. Crisp 4-Point HDR Star-Glint Billboard Pool (shared VfxAtlas.starGlint)
     const glintGeo = new THREE.PlaneGeometry(1, 1);
     this.glintPosScale = new Float32Array(GLINT_POOL_SIZE * 4);
     this.glintColorAlpha = new Float32Array(GLINT_POOL_SIZE * 4);
@@ -797,7 +883,7 @@ export class WorldParticles {
       blending: THREE.AdditiveBlending,
       toneMapped: false,
       uniforms: {
-        uMap: { value: this.glintTexture },
+        uMap: { value: atlas.starGlint },
       },
     });
     this.glintMesh = new THREE.InstancedMesh(glintGeo, this.glintMat, GLINT_POOL_SIZE);
@@ -811,6 +897,127 @@ export class WorldParticles {
     for (let i = 0; i < GLINT_POOL_SIZE; i++) {
       this.glintPool.push(this.createEmptyBurstParticle());
     }
+
+    // 5. Signature Hyrule Painted Wind Streamlines (14 ribbons in 1 batched BufferGeometry)
+    const totalRibbonVerts = WIND_RIBBON_COUNT * WIND_RIBBON_SEGS * 2;
+    this.windRibbonPosArr = new Float32Array(totalRibbonVerts * 3);
+    this.windRibbonAlphaArr = new Float32Array(totalRibbonVerts);
+    const windUvs = new Float32Array(totalRibbonVerts * 2);
+    const windIndices: number[] = [];
+
+    for (let r = 0; r < WIND_RIBBON_COUNT; r++) {
+      const baseV = r * WIND_RIBBON_SEGS * 2;
+      for (let s = 0; s < WIND_RIBBON_SEGS; s++) {
+        const u = s / (WIND_RIBBON_SEGS - 1);
+        const v0 = baseV + s * 2;
+        windUvs[v0 * 2] = u;
+        windUvs[v0 * 2 + 1] = 0;
+        windUvs[(v0 + 1) * 2] = u;
+        windUvs[(v0 + 1) * 2 + 1] = 1;
+        if (s < WIND_RIBBON_SEGS - 1) {
+          const a = v0;
+          const b = v0 + 1;
+          const c = v0 + 2;
+          const d = v0 + 3;
+          windIndices.push(a, b, c, b, d, c);
+        }
+      }
+      this.windRibbons.push({
+        offsetX: (rng() - 0.5) * 44,
+        offsetZ: (rng() - 0.5) * 44,
+        baseY: 0.65 + rng() * 1.45,
+        length: 5.2 + rng() * 3.8,
+        halfWidth: 0.048 + rng() * 0.032,
+        speed: 4.5 + rng() * 2.8,
+        phase: rng() * Math.PI * 2,
+        curlAmp: 0.35 + rng() * 0.45,
+        alpha: 0.65 + rng() * 0.35,
+      });
+    }
+
+    this.windRibbonPosAttr = new THREE.BufferAttribute(this.windRibbonPosArr, 3);
+    this.windRibbonAlphaAttr = new THREE.BufferAttribute(this.windRibbonAlphaArr, 1);
+    this.windRibbonPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.windRibbonAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+
+    this.windRibbonGeo = new THREE.BufferGeometry();
+    this.windRibbonGeo.setAttribute('position', this.windRibbonPosAttr);
+    this.windRibbonGeo.setAttribute('uv', new THREE.BufferAttribute(windUvs, 2));
+    this.windRibbonGeo.setAttribute('aRibbonAlpha', this.windRibbonAlphaAttr);
+    this.windRibbonGeo.setIndex(windIndices);
+
+    this.windRibbonMat = new THREE.ShaderMaterial({
+      vertexShader: WIND_RIBBON_VERT,
+      fragmentShader: WIND_RIBBON_FRAG,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.NormalBlending,
+      toneMapped: false,
+      uniforms: {
+        uBloodMoon: lighting.uBloodMoon,
+      },
+    });
+    this.windRibbonMesh = new THREE.Mesh(this.windRibbonGeo, this.windRibbonMat);
+    this.windRibbonMesh.name = 'HyruleWindStreamlines';
+    this.windRibbonMesh.frustumCulled = false;
+    this.windRibbonMesh.renderOrder = 3;
+    this.group.add(this.windRibbonMesh);
+
+    // 6. Shrine Blessing Level-Up Pillar + Counter-Rotating SDF Rune Rings
+    const beamGeo = new THREE.CylinderGeometry(1.1, 1.55, 16.0, 18, 1, true);
+    beamGeo.translate(0, 8.0, 0);
+    this.lvlBeamMat = new THREE.ShaderMaterial({
+      vertexShader: LEVELUP_BEAM_VERT,
+      fragmentShader: LEVELUP_BEAM_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+      uniforms: {
+        tDepth: depthUniforms.tDepth,
+        uResolution: depthUniforms.uResolution,
+        uCameraNear: depthUniforms.uCameraNear,
+        uCameraFar: depthUniforms.uCameraFar,
+        uHasDepth: depthUniforms.uHasDepth,
+        uProgress: { value: 0 },
+        uTime: lighting.uTime,
+      },
+    });
+    this.lvlBeamMesh = new THREE.Mesh(beamGeo, this.lvlBeamMat);
+    this.lvlBeamMesh.visible = false;
+    this.lvlBeamMesh.renderOrder = 6;
+    this.group.add(this.lvlBeamMesh);
+
+    const ringPlane = new THREE.PlaneGeometry(4.6, 4.6);
+    ringPlane.rotateX(-Math.PI / 2);
+    this.lvlRingAMat = new THREE.ShaderMaterial({
+      vertexShader: LEVELUP_RING_VERT,
+      fragmentShader: LEVELUP_RING_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+      uniforms: {
+        uProgress: { value: 0 },
+        uTime: lighting.uTime,
+        uTintFlip: { value: 0.0 },
+      },
+    });
+    this.lvlRingBMat = this.lvlRingAMat.clone();
+    this.lvlRingBMat.uniforms.uTintFlip.value = 1.0;
+
+    this.lvlRingAMesh = new THREE.Mesh(ringPlane, this.lvlRingAMat);
+    this.lvlRingAMesh.visible = false;
+    this.lvlRingAMesh.renderOrder = 6;
+    this.group.add(this.lvlRingAMesh);
+
+    this.lvlRingBMesh = new THREE.Mesh(ringPlane, this.lvlRingBMat);
+    this.lvlRingBMesh.visible = false;
+    this.lvlRingBMesh.renderOrder = 6;
+    this.group.add(this.lvlRingBMesh);
 
     this.scene.add(this.group);
   }
@@ -958,6 +1165,17 @@ export class WorldParticles {
    * Radiant golden-cyan Sheikah ascending star-glint spiral for Hero Level-Up!
    */
   spawnLevelUpBurst(pos: THREE.Vector3): void {
+    this.lvlAge = 0;
+    this.lvlPos.copy(pos);
+    this.lvlBeamMesh.position.copy(pos);
+    this.lvlBeamMesh.visible = true;
+    this.lvlRingAMesh.position.set(pos.x, pos.y + 0.2, pos.z);
+    this.lvlRingBMesh.position.set(pos.x, pos.y + 0.5, pos.z);
+    this.lvlRingAMesh.visible = true;
+    this.lvlRingBMesh.visible = true;
+    this.lightPool?.spawnFlash(pos.x, pos.y + 2.2, pos.z, 0x62f4ff, 14, 15, 0.72);
+    this.onShockwave?.(pos, 0.9, 0.52);
+
     for (let i = 0; i < 24; i++) {
       const p = this.allocGlint();
       const angle = (i / 24) * Math.PI * 2;
@@ -1105,7 +1323,80 @@ export class WorldParticles {
     }
     this.butterflyMesh.instanceMatrix.needsUpdate = true;
 
-    // 2. Update Pooled Soft Puffs & Crisp 4-Point HDR Star-Glints (zero allocations!)
+    // 2. Update Signature Hyrule Wind Streamlines (zero allocation)
+    const wind = this.lighting.uWindDir.value;
+    const wx = wind.x;
+    const wz = wind.y;
+    const px = -wz;
+    const pz = wx;
+    const wrapHalf = 22.0;
+    const wrapSpan = wrapHalf * 2.0;
+
+    for (let r = 0; r < WIND_RIBBON_COUNT; r++) {
+      const rb = this.windRibbons[r];
+      const travel = elapsed * rb.speed;
+      // Wrap lazily around focusPos
+      let cx = rb.offsetX + wx * travel - focusPos.x;
+      let cz = rb.offsetZ + wz * travel - focusPos.z;
+      cx = (((cx + wrapHalf) % wrapSpan) + wrapSpan) % wrapSpan - wrapHalf + focusPos.x;
+      cz = (((cz + wrapHalf) % wrapSpan) + wrapSpan) % wrapSpan - wrapHalf + focusPos.z;
+
+      const edgeFade = 1.0 - THREE.MathUtils.smoothstep(Math.hypot(cx - focusPos.x, cz - focusPos.z), 16.0, 23.0);
+      const baseV = r * WIND_RIBBON_SEGS * 2;
+      for (let s = 0; s < WIND_RIBBON_SEGS; s++) {
+        const u = s / (WIND_RIBBON_SEGS - 1);
+        const along = (u - 0.5) * rb.length;
+        const sway = Math.sin(u * 5.2 + elapsed * 3.4 + rb.phase) * rb.curlAmp;
+        const sx = cx + wx * along + px * sway;
+        const sz = cz + wz * along + pz * sway;
+        const sy = sampleGroundHeight(sx, sz) + rb.baseY + Math.cos(u * 4.0 + elapsed * 2.6 + rb.phase) * 0.25;
+        const hw = rb.halfWidth * (0.4 + 0.6 * Math.sin(u * Math.PI));
+
+        const v0 = baseV + s * 2;
+        const p3 = v0 * 3;
+        this.windRibbonPosArr[p3 + 0] = sx - px * hw;
+        this.windRibbonPosArr[p3 + 1] = sy;
+        this.windRibbonPosArr[p3 + 2] = sz - pz * hw;
+        this.windRibbonPosArr[p3 + 3] = sx + px * hw;
+        this.windRibbonPosArr[p3 + 4] = sy;
+        this.windRibbonPosArr[p3 + 5] = sz + pz * hw;
+
+        const aVal = rb.alpha * edgeFade;
+        this.windRibbonAlphaArr[v0] = aVal;
+        this.windRibbonAlphaArr[v0 + 1] = aVal;
+      }
+    }
+    this.windRibbonPosAttr.needsUpdate = true;
+    this.windRibbonAlphaAttr.needsUpdate = true;
+
+    // 3. Update Shrine Blessing Level-Up Pillar + Rune Rings
+    if (this.lvlAge >= 0) {
+      this.lvlAge += safeDt;
+      const p = this.lvlAge / this.lvlDur;
+      if (p >= 1) {
+        this.lvlAge = -1;
+        this.lvlBeamMesh.visible = false;
+        this.lvlRingAMesh.visible = false;
+        this.lvlRingBMesh.visible = false;
+      } else {
+        this.lvlBeamMat.uniforms.uProgress.value = p;
+        const scaleBeam = 0.85 + 0.35 * Math.sin(p * Math.PI);
+        this.lvlBeamMesh.scale.set(scaleBeam, 1.0, scaleBeam);
+
+        this.lvlRingAMat.uniforms.uProgress.value = p;
+        this.lvlRingBMat.uniforms.uProgress.value = p;
+        this.lvlRingAMesh.position.y = this.lvlPos.y + 0.25 + p * 3.8;
+        this.lvlRingBMesh.position.y = this.lvlPos.y + 0.55 + p * 5.2;
+        this.lvlRingAMesh.rotation.y = elapsed * 2.6;
+        this.lvlRingBMesh.rotation.y = -elapsed * 3.4;
+        const sA = 0.75 + p * 0.85;
+        const sB = 1.15 - p * 0.45;
+        this.lvlRingAMesh.scale.set(sA, 1, sA);
+        this.lvlRingBMesh.scale.set(sB, 1, sB);
+      }
+    }
+
+    // 4. Update Pooled Soft Puffs & Crisp 4-Point HDR Star-Glints (zero allocations!)
     this.updateBillboardPool(
       safeDt,
       this.puffPool,
@@ -1145,10 +1436,15 @@ export class WorldParticles {
     this.butterflyMat.dispose();
     this.puffMesh.geometry.dispose();
     this.puffMat.dispose();
-    this.puffTexture.dispose();
     this.glintMesh.geometry.dispose();
     this.glintMat.dispose();
-    this.glintTexture.dispose();
+    this.windRibbonGeo.dispose();
+    this.windRibbonMat.dispose();
+    this.lvlBeamMesh.geometry.dispose();
+    this.lvlBeamMat.dispose();
+    this.lvlRingAMesh.geometry.dispose();
+    this.lvlRingAMat.dispose();
+    this.lvlRingBMat.dispose();
     this.scene.remove(this.group);
   }
 }

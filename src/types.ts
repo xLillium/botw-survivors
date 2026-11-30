@@ -567,6 +567,7 @@ export interface IWorldManager {
   spawnHitSparks?(pos: THREE.Vector3, color?: number): void;
   spawnDeathPoof?(pos: THREE.Vector3, color?: number): void;
   spawnLevelUpBurst?(pos: THREE.Vector3): void;
+  getDepthExcludedGroups?(): THREE.Object3D[];
   update(dt: number, elapsed: number, focusPos: THREE.Vector3): void;
   dispose(): void;
 }
@@ -602,6 +603,7 @@ export interface IEnemyManager {
   ): EnemyHitResult[];
   clearAll(): void;
   setBloodMoonIntensity?(intensity: number): void;
+  getVfxGroup?(): THREE.Group;
   update(
     dt: number,
     elapsed: number,
@@ -619,6 +621,7 @@ export interface IWeaponManager {
   getWeaponStates(): WeaponSlotState[];
   getDamageStats(elapsedSec: number): WeaponDamageStat[];
   triggerDashBurst(player: PlayerState): void;
+  getVfxRootGroup?(): THREE.Group;
   reset(): void;
   update(
     dt: number,
