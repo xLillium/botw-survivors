@@ -1865,13 +1865,8 @@ export class Game {
         }
       },
       triggerHeroDeath: () => {
-        if (this.phase === 'playing') {
-          this.player.hp = 0;
-          this.beginDeathSequence();
-        } else {
-          this.cameraController.setDeathZoom(true);
-          this.hero.triggerAction('death', 1.55);
-        }
+        this.cameraController.setDeathZoom(true);
+        this.hero.triggerAction('death', 1.55);
       },
       spawnAnimSwarm: (): number => {
         if (this.phase !== 'playing') return 0;

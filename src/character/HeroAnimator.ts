@@ -374,14 +374,21 @@ export class HeroAnimator {
   }
 
   public forceState(state: HeroAnimState | null): void {
+    if (state === null) {
+      this.forcedState = null;
+      this.forcedCycleTime = 0;
+      this.hasSecondaryPrev = false;
+      this.activeAction = null;
+      this.actionTime = 0;
+      this.hurtRecoilTimer = 0;
+      resetPoseSpringState(this.poseSpringState);
+      return;
+    }
     if (this.forcedState !== state) {
       this.forcedState = state;
       this.forcedCycleTime = 0;
       this.hasSecondaryPrev = false;
-      if (state === null) {
-        resetPoseSpringState(this.poseSpringState);
-      }
-      if (state && isOneShotAction(state)) {
+      if (isOneShotAction(state)) {
         this.activeAction = state;
         this.actionTime = 0;
         this.actionDuration = DEFAULT_ACTION_DURATIONS[state];
@@ -1180,13 +1187,13 @@ export class HeroAnimator {
       p.chest.x = THREE.MathUtils.lerp(0.24, -0.14, u);
       p.head.y = THREE.MathUtils.lerp(-0.54, 0.60, u);
 
-      p.rightShoulder.z = THREE.MathUtils.lerp(0.08, -0.24, u);
-      p.rightUpperArm.x = THREE.MathUtils.lerp(-0.76, -2.02, u) - arcMid * 0.30;
-      p.rightUpperArm.y = THREE.MathUtils.lerp(0.36, -0.52, u);
-      p.rightUpperArm.z = THREE.MathUtils.lerp(0.34, -0.92, u);
-      p.rightForearm.x = THREE.MathUtils.lerp(-0.42, -0.16, u);
+      p.rightShoulder.z = THREE.MathUtils.lerp(0.08, -0.26, u);
+      p.rightUpperArm.x = THREE.MathUtils.lerp(-0.76, -1.96, u) - arcMid * 0.28;
+      p.rightUpperArm.y = THREE.MathUtils.lerp(0.36, -0.56, u);
+      p.rightUpperArm.z = THREE.MathUtils.lerp(0.34, -1.08, u);
+      p.rightForearm.x = THREE.MathUtils.lerp(-0.42, -0.18, u);
       p.swordMount.x = Math.PI * (0.74 + 0.14 * u);
-      p.swordMount.z = THREE.MathUtils.lerp(0.28, -0.34, u);
+      p.swordMount.z = THREE.MathUtils.lerp(0.28, -0.46, u);
 
       p.leftUpperArm.x = THREE.MathUtils.lerp(0.46, -0.58, u);
       p.leftUpperArm.z = THREE.MathUtils.lerp(0.48, 0.34, u);
@@ -1203,22 +1210,23 @@ export class HeroAnimator {
       p.chest.x = -0.14;
       p.head.y = 0.60;
 
-      p.rightShoulder.z = -0.24;
-      p.rightUpperArm.x = -2.02 + shudder;
-      p.rightUpperArm.y = -0.52;
-      p.rightUpperArm.z = -0.92;
-      p.rightForearm.x = -0.16 - shudder;
+      p.rightShoulder.z = -0.26;
+      p.rightUpperArm.x = -1.96 + shudder;
+      p.rightUpperArm.y = -0.56;
+      p.rightUpperArm.z = -1.08;
+      p.rightForearm.x = -0.18 - shudder;
       p.swordMount.x = Math.PI * 0.88;
-      p.swordMount.z = -0.34 + shudder;
+      p.swordMount.z = -0.46 + shudder;
 
       p.leftUpperArm.x = -0.58;
       p.leftUpperArm.z = 0.34;
       p.leftForearm.x = -0.88;
       p.trailStrength = 0.92;
     } else {
-      // Beat 4 (0.46..1.00): Overshoot past high-right + outward settle clear of face/head!
+      // Beat 4 (0.46..1.00): Overshoot past high-right + wide outward settle clear of face/head!
       const u = easeInOutCubic((t - 0.46) / 0.54);
       const overshoot = Math.sin(clamp01((t - 0.46) / 0.18) * Math.PI) * 0.15;
+      const wideSweep = Math.sin(u * Math.PI);
       p.pelvis.y = THREE.MathUtils.lerp(-0.18, 0, u);
       p.pelvisOffset.y = THREE.MathUtils.lerp(-0.03, 0, u);
       p.spineLower.y = THREE.MathUtils.lerp(-0.28, 0.04, u);
@@ -1227,13 +1235,13 @@ export class HeroAnimator {
       p.chest.x = THREE.MathUtils.lerp(-0.14, 0.02, u);
       p.head.y = THREE.MathUtils.lerp(0.60, -0.08, u);
 
-      p.rightShoulder.z = THREE.MathUtils.lerp(-0.24, -0.04, u);
-      p.rightUpperArm.x = THREE.MathUtils.lerp(-2.02, 0.08, u) - overshoot;
-      p.rightUpperArm.y = THREE.MathUtils.lerp(-0.52, 0, u);
-      p.rightUpperArm.z = THREE.MathUtils.lerp(-0.92, -0.26, u) - overshoot * 0.5;
-      p.rightForearm.x = THREE.MathUtils.lerp(-0.16, -0.52, u);
+      p.rightShoulder.z = THREE.MathUtils.lerp(-0.26, -0.04, u);
+      p.rightUpperArm.x = THREE.MathUtils.lerp(-1.96, 0.08, u) - overshoot;
+      p.rightUpperArm.y = THREE.MathUtils.lerp(-0.56, 0, u);
+      p.rightUpperArm.z = THREE.MathUtils.lerp(-1.08, -0.30, u) - wideSweep * 0.44;
+      p.rightForearm.x = THREE.MathUtils.lerp(-0.18, -0.52, u);
       p.swordMount.x = Math.PI * THREE.MathUtils.lerp(0.88, 0.52, u);
-      p.swordMount.z = THREE.MathUtils.lerp(-0.34, -0.22, u);
+      p.swordMount.z = THREE.MathUtils.lerp(-0.46, -0.22, u) - wideSweep * 0.34;
 
       p.leftUpperArm.x = THREE.MathUtils.lerp(-0.58, 0.08, u);
       p.leftUpperArm.z = THREE.MathUtils.lerp(0.34, 0.16, u);
@@ -1458,96 +1466,100 @@ export class HeroAnimator {
     p.face.mouth = 'fierce';
 
     if (t < 0.30) {
-      // Beat 1 (0.00..0.30): Smooth draw anticipation
+      // Beat 1 (0.00..0.30): Smooth draw anticipation with open side-stance clear of face
       const u = easeOutCubic(t / 0.30);
-      p.spineLower.y = -0.24 * u;
-      p.spineUpper.y = -0.42 * u;
-      p.chest.y = -0.60 * u;
-      p.neck.y = 0.46 * u;
-      p.head.y = 0.80 * u;
+      p.spineLower.y = -0.20 * u;
+      p.spineUpper.y = -0.34 * u;
+      p.chest.y = -0.48 * u;
+      p.neck.y = 0.36 * u;
+      p.head.y = 0.66 * u;
+      p.head.z = -0.06 * u;
 
-      p.leftShoulder.z = 0.06 * u;
-      p.leftUpperArm.x = -0.04 * u;
-      p.leftUpperArm.y = 0.24 * u;
-      p.leftUpperArm.z = 1.48 * u;
+      p.leftShoulder.z = 0.08 * u;
+      p.leftUpperArm.x = 0.08 * u;
+      p.leftUpperArm.y = 0.06 * u;
+      p.leftUpperArm.z = 1.40 * u;
       p.leftForearm.x = -0.08 * u;
       p.leftHand.y = Math.PI * 0.5 * u;
 
       p.rightShoulder.z = -0.14 * u;
-      p.rightUpperArm.x = -0.22 * u;
-      p.rightUpperArm.y = 0.56 * u;
-      p.rightUpperArm.z = -1.46 * u;
-      p.rightForearm.x = -1.92 * u;
+      p.rightUpperArm.x = -0.20 * u;
+      p.rightUpperArm.y = 0.44 * u;
+      p.rightUpperArm.z = -1.42 * u;
+      p.rightForearm.x = -1.88 * u;
 
       p.bowAmount = smoothstep01(t, 0.0, 0.16);
       p.bowDrawPull = easeInOutCubic(remap(t, 0.06, 0.30));
     } else if (t < 0.46) {
       // Beat 2 (0.30..0.46): Taut aim hold
       const tremor = Math.sin(t * 75) * 0.010;
-      p.spineLower.y = -0.24;
-      p.spineUpper.y = -0.42;
-      p.chest.y = -0.60;
-      p.neck.y = 0.46;
-      p.head.y = 0.80;
+      p.spineLower.y = -0.20;
+      p.spineUpper.y = -0.34;
+      p.chest.y = -0.48;
+      p.neck.y = 0.36;
+      p.head.y = 0.66;
+      p.head.z = -0.06;
 
-      p.leftShoulder.z = 0.06;
-      p.leftUpperArm.x = -0.04 + tremor;
-      p.leftUpperArm.y = 0.24;
-      p.leftUpperArm.z = 1.48;
+      p.leftShoulder.z = 0.08;
+      p.leftUpperArm.x = 0.08 + tremor;
+      p.leftUpperArm.y = 0.06;
+      p.leftUpperArm.z = 1.40;
       p.leftForearm.x = -0.08;
       p.leftHand.y = Math.PI * 0.5;
 
       p.rightShoulder.z = -0.16;
-      p.rightUpperArm.x = -0.22;
-      p.rightUpperArm.y = 0.52;
-      p.rightUpperArm.z = -1.50;
-      p.rightForearm.x = -1.98;
+      p.rightUpperArm.x = -0.20;
+      p.rightUpperArm.y = 0.42;
+      p.rightUpperArm.z = -1.46;
+      p.rightForearm.x = -1.94;
 
       p.bowAmount = 1.0;
       p.bowDrawPull = 1.0;
     } else if (t < 0.60) {
       // Beat 3 (0.46..0.60): Crisp release kick
       const u = easeOutCubic((t - 0.46) / 0.14);
-      p.spineLower.y = -0.24;
-      p.spineUpper.y = -0.42;
-      p.chest.y = -0.60 - u * 0.12;
-      p.neck.y = 0.46;
-      p.head.y = 0.82;
+      p.spineLower.y = -0.20;
+      p.spineUpper.y = -0.34;
+      p.chest.y = -0.48 - u * 0.12;
+      p.neck.y = 0.36;
+      p.head.y = 0.68;
+      p.head.z = -0.06;
 
-      p.leftShoulder.z = 0.06 + u * 0.09;
-      p.leftUpperArm.x = -0.04 - u * 0.08;
-      p.leftUpperArm.y = 0.24;
-      p.leftUpperArm.z = 1.48 + u * 0.18;
+      p.leftShoulder.z = 0.08 + u * 0.09;
+      p.leftUpperArm.x = 0.08 - u * 0.08;
+      p.leftUpperArm.y = 0.06;
+      p.leftUpperArm.z = 1.40 + u * 0.18;
       p.leftForearm.x = -0.10;
       p.leftHand.y = Math.PI * 0.5;
 
       p.rightShoulder.z = -0.16;
-      p.rightUpperArm.x = -0.22;
-      p.rightUpperArm.y = 0.52 - u * 0.62;
-      p.rightUpperArm.z = -1.50;
-      p.rightForearm.x = -1.98 + u * 0.68;
+      p.rightUpperArm.x = -0.20;
+      p.rightUpperArm.y = 0.42 - u * 0.58;
+      p.rightUpperArm.z = -1.46;
+      p.rightForearm.x = -1.94 + u * 0.68;
 
       p.bowAmount = 1.0;
       p.bowDrawPull = Math.max(0, 1 - u * 5.0);
     } else {
       // Beat 4 (0.60..1.00): Overshoot & settle back to broadsword guard
       const u = easeInOutCubic((t - 0.60) / 0.40);
-      p.spineLower.y = THREE.MathUtils.lerp(-0.24, 0, u);
-      p.spineUpper.y = THREE.MathUtils.lerp(-0.42, 0, u);
-      p.chest.y = THREE.MathUtils.lerp(-0.72, 0.12, u);
-      p.neck.y = THREE.MathUtils.lerp(0.46, 0, u);
-      p.head.y = THREE.MathUtils.lerp(0.82, -0.08, u);
+      p.spineLower.y = THREE.MathUtils.lerp(-0.20, 0, u);
+      p.spineUpper.y = THREE.MathUtils.lerp(-0.34, 0, u);
+      p.chest.y = THREE.MathUtils.lerp(-0.60, 0.12, u);
+      p.neck.y = THREE.MathUtils.lerp(0.36, 0, u);
+      p.head.y = THREE.MathUtils.lerp(0.68, -0.08, u);
+      p.head.z = THREE.MathUtils.lerp(-0.06, 0, u);
 
-      p.leftUpperArm.x = THREE.MathUtils.lerp(-0.12, 0.08, u);
-      p.leftUpperArm.y = THREE.MathUtils.lerp(0.24, 0, u);
-      p.leftUpperArm.z = THREE.MathUtils.lerp(1.66, 0.16, u);
+      p.leftUpperArm.x = THREE.MathUtils.lerp(0.0, 0.08, u);
+      p.leftUpperArm.y = THREE.MathUtils.lerp(0.06, 0, u);
+      p.leftUpperArm.z = THREE.MathUtils.lerp(1.58, 0.16, u);
       p.leftForearm.x = THREE.MathUtils.lerp(-0.10, -0.34, u);
       p.leftHand.y = THREE.MathUtils.lerp(Math.PI * 0.5, 0, u);
 
-      p.rightUpperArm.x = THREE.MathUtils.lerp(-0.22, 0.14, u);
-      p.rightUpperArm.y = THREE.MathUtils.lerp(-0.10, 0, u);
-      p.rightUpperArm.z = THREE.MathUtils.lerp(-1.50, -0.22, u);
-      p.rightForearm.x = THREE.MathUtils.lerp(-1.30, -0.44, u);
+      p.rightUpperArm.x = THREE.MathUtils.lerp(-0.20, 0.14, u);
+      p.rightUpperArm.y = THREE.MathUtils.lerp(-0.16, 0, u);
+      p.rightUpperArm.z = THREE.MathUtils.lerp(-1.46, -0.22, u);
+      p.rightForearm.x = THREE.MathUtils.lerp(-1.26, -0.44, u);
       p.swordMount.x = Math.PI * 0.54;
 
       p.bowAmount = Math.max(0, 1 - u * 1.5);
@@ -2214,7 +2226,7 @@ export class HeroAnimator {
     } else {
       this._ikSide1.normalize();
     }
-    this._ikFwd1.crossVectors(this._ikU1, this._ikSide1).normalize();
+    this._ikFwd1.crossVectors(this._ikSide1, this._ikU1).normalize();
     this._ikMat1.makeBasis(this._ikSide1, this._ikU1, this._ikFwd1);
 
     this._ikMat0.transpose();
