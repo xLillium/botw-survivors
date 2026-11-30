@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { EnemyKind } from '../types';
 import type { SharedEnemyResources } from './EnemyMaterials';
 
@@ -160,6 +161,19 @@ export interface EnemyRig {
   isFlashing: boolean;
 }
 
+interface MergedPartSpec {
+  geo: THREE.BufferGeometry;
+  pos: [number, number, number];
+  scale?: [number, number, number];
+  rot?: [number, number, number];
+}
+
+const MERGE_TMP_MAT = new THREE.Matrix4();
+const MERGE_TMP_POS = new THREE.Vector3();
+const MERGE_TMP_SCALE = new THREE.Vector3();
+const MERGE_TMP_EULER = new THREE.Euler();
+const MERGE_TMP_QUAT = new THREE.Quaternion();
+
 function addMesh(
   parent: THREE.Object3D,
   geo: THREE.BufferGeometry,
@@ -168,11 +182,68 @@ function addMesh(
   scale: [number, number, number] = [1, 1, 1],
   rot: [number, number, number] = [0, 0, 0],
   flashMeshes?: FlashMeshRef[],
+  castShadow = false,
 ): THREE.Mesh {
   const m = new THREE.Mesh(geo, mat);
   m.position.set(pos[0], pos[1], pos[2]);
   m.scale.set(scale[0], scale[1], scale[2]);
   m.rotation.set(rot[0], rot[1], rot[2]);
+  m.castShadow = castShadow;
+  parent.add(m);
+  if (flashMeshes) {
+    flashMeshes.push({ mesh: m, baseMaterial: mat });
+  }
+  return m;
+}
+
+/**
+ * Merges multiple static primitives sharing one material inside an articulated boss group
+ * into a single draw call while registering the merged BufferGeometry in ownedGeometries.
+ */
+function addMergedMesh(
+  parent: THREE.Object3D,
+  parts: readonly MergedPartSpec[],
+  mat: THREE.Material,
+  ownedGeometries: THREE.BufferGeometry[],
+  flashMeshes?: FlashMeshRef[],
+  castShadow = false,
+): THREE.Mesh {
+  const normalized: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const g = p.geo.index ? p.geo.toNonIndexed() : p.geo.clone();
+    const s = p.scale ?? [1, 1, 1];
+    const r = p.rot ?? [0, 0, 0];
+    MERGE_TMP_POS.set(p.pos[0], p.pos[1], p.pos[2]);
+    MERGE_TMP_EULER.set(r[0], r[1], r[2]);
+    MERGE_TMP_QUAT.setFromEuler(MERGE_TMP_EULER);
+    MERGE_TMP_SCALE.set(s[0], s[1], s[2]);
+    MERGE_TMP_MAT.compose(MERGE_TMP_POS, MERGE_TMP_QUAT, MERGE_TMP_SCALE);
+    g.applyMatrix4(MERGE_TMP_MAT);
+    if (!g.getAttribute('normal')) {
+      g.computeVertexNormals();
+    }
+    if (!g.getAttribute('uv')) {
+      const count = g.getAttribute('position').count;
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+    }
+    for (const key of Object.keys(g.attributes)) {
+      if (key !== 'position' && key !== 'normal' && key !== 'uv') {
+        g.deleteAttribute(key);
+      }
+    }
+    normalized.push(g);
+  }
+  const merged = mergeGeometries(normalized, false);
+  for (let i = 0; i < normalized.length; i++) {
+    normalized[i].dispose();
+  }
+  if (!merged) {
+    throw new Error('EnemyFactory: mergeGeometries failed for boss part batch');
+  }
+  ownedGeometries.push(merged);
+  const m = new THREE.Mesh(merged, mat);
+  m.castShadow = castShadow;
   parent.add(m);
   if (flashMeshes) {
     flashMeshes.push({ mesh: m, baseMaterial: mat });
@@ -619,26 +690,26 @@ function buildWizzrobe(rig: EnemyRig, res: SharedEnemyResources): void {
 }
 
 function buildHinox(rig: EnemyRig, res: SharedEnemyResources): void {
-  const { bodyGroup, flashMeshes } = rig;
+  const { bodyGroup, flashMeshes, ownedGeometries } = rig;
   const skin = res.mats.hinoxSkin;
 
-  // Massive towering rotund cyclops torso (ref-012 weathered burgundy-umber hide)
-  addMesh(bodyGroup, res.geos.unitSphere, skin, [0, 1.72, 0], [1.22, 1.24, 1.04], [0, 0, 0], flashMeshes);
+  // Massive towering rotund cyclops torso (ref-012 matte mottled burgundy-umber hide, casts grounded shadow)
+  addMesh(bodyGroup, res.geos.unitSphere, skin, [0, 1.72, 0], [1.22, 1.24, 1.04], [0, 0, 0], flashMeshes, true);
   // Distinct lighter dusty-ochre belly patch
-  addMesh(bodyGroup, res.geos.unitSphere, res.mats.hinoxBelly, [0, 1.54, 0.56], [0.86, 0.88, 0.58], [0, 0, 0], flashMeshes);
-  // Weathered olive-grey tattered loincloth & draped shoulder rags (ref-012)
-  addMesh(bodyGroup, res.geos.unitCylinder, res.mats.hinoxLoincloth, [0, 0.96, 0], [1.18, 0.58, 1.02], [0, 0, 0], flashMeshes);
-  for (const side of [-1, 1]) {
-    addMesh(
-      bodyGroup,
-      res.geos.unitBox,
-      res.mats.hinoxLoincloth,
-      [side * 0.92, 2.38, -0.04],
-      [0.44, 0.62, 0.54],
-      [0.08, 0, -side * 0.24],
-      flashMeshes,
-    );
-  }
+  addMesh(bodyGroup, res.geos.unitSphere, res.mats.hinoxBelly, [0, 1.54, 0.56], [0.86, 0.88, 0.58], [0, 0, 0], flashMeshes, true);
+  // Weathered olive-grey tattered loincloth & draped shoulder rags merged into 1 draw call
+  addMergedMesh(
+    bodyGroup,
+    [
+      { geo: res.geos.unitCylinder, pos: [0, 0.96, 0], scale: [1.18, 0.58, 1.02] },
+      { geo: res.geos.unitBox, pos: [-0.92, 2.38, -0.04], scale: [0.44, 0.62, 0.54], rot: [0.08, 0, 0.24] },
+      { geo: res.geos.unitBox, pos: [0.92, 2.38, -0.04], scale: [0.44, 0.62, 0.54], rot: [0.08, 0, -0.24] },
+    ],
+    res.mats.hinoxLoincloth,
+    ownedGeometries,
+    flashMeshes,
+    true,
+  );
 
   // Iconic BotW Hinox Loot Necklace across chest (braided rope tucked cleanly below chin)
   const necklace = new THREE.Group();
@@ -658,16 +729,35 @@ function buildHinox(rig: EnemyRig, res: SharedEnemyResources): void {
   bodyGroup.add(head);
   rig.head = head;
 
-  addMesh(head, res.geos.unitSphere, skin, [0, 0, 0], [0.74, 0.64, 0.68], [0, 0, 0], flashMeshes);
-  // Heavy furrowed brow ridge
-  addMesh(head, res.geos.unitBox, skin, [0, 0.34, 0.5], [0.9, 0.18, 0.32], [0.14, 0, 0], flashMeshes);
-  // Single curved cyclops horn + twin side brow horns
-  addMesh(head, res.geos.unitCone, res.mats.hinoxHorn, [0, 0.68, 0.16], [0.22, 0.56, 0.22], [0.25, 0, 0]);
-  for (const side of [-1, 1]) {
-    addMesh(head, res.geos.unitCone, res.mats.hinoxHorn, [side * 0.52, 0.42, 0.24], [0.13, 0.34, 0.13], [0.2, 0, -side * 0.65]);
-    // Big floppy giant ears
-    addMesh(head, res.geos.unitCone, skin, [side * 0.84, 0.04, -0.04], [0.22, 0.58, 0.14], [0, 0, -side * 1.3], flashMeshes);
-  }
+  // Cranium + furrowed brow ridge + giant ears merged into 1 draw call
+  addMergedMesh(
+    head,
+    [
+      { geo: res.geos.unitSphere, pos: [0, 0, 0], scale: [0.74, 0.64, 0.68] },
+      { geo: res.geos.unitBox, pos: [0, 0.34, 0.5], scale: [0.9, 0.18, 0.32], rot: [0.14, 0, 0] },
+      { geo: res.geos.unitCone, pos: [-0.84, 0.04, -0.04], scale: [0.22, 0.58, 0.14], rot: [0, 0, 1.3] },
+      { geo: res.geos.unitCone, pos: [0.84, 0.04, -0.04], scale: [0.22, 0.58, 0.14], rot: [0, 0, -1.3] },
+    ],
+    skin,
+    ownedGeometries,
+    flashMeshes,
+    true,
+  );
+  // Center horn + twin side brow horns + lower tusk fangs merged into 1 draw call
+  addMergedMesh(
+    head,
+    [
+      { geo: res.geos.unitCone, pos: [0, 0.68, 0.16], scale: [0.22, 0.56, 0.22], rot: [0.25, 0, 0] },
+      { geo: res.geos.unitCone, pos: [-0.52, 0.42, 0.24], scale: [0.13, 0.34, 0.13], rot: [0.2, 0, 0.65] },
+      { geo: res.geos.unitCone, pos: [0.52, 0.42, 0.24], scale: [0.13, 0.34, 0.13], rot: [0.2, 0, -0.65] },
+      { geo: res.geos.unitCone, pos: [-0.22, -0.18, 0.54], scale: [0.075, 0.2, 0.075], rot: [0.2, 0, 0] },
+      { geo: res.geos.unitCone, pos: [0.22, -0.18, 0.54], scale: [0.075, 0.2, 0.075], rot: [0.2, 0, 0] },
+    ],
+    res.mats.hinoxHorn,
+    ownedGeometries,
+    undefined,
+    true,
+  );
   // HUGE Single Vivid Gold-Violet Cyclops Eye (rotated -PI/2 around Y so texture center faces +Z)
   addMesh(
     head,
@@ -677,61 +767,111 @@ function buildHinox(rig: EnemyRig, res: SharedEnemyResources): void {
     [0.24, 0.34, 0.37],
     [0, -Math.PI / 2, 0],
   );
-  // Big lower jaw with tusk fangs
-  addMesh(head, res.geos.unitBox, res.mats.hinoxBelly, [0, -0.34, 0.4], [0.56, 0.22, 0.32], [0, 0, 0], flashMeshes);
-  for (const side of [-1, 1]) {
-    addMesh(head, res.geos.unitCone, res.mats.hinoxHorn, [side * 0.22, -0.18, 0.54], [0.075, 0.2, 0.075], [0.2, 0, 0]);
-  }
+  // Big lower jaw
+  addMesh(head, res.geos.unitBox, res.mats.hinoxBelly, [0, -0.34, 0.4], [0.56, 0.22, 0.32], [0, 0, 0], flashMeshes, true);
 
-  // Massive muscular left arm
+  // Massive muscular left arm (merged bicep + fist)
   const leftArm = new THREE.Group();
   leftArm.position.set(-1.26, 2.24, 0);
   bodyGroup.add(leftArm);
-  addMesh(leftArm, res.geos.unitCylinder, skin, [0, -0.62, 0.08], [0.34, 1.32, 0.34], [0.18, 0, 0.18], flashMeshes);
-  addMesh(leftArm, res.geos.unitSphere, skin, [-0.14, -1.26, 0.2], [0.38, 0.36, 0.38], [0, 0, 0], flashMeshes);
+  addMergedMesh(
+    leftArm,
+    [
+      { geo: res.geos.unitCylinder, pos: [0, -0.62, 0.08], scale: [0.34, 1.32, 0.34], rot: [0.18, 0, 0.18] },
+      { geo: res.geos.unitSphere, pos: [-0.14, -1.26, 0.2], scale: [0.38, 0.36, 0.38] },
+    ],
+    skin,
+    ownedGeometries,
+    flashMeshes,
+    true,
+  );
   rig.leftArm = leftArm;
 
-  // Massive right arm gripping a GIANT Tree-Trunk Club!
+  // Massive right arm gripping a GIANT Weathered Bark & Moss Tree-Trunk Club!
   const rightArm = new THREE.Group();
   rightArm.position.set(1.26, 2.24, 0);
   bodyGroup.add(rightArm);
-  addMesh(rightArm, res.geos.unitCylinder, skin, [0, -0.62, 0.18], [0.34, 1.32, 0.34], [-0.4, 0, -0.18], flashMeshes);
-  addMesh(rightArm, res.geos.unitSphere, skin, [0.14, -1.22, 0.44], [0.38, 0.36, 0.38], [0, 0, 0], flashMeshes);
+  addMergedMesh(
+    rightArm,
+    [
+      { geo: res.geos.unitCylinder, pos: [0, -0.62, 0.18], scale: [0.34, 1.32, 0.34], rot: [-0.4, 0, -0.18] },
+      { geo: res.geos.unitSphere, pos: [0.14, -1.22, 0.44], scale: [0.38, 0.36, 0.38] },
+    ],
+    skin,
+    ownedGeometries,
+    flashMeshes,
+    true,
+  );
 
   const treeClub = new THREE.Group();
   treeClub.position.set(0.18, -1.18, 0.56);
   treeClub.rotation.set(0.88, 0, -0.12);
   rightArm.add(treeClub);
-  // Gnarled tree trunk
-  addMesh(treeClub, res.geos.unitCylinder, res.mats.bokoWood, [0, 0.9, 0], [0.26, 2.4, 0.26]);
-  // Wider trunk knot + side branch
-  addMesh(treeClub, res.geos.unitCylinder, res.mats.bokoWood, [0.22, 1.55, 0], [0.12, 0.72, 0.12], [0, 0, -0.7]);
-  // Clustered emerald-moss leaf tufts atop Hinox's tree club
-  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [0, 2.26, 0], [0.54, 0.42, 0.54]);
-  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [0.42, 1.98, 0.14], [0.36, 0.30, 0.34]);
-  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [-0.36, 2.08, -0.18], [0.34, 0.28, 0.34]);
-  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [0.10, 2.46, -0.22], [0.32, 0.28, 0.32]);
-  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [-0.14, 2.12, 0.36], [0.30, 0.26, 0.30]);
+  // Gnarled weathered bark & moss tree trunk + side branch merged into 1 draw call
+  addMergedMesh(
+    treeClub,
+    [
+      { geo: res.geos.unitCylinder, pos: [0, 0.9, 0], scale: [0.26, 2.4, 0.26] },
+      { geo: res.geos.unitCylinder, pos: [0.22, 1.55, 0], scale: [0.12, 0.72, 0.12], rot: [0, 0, -0.7] },
+    ],
+    res.mats.hinoxBark,
+    ownedGeometries,
+    undefined,
+    true,
+  );
+  // Clustered matte dappled emerald-moss leaf tufts atop Hinox's tree club merged into 1 draw call
+  addMergedMesh(
+    treeClub,
+    [
+      { geo: res.geos.unitSphere, pos: [0, 2.26, 0], scale: [0.54, 0.42, 0.54] },
+      { geo: res.geos.unitSphere, pos: [0.42, 1.98, 0.14], scale: [0.36, 0.30, 0.34] },
+      { geo: res.geos.unitSphere, pos: [-0.36, 2.08, -0.18], scale: [0.34, 0.28, 0.34] },
+      { geo: res.geos.unitSphere, pos: [0.10, 2.46, -0.22], scale: [0.32, 0.28, 0.32] },
+      { geo: res.geos.unitSphere, pos: [-0.14, 2.12, 0.36], scale: [0.30, 0.26, 0.30] },
+    ],
+    res.mats.hinoxLeaf,
+    ownedGeometries,
+    undefined,
+    true,
+  );
   rig.rightArm = rightArm;
 
-  // Heavy stomping legs
+  // Heavy stomping legs (each merged shin + foot)
   const leftLeg = new THREE.Group();
   leftLeg.position.set(-0.56, 0.88, 0);
   bodyGroup.add(leftLeg);
-  addMesh(leftLeg, res.geos.unitCylinder, skin, [0, -0.44, 0], [0.36, 0.92, 0.36], [0, 0, 0], flashMeshes);
-  addMesh(leftLeg, res.geos.unitBox, skin, [0, -0.84, 0.14], [0.46, 0.22, 0.62], [0, 0, 0], flashMeshes);
+  addMergedMesh(
+    leftLeg,
+    [
+      { geo: res.geos.unitCylinder, pos: [0, -0.44, 0], scale: [0.36, 0.92, 0.36] },
+      { geo: res.geos.unitBox, pos: [0, -0.84, 0.14], scale: [0.46, 0.22, 0.62] },
+    ],
+    skin,
+    ownedGeometries,
+    flashMeshes,
+    true,
+  );
   rig.leftLeg = leftLeg;
 
   const rightLeg = new THREE.Group();
   rightLeg.position.set(0.56, 0.88, 0);
   bodyGroup.add(rightLeg);
-  addMesh(rightLeg, res.geos.unitCylinder, skin, [0, -0.44, 0], [0.36, 0.92, 0.36], [0, 0, 0], flashMeshes);
-  addMesh(rightLeg, res.geos.unitBox, skin, [0, -0.84, 0.14], [0.46, 0.22, 0.62], [0, 0, 0], flashMeshes);
+  addMergedMesh(
+    rightLeg,
+    [
+      { geo: res.geos.unitCylinder, pos: [0, -0.44, 0], scale: [0.36, 0.92, 0.36] },
+      { geo: res.geos.unitBox, pos: [0, -0.84, 0.14], scale: [0.46, 0.22, 0.62] },
+    ],
+    skin,
+    ownedGeometries,
+    flashMeshes,
+    true,
+  );
   rig.rightLeg = rightLeg;
 }
 
 function buildGuardian(rig: EnemyRig, res: SharedEnemyResources): void {
-  const { bodyGroup, flashMeshes, ownedMaterials } = rig;
+  const { bodyGroup, flashMeshes, ownedMaterials, ownedGeometries } = rig;
 
   // Dedicated HDR glow material per Guardian so its runes & eye bloom and shift cyan -> crimson during laser lock-on!
   const guardianGlowMat = new THREE.MeshBasicMaterial({
@@ -746,29 +886,53 @@ function buildGuardian(rig: EnemyRig, res: SharedEnemyResources): void {
   hull.position.y = 1.45;
   bodyGroup.add(hull);
 
-  // Lower tapered urn base
-  addMesh(hull, res.geos.unitCylinder, res.mats.guardianStone, [0, -0.34, 0], [1.05, 0.72, 1.05], [0, 0, 0], flashMeshes);
-  // Upper sloped stone body
-  addMesh(hull, res.geos.unitCylinder, res.mats.guardianStone, [0, 0.34, 0], [0.84, 0.72, 0.84], [0, 0, 0], flashMeshes);
-  // Ornate ancient bronze shoulder & waist trim rings
-  addMesh(hull, res.geos.unitCylinder, res.mats.guardianBronze, [0, 0.02, 0], [1.14, 0.16, 1.14]);
-  addMesh(hull, res.geos.unitCylinder, res.mats.guardianBronze, [0, 0.66, 0], [0.92, 0.12, 0.92]);
-  // Glowing carved ancient conduit rings
-  addMesh(hull, res.geos.unitCylinder, guardianGlowMat, [0, -0.1, 0], [1.1, 0.07, 1.1]);
-  addMesh(hull, res.geos.unitCylinder, guardianGlowMat, [0, 0.42, 0], [0.9, 0.06, 0.9]);
+  // Lower tapered urn base + upper sloped stone body merged into 1 shadow-casting mesh
+  addMergedMesh(
+    hull,
+    [
+      { geo: res.geos.unitCylinder, pos: [0, -0.34, 0], scale: [1.05, 0.72, 1.05] },
+      { geo: res.geos.unitCylinder, pos: [0, 0.34, 0], scale: [0.84, 0.72, 0.84] },
+    ],
+    res.mats.guardianStone,
+    ownedGeometries,
+    flashMeshes,
+    true,
+  );
+  // Ornate ancient verdigris bronze shoulder & waist trim rings merged into 1 mesh
+  addMergedMesh(
+    hull,
+    [
+      { geo: res.geos.unitCylinder, pos: [0, 0.02, 0], scale: [1.14, 0.16, 1.14] },
+      { geo: res.geos.unitCylinder, pos: [0, 0.66, 0], scale: [0.92, 0.12, 0.92] },
+    ],
+    res.mats.guardianBronze,
+    ownedGeometries,
+    undefined,
+    true,
+  );
+  // Glowing carved ancient conduit rings merged into 1 mesh
+  addMergedMesh(
+    hull,
+    [
+      { geo: res.geos.unitCylinder, pos: [0, -0.1, 0], scale: [1.1, 0.07, 1.1] },
+      { geo: res.geos.unitCylinder, pos: [0, 0.42, 0], scale: [0.9, 0.06, 0.9] },
+    ],
+    guardianGlowMat,
+    ownedGeometries,
+  );
 
-  // Carved stone ribs around body
+  // 6 carved stone ribs around body merged into 1 shadow-casting mesh
+  const ribParts: MergedPartSpec[] = [];
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
-    addMesh(
-      hull,
-      res.geos.unitBox,
-      res.mats.guardianStoneDark,
-      [Math.cos(a) * 0.96, 0.05, Math.sin(a) * 0.96],
-      [0.2, 1.1, 0.18],
-      [0, -a, 0],
-    );
+    ribParts.push({
+      geo: res.geos.unitBox,
+      pos: [Math.cos(a) * 0.96, 0.05, Math.sin(a) * 0.96],
+      scale: [0.2, 1.1, 0.18],
+      rot: [0, -a, 0],
+    });
   }
+  addMergedMesh(hull, ribParts, res.mats.guardianStoneDark, ownedGeometries, undefined, true);
 
   // Rotating Domed Head with Iconic Targeting Eye!
   const guardianHead = new THREE.Group();
@@ -776,9 +940,9 @@ function buildGuardian(rig: EnemyRig, res: SharedEnemyResources): void {
   hull.add(guardianHead);
   rig.guardianHead = guardianHead;
 
-  addMesh(guardianHead, res.geos.unitSphere, res.mats.guardianStone, [0, 0.05, 0], [0.76, 0.62, 0.76], [0, 0, 0], flashMeshes);
-  // Ornate top crown finial (ancient temple spire motif)
-  addMesh(guardianHead, res.geos.unitCone, res.mats.guardianBronze, [0, 0.76, 0], [0.28, 0.46, 0.28]);
+  addMesh(guardianHead, res.geos.unitSphere, res.mats.guardianStone, [0, 0.05, 0], [0.76, 0.62, 0.76], [0, 0, 0], flashMeshes, true);
+  // Ornate top crown finial (ancient verdigris temple spire motif)
+  addMesh(guardianHead, res.geos.unitCone, res.mats.guardianBronze, [0, 0.76, 0], [0.28, 0.46, 0.28], [0, 0, 0], undefined, true);
   addMesh(guardianHead, res.geos.unitCylinder, guardianGlowMat, [0, 0.52, 0], [0.42, 0.07, 0.42]);
   // Recessed dark eye visor slot facing +Z
   addMesh(guardianHead, res.geos.unitBox, res.mats.darkShadow, [0, 0.08, 0.64], [0.56, 0.34, 0.24]);
@@ -796,25 +960,48 @@ function buildGuardian(rig: EnemyRig, res: SharedEnemyResources): void {
     hull.add(hip);
 
     // Hip socket
-    addMesh(hip, res.geos.unitSphere, res.mats.guardianBronze, [0, 0, 0], [0.24, 0.24, 0.24]);
+    addMesh(hip, res.geos.unitSphere, res.mats.guardianBronze, [0, 0, 0], [0.24, 0.24, 0.24], [0, 0, 0], undefined, true);
 
-    // Upper arched femur segment with corrugated ancient glowing rings
+    // Upper arched femur segment with corrugated ancient glowing rings (merged glow rings)
     const upper = new THREE.Group();
     hip.add(upper);
-    addMesh(upper, res.geos.unitCylinder, res.mats.guardianLegJoint, [0.56, 0.28, 0], [0.14, 1.18, 0.14], [0, 0, -1.12], flashMeshes);
-    addMesh(upper, res.geos.unitCylinder, guardianGlowMat, [0.36, 0.18, 0], [0.165, 0.10, 0.165], [0, 0, -1.12]);
-    addMesh(upper, res.geos.unitCylinder, guardianGlowMat, [0.76, 0.38, 0], [0.165, 0.10, 0.165], [0, 0, -1.12]);
-    addMesh(upper, res.geos.unitSphere, guardianGlowMat, [0.56, 0.28, 0], [0.16, 0.16, 0.16]);
+    addMesh(upper, res.geos.unitCylinder, res.mats.guardianLegJoint, [0.56, 0.28, 0], [0.14, 1.18, 0.14], [0, 0, -1.12], flashMeshes, true);
+    addMergedMesh(
+      upper,
+      [
+        { geo: res.geos.unitCylinder, pos: [0.36, 0.18, 0], scale: [0.165, 0.10, 0.165], rot: [0, 0, -1.12] },
+        { geo: res.geos.unitCylinder, pos: [0.76, 0.38, 0], scale: [0.165, 0.10, 0.165], rot: [0, 0, -1.12] },
+        { geo: res.geos.unitSphere, pos: [0.56, 0.28, 0], scale: [0.16, 0.16, 0.16] },
+      ],
+      guardianGlowMat,
+      ownedGeometries,
+    );
 
-    // Knee joint + lower corrugated tibia claw
+    // Knee joint + lower corrugated tibia claw (merged bronze joint+claw, merged glow rings)
     const lower = new THREE.Group();
     lower.position.set(1.08, 0.52, 0);
     upper.add(lower);
-    addMesh(lower, res.geos.unitSphere, res.mats.guardianBronze, [0, 0, 0], [0.19, 0.19, 0.19]);
-    addMesh(lower, res.geos.unitCylinder, res.mats.guardianStoneDark, [0.34, -0.82, 0], [0.12, 1.78, 0.12], [0, 0, 0.36], flashMeshes);
-    addMesh(lower, res.geos.unitCylinder, guardianGlowMat, [0.22, -0.52, 0], [0.145, 0.10, 0.145], [0, 0, 0.36]);
-    addMesh(lower, res.geos.unitCylinder, guardianGlowMat, [0.46, -1.12, 0], [0.145, 0.10, 0.145], [0, 0, 0.36]);
-    addMesh(lower, res.geos.unitCone, res.mats.guardianBronze, [0.66, -1.66, 0], [0.14, 0.26, 0.14], [0, 0, Math.PI + 0.2]);
+    addMergedMesh(
+      lower,
+      [
+        { geo: res.geos.unitSphere, pos: [0, 0, 0], scale: [0.19, 0.19, 0.19] },
+        { geo: res.geos.unitCone, pos: [0.66, -1.66, 0], scale: [0.14, 0.26, 0.14], rot: [0, 0, Math.PI + 0.2] },
+      ],
+      res.mats.guardianBronze,
+      ownedGeometries,
+      undefined,
+      true,
+    );
+    addMesh(lower, res.geos.unitCylinder, res.mats.guardianStoneDark, [0.34, -0.82, 0], [0.12, 1.78, 0.12], [0, 0, 0.36], flashMeshes, true);
+    addMergedMesh(
+      lower,
+      [
+        { geo: res.geos.unitCylinder, pos: [0.22, -0.52, 0], scale: [0.145, 0.10, 0.145], rot: [0, 0, 0.36] },
+        { geo: res.geos.unitCylinder, pos: [0.46, -1.12, 0], scale: [0.145, 0.10, 0.145], rot: [0, 0, 0.36] },
+      ],
+      guardianGlowMat,
+      ownedGeometries,
+    );
 
     legs.push({
       hip,

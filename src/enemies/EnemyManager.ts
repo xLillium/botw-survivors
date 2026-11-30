@@ -11,6 +11,7 @@ import {
   conformDiscToTerrain,
   createDangerTelegraphMaterial,
   createEtchedPulseDomeMaterial,
+  createGuardianLaserMaterial,
   createGuardianReticleMaterial,
   createSeismicCrackMaterial,
   createSharedEnemyResources,
@@ -66,7 +67,7 @@ interface BossLaneSlot {
 interface BossLaserSlot {
   inUse: boolean;
   beamMesh: THREE.Mesh;
-  beamMat: THREE.MeshBasicMaterial;
+  beamMat: THREE.ShaderMaterial;
   reticleDisc: TerrainConformingDisc;
   reticleMesh: THREE.Mesh;
   reticleMat: THREE.ShaderMaterial;
@@ -246,6 +247,7 @@ const COLOR_WHITE = new THREE.Color(0xffffff);
 const COLOR_WHITE_HDR = new THREE.Color(2.0, 2.15, 2.3);
 const COLOR_BEAM_TRACK_HDR = new THREE.Color(2.35, 0.72, 0.14);
 const COLOR_BEAM_WARN_HDR = new THREE.Color(2.85, 0.28, 0.16);
+const COLOR_BEAM_CORE_WARN = new THREE.Color(2.55, 1.65, 0.78);
 const COLOR_DANGER_OUTER = new THREE.Color(0xff5a00);
 const COLOR_DANGER_FILL = new THREE.Color(0xff7a00);
 const COLOR_DANGER_CHARGE = new THREE.Color(0xffaa22);
@@ -474,10 +476,10 @@ export class EnemyManager implements IEnemyManager {
     this.vfxGroup.name = 'EnemyVFXGroup';
     this.scene.add(this.vfxGroup);
     this.res = createSharedEnemyResources();
-    this.instanced = new InstancedEnemyRenderer(scene, this.res);
+    this.instanced = new InstancedEnemyRenderer(scene, this.res, vfxOptions.depthUniforms);
 
-    // Cylinder of height 1 aligned along +Y so we orient Guardian laser from eye to target cleanly
-    this.laserBeamGeo = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
+    // 16-segment open cylinder aligned along +Y for smooth analytical view-angle pinch & double-helix Guardian laser
+    this.laserBeamGeo = new THREE.CylinderGeometry(1, 1, 1, 16, 1, true);
     this.pulseDomeGeo = new THREE.SphereGeometry(1, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.56);
 
     const defaultMesh = this.instanced.getBodyMesh('chuchuBlue');
@@ -591,15 +593,9 @@ export class EnemyManager implements IEnemyManager {
     }
 
     for (let i = 0; i < BOSS_LASER_POOL_SIZE; i++) {
-      const beamMat = new THREE.MeshBasicMaterial({
-        color: COLOR_BEAM_TRACK_HDR.clone(),
-        transparent: true,
-        opacity: 0.85,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        toneMapped: false,
-      });
+      const beamMat = createGuardianLaserMaterial(vfxOptions.depthUniforms);
       const beamMesh = new THREE.Mesh(this.laserBeamGeo, beamMat);
+      beamMesh.renderOrder = 4;
       beamMesh.frustumCulled = false;
       beamMesh.visible = false;
       this.vfxGroup.add(beamMesh);
@@ -757,6 +753,14 @@ export class EnemyManager implements IEnemyManager {
     const bm = Number.isFinite(intensity) ? Math.max(0, Math.min(1, intensity)) : 0;
     this.bloodMoonIntensity = bm;
     this.res.setBloodMoonIntensity(bm);
+  }
+
+  public setLighting(
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    ambientColor: THREE.Color,
+  ): void {
+    this.res.setLighting(sunDir, sunColor, ambientColor);
   }
 
   public spawnEnemy(
@@ -924,7 +928,11 @@ export class EnemyManager implements IEnemyManager {
     enemy.hitFlash = isCrit ? 0.11 : 0.098;
 
     if (record) {
-      if (record.rig) {
+      if (enemy.kind === 'hinox') {
+        this.res.hinoxHitFlashUniform.value = 1.0;
+      } else if (enemy.kind === 'guardian') {
+        this.res.guardianHitFlashUniform.value = 1.0;
+      } else if (record.rig) {
         this.setHitFlash(record.rig, true);
       }
       // Trigger elastic impact squash-and-stretch (scaleY ~0.72, scaleXZ ~1.22 -> springs back over 0.16s)
@@ -974,7 +982,11 @@ export class EnemyManager implements IEnemyManager {
         record.deathDuration = enemy.isBoss ? 0.12 : 0.10;
         record.deathLiftY = 0;
         enemy.hitFlash = 0.16;
-        if (record.rig) {
+        if (enemy.kind === 'hinox') {
+          this.res.hinoxHitFlashUniform.value = 0.85;
+        } else if (enemy.kind === 'guardian') {
+          this.res.guardianHitFlashUniform.value = 0.85;
+        } else if (record.rig) {
           this.setHitFlash(record.rig, true);
         }
         this.releaseBossTelegraphs(record);
@@ -1071,6 +1083,8 @@ export class EnemyManager implements IEnemyManager {
       this.crackDecalPool[i].mesh.visible = false;
     }
 
+    this.res.hinoxHitFlashUniform.value = 0;
+    this.res.guardianHitFlashUniform.value = 0;
     this.instanced.clearAll();
   }
 
@@ -1083,6 +1097,10 @@ export class EnemyManager implements IEnemyManager {
   ): void {
     const clampedDt = Math.min(dt, 0.05);
     this.lastElapsed = elapsed;
+    this.res.setTime(elapsed);
+
+    let maxHinoxFlash = 0;
+    let maxGuardianFlash = 0;
 
     this.instanced.beginFrame();
 
@@ -1157,7 +1175,13 @@ export class EnemyManager implements IEnemyManager {
             rec.rig.bodyGroup.position.y = rec.deathLiftY;
           }
           rec.rig.visualRoot.scale.set(rec.baseScale * sxz, rec.baseScale * sy, rec.baseScale * sxz);
-          this.setHitFlash(rec.rig, true);
+          if (e.kind === 'hinox') {
+            maxHinoxFlash = Math.max(maxHinoxFlash, 0.85);
+          } else if (e.kind === 'guardian') {
+            maxGuardianFlash = Math.max(maxGuardianFlash, 0.85);
+          } else {
+            this.setHitFlash(rec.rig, true);
+          }
         }
 
         if (rec.deathTimer >= rec.deathDuration) {
@@ -1183,10 +1207,15 @@ export class EnemyManager implements IEnemyManager {
         e.hitFlash -= clampedDt;
         if (e.hitFlash <= 0) {
           e.hitFlash = 0;
-          if (rec.rig) {
+          if (rec.rig && e.kind !== 'hinox' && e.kind !== 'guardian') {
             this.setHitFlash(rec.rig, false);
           }
         }
+      }
+      if (e.kind === 'hinox' && e.hitFlash > 0) {
+        maxHinoxFlash = Math.max(maxHinoxFlash, Math.min(1, e.hitFlash / 0.08));
+      } else if (e.kind === 'guardian' && e.hitFlash > 0) {
+        maxGuardianFlash = Math.max(maxGuardianFlash, Math.min(1, e.hitFlash / 0.08));
       }
 
       const toPlayerX = playerPos.x - e.pos.x;
@@ -1361,6 +1390,10 @@ export class EnemyManager implements IEnemyManager {
       }
     }
 
+    // Commit smooth boss shader hit-flash uniforms (retains ~35% mottled hide / bronze verdigris shading)
+    this.res.hinoxHitFlashUniform.value = maxHinoxFlash;
+    this.res.guardianHitFlashUniform.value = maxGuardianFlash;
+
     // 3. Update pooled Wizzrobe orb projectiles -> push to InstancedEnemyRenderer
     this.updateProjectiles(clampedDt, elapsed, playerPos, playerRadius, callbacks);
 
@@ -1377,7 +1410,7 @@ export class EnemyManager implements IEnemyManager {
 
     const e = rec.instance;
     const animT = elapsed + rec.animPhase;
-    const flash = rec.dying ? 1.0 : e.hitFlash > 0 ? Math.min(1, e.hitFlash / 0.025) : 0.0;
+    const flash = rec.dying ? 0.82 : e.hitFlash > 0 ? Math.min(1, e.hitFlash / 0.075) : 0.0;
 
     let extraAnim: number;
     if (e.kind === 'wizzrobe') {
@@ -1938,8 +1971,8 @@ export class EnemyManager implements IEnemyManager {
         rec,
         TMP_EYE,
         rec.laserTarget,
-        0.055 + p * 0.04,
-        0.84,
+        0.105 + p * 0.055,
+        0.88,
         p > 0.65 ? COLOR_BEAM_WARN_HDR : COLOR_BEAM_TRACK_HDR,
         p * 0.78,
         elapsed,
@@ -1963,7 +1996,7 @@ export class EnemyManager implements IEnemyManager {
         rec,
         TMP_EYE,
         rec.laserTarget,
-        0.115,
+        0.175,
         0.96,
         flash ? COLOR_CRIMSON_HDR : COLOR_BEAM_WARN_HDR,
         0.78 + lockP * 0.22,
@@ -1987,7 +2020,7 @@ export class EnemyManager implements IEnemyManager {
       return 0.0;
     }
 
-    // laser_firing: blazing HDR cyan-white laser beam burst
+    // laser_firing: blazing 4-tier HDR cyan-white double-helix plasma beam burst
     rec.guardianTimer += dt;
     const fade = 1 - Math.min(1, rec.guardianTimer / LASER_FIRE_DUR);
     if (rec.rig?.guardianGlowMat) {
@@ -1998,7 +2031,7 @@ export class EnemyManager implements IEnemyManager {
       rec,
       TMP_EYE,
       rec.laserTarget,
-      0.46 * fade + 0.09,
+      0.62 * fade + 0.14,
       fade,
       TMP_COLOR,
       1.0,
@@ -2060,8 +2093,20 @@ export class EnemyManager implements IEnemyManager {
       slot.beamMesh.scale.set(radius, len, radius);
       TMP_DIR.divideScalar(len);
       slot.beamMesh.quaternion.setFromUnitVectors(UP_AXIS, TMP_DIR);
-      slot.beamMat.color.copy(beamColor);
-      slot.beamMat.opacity = opacity;
+      const u = slot.beamMat.uniforms;
+      u.uTime.value = elapsed;
+      u.uOpacity.value = opacity;
+      u.uBeamColor.value.copy(beamColor);
+      u.uCoreColor.value.copy(
+        rec.guardianState === 'laser_firing' ? COLOR_WHITE_HDR : COLOR_BEAM_CORE_WARN,
+      );
+      u.uBeamLength.value = len;
+      u.uFireMode.value =
+        rec.guardianState === 'laser_firing'
+          ? 1.0
+          : rec.guardianState === 'laser_locked'
+            ? 0.55
+            : 0.15;
     }
 
     const blastR = rec.guardianState === 'laser_firing' ? 2.95 : 2.65;
