@@ -438,17 +438,17 @@ export class HeroAnimator {
     p.leftHand.z = -0.08;
 
     p.rightShoulder.z = -0.04 - breath1 * 0.022;
-    p.rightUpperArm.x = 0.14 + breath1 * 0.02;
-    p.rightUpperArm.z = -0.22 - breath1 * 0.018;
-    p.rightForearm.x = -0.44 + breath2 * 0.03;
-    p.rightHand.y = 0.08;
-    p.swordMount.x = Math.PI * 0.54;
-    p.swordMount.z = -0.14;
+    p.rightUpperArm.x = 0.06 + breath1 * 0.02;
+    p.rightUpperArm.z = -0.26 - breath1 * 0.018;
+    p.rightForearm.x = -0.52 + breath2 * 0.03;
+    p.rightHand.y = 0.09;
+    p.swordMount.x = Math.PI * 0.48;
+    p.swordMount.z = -0.18;
 
     // Warm friendly expression & gentle eye glances
     p.face.mouth = 'neutral';
-    p.face.eyeLookX = Math.sin(elapsed * 0.78) * 0.35;
-    p.face.eyeLookY = Math.sin(elapsed * 0.45) * 0.12;
+    p.face.eyeLookX = Math.sin(elapsed * 0.78) * 0.14;
+    p.face.eyeLookY = Math.sin(elapsed * 0.45) * 0.08;
     p.face.browHeight = 0.001;
     p.swordGlow = 0.28 + Math.sin(elapsed * 2.2) * 0.08;
 

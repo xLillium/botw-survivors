@@ -10,11 +10,27 @@ import type {
 import {
   conformDiscToTerrain,
   createDangerTelegraphMaterial,
+  createEtchedPulseDomeMaterial,
+  createGuardianReticleMaterial,
+  createSeismicCrackMaterial,
   createSharedEnemyResources,
   createTerrainConformingDisc,
   type SharedEnemyResources,
   type TerrainConformingDisc,
 } from './EnemyMaterials';
+import type { DepthSharedUniforms } from '../vfx/VfxAtlas';
+import type { VfxLightPool } from '../vfx/VfxLightPool';
+
+export interface EnemyVfxOptions {
+  depthUniforms?: DepthSharedUniforms;
+  lightPool?: VfxLightPool;
+  onShockwave?: (
+    worldPos: THREE.Vector3,
+    strength?: number,
+    duration?: number,
+  ) => void;
+  onHeatHaze?: (worldPos: THREE.Vector3, strength?: number, duration?: number) => void;
+}
 import {
   createEnemyRig,
   ENEMY_BASE_STATS,
@@ -182,6 +198,27 @@ interface ShockwaveRing {
   age: number;
   maxAge: number;
   maxRadius: number;
+}
+
+interface PulseDomeSlot {
+  active: boolean;
+  mesh: THREE.Mesh;
+  mat: THREE.ShaderMaterial;
+  centerX: number;
+  centerY: number;
+  centerZ: number;
+  age: number;
+  maxAge: number;
+  maxRadius: number;
+}
+
+interface CrackDecalSlot {
+  active: boolean;
+  disc: TerrainConformingDisc;
+  mesh: THREE.Mesh;
+  mat: THREE.ShaderMaterial;
+  age: number;
+  maxAge: number;
 }
 
 const CELL_SIZE = 2.4;
@@ -403,6 +440,11 @@ export class EnemyManager implements IEnemyManager {
   private bossDiscPool: BossDiscSlot[] = [];
   private bossLanePool: BossLaneSlot[] = [];
   private bossLaserPool: BossLaserSlot[] = [];
+  private pulseDomePool: PulseDomeSlot[] = [];
+  private crackDecalPool: CrackDecalSlot[] = [];
+  private pulseDomeGeo!: THREE.SphereGeometry;
+  private readonly vfxGroup = new THREE.Group();
+  private readonly vfxOptions: EnemyVfxOptions;
 
   // Reused spatial hash grid & bucket pool for zero-alloc O(N) separation
   private spatialGrid = new Map<number, EnemyRecord[]>();
@@ -423,15 +465,20 @@ export class EnemyManager implements IEnemyManager {
     scene: THREE.Scene,
     getGroundHeight: (x: number, z: number) => number,
     getObstacles?: () => readonly WorldObstacle[],
+    vfxOptions: EnemyVfxOptions = {},
   ) {
     this.scene = scene;
     this.getGroundHeight = getGroundHeight;
     this.getObstacles = getObstacles;
+    this.vfxOptions = vfxOptions;
+    this.vfxGroup.name = 'EnemyVFXGroup';
+    this.scene.add(this.vfxGroup);
     this.res = createSharedEnemyResources();
     this.instanced = new InstancedEnemyRenderer(scene, this.res);
 
     // Cylinder of height 1 aligned along +Y so we orient Guardian laser from eye to target cleanly
     this.laserBeamGeo = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
+    this.pulseDomeGeo = new THREE.SphereGeometry(1, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.56);
 
     const defaultMesh = this.instanced.getBodyMesh('chuchuBlue');
 
@@ -528,7 +575,7 @@ export class EnemyManager implements IEnemyManager {
       mesh.renderOrder = 3;
       mesh.frustumCulled = false;
       mesh.visible = false;
-      this.scene.add(mesh);
+      this.vfxGroup.add(mesh);
       this.bossDiscPool.push({ inUse: false, disc, mesh, mat });
     }
 
@@ -539,7 +586,7 @@ export class EnemyManager implements IEnemyManager {
       mesh.renderOrder = 3;
       mesh.frustumCulled = false;
       mesh.visible = false;
-      this.scene.add(mesh);
+      this.vfxGroup.add(mesh);
       this.bossLanePool.push({ inUse: false, lane, mesh, mat });
     }
 
@@ -555,19 +602,15 @@ export class EnemyManager implements IEnemyManager {
       const beamMesh = new THREE.Mesh(this.laserBeamGeo, beamMat);
       beamMesh.frustumCulled = false;
       beamMesh.visible = false;
-      this.scene.add(beamMesh);
+      this.vfxGroup.add(beamMesh);
 
       const reticleDisc = createTerrainConformingDisc(28, 5, 0.0);
-      const reticleMat = createDangerTelegraphMaterial({
-        outerColor: 0xff5a00,
-        fillColor: 0xff7a00,
-        chargeColor: 0xffaa22,
-      });
+      const reticleMat = createGuardianReticleMaterial();
       const reticleMesh = new THREE.Mesh(reticleDisc.geometry, reticleMat);
       reticleMesh.renderOrder = 3;
       reticleMesh.frustumCulled = false;
       reticleMesh.visible = false;
-      this.scene.add(reticleMesh);
+      this.vfxGroup.add(reticleMesh);
 
       this.bossLaserPool.push({
         inUse: false,
@@ -595,7 +638,7 @@ export class EnemyManager implements IEnemyManager {
       mesh.renderOrder = 4;
       mesh.frustumCulled = false;
       mesh.visible = false;
-      this.scene.add(mesh);
+      this.vfxGroup.add(mesh);
       this.shockwavePool.push({
         active: false,
         disc,
@@ -608,6 +651,46 @@ export class EnemyManager implements IEnemyManager {
         maxRadius: 4,
       });
     }
+
+    for (let i = 0; i < 2; i++) {
+      const mat = createEtchedPulseDomeMaterial(vfxOptions.depthUniforms);
+      const mesh = new THREE.Mesh(this.pulseDomeGeo, mat);
+      mesh.renderOrder = 4;
+      mesh.frustumCulled = false;
+      mesh.visible = false;
+      this.vfxGroup.add(mesh);
+      this.pulseDomePool.push({
+        active: false,
+        mesh,
+        mat,
+        centerX: 0,
+        centerY: 0,
+        centerZ: 0,
+        age: 0,
+        maxAge: 0.56,
+        maxRadius: 8.6,
+      });
+
+      const crackDisc = createTerrainConformingDisc(32, 6, 0.0);
+      const crackMat = createSeismicCrackMaterial();
+      const crackMesh = new THREE.Mesh(crackDisc.geometry, crackMat);
+      crackMesh.renderOrder = 2;
+      crackMesh.frustumCulled = false;
+      crackMesh.visible = false;
+      this.vfxGroup.add(crackMesh);
+      this.crackDecalPool.push({
+        active: false,
+        disc: crackDisc,
+        mesh: crackMesh,
+        mat: crackMat,
+        age: 0,
+        maxAge: 1.65,
+      });
+    }
+  }
+
+  public getVfxGroup(): THREE.Group {
+    return this.vfxGroup;
   }
 
   private createBlankRecord(placeholderMesh: THREE.Object3D): EnemyRecord {
@@ -978,6 +1061,14 @@ export class EnemyManager implements IEnemyManager {
       this.bossLaserPool[i].inUse = false;
       this.bossLaserPool[i].beamMesh.visible = false;
       this.bossLaserPool[i].reticleMesh.visible = false;
+    }
+    for (let i = 0; i < this.pulseDomePool.length; i++) {
+      this.pulseDomePool[i].active = false;
+      this.pulseDomePool[i].mesh.visible = false;
+    }
+    for (let i = 0; i < this.crackDecalPool.length; i++) {
+      this.crackDecalPool[i].active = false;
+      this.crackDecalPool[i].mesh.visible = false;
     }
 
     this.instanced.clearAll();
@@ -1595,6 +1686,12 @@ export class EnemyManager implements IEnemyManager {
 
         this.spawnShockwave(rec.instance.pos, SLAM_RADIUS, 0xff5a00, 0.48);
         this.spawnShockwave(rec.instance.pos, SLAM_RADIUS * 0.72, 0xffaa22, 0.34);
+        this.spawnSeismicCrack(rec.instance.pos, SLAM_RADIUS * 0.92, 1.65);
+        this.vfxOptions.lightPool?.spawnFlash(
+          rec.instance.pos.x, rec.instance.pos.y + 1.2, rec.instance.pos.z,
+          0xff8830, 15, 16, 0.36,
+        );
+        this.vfxOptions.onShockwave?.(rec.instance.pos, 0.92, 0.40);
         callbacks.onCameraShake?.(0.62);
 
         const dx = playerPos.x - rec.instance.pos.x;
@@ -1794,9 +1891,15 @@ export class EnemyManager implements IEnemyManager {
         rec.guardianNextAttack = 'laser';
         rec.attackCooldown = 3.9;
 
-        // Pulsing dual plasma shockwave blast (fiery outer + cyan core pulse)
+        // Pulsing dual plasma shockwave blast + etched Sheikah energy dome + optical shockwave
         this.spawnShockwave(rec.instance.pos, PULSE_RADIUS, 0xff5a00, 0.5);
         this.spawnShockwave(rec.instance.pos, PULSE_RADIUS * 0.78, 0x30eeff, 0.36);
+        this.spawnPulseDome(rec.instance.pos, PULSE_RADIUS, 0x38e8ff, 0.56);
+        this.vfxOptions.lightPool?.spawnFlash(
+          rec.instance.pos.x, rec.instance.pos.y + 1.8, rec.instance.pos.z,
+          0x38e8ff, 18, 18, 0.45,
+        );
+        this.vfxOptions.onShockwave?.(rec.instance.pos, 1.05, 0.45);
         callbacks.onCameraShake?.(0.72);
 
         const dx = playerPos.x - rec.instance.pos.x;
@@ -1873,6 +1976,13 @@ export class EnemyManager implements IEnemyManager {
         callbacks.onCameraShake?.(0.72);
         this.spawnShockwave(rec.laserTarget, 3.8, 0x30eeff, 0.44);
         this.spawnShockwave(rec.laserTarget, 2.5, 0xffffff, 0.28);
+        this.spawnPulseDome(rec.laserTarget, 3.8, 0xff5a20, 0.44);
+        this.vfxOptions.lightPool?.spawnFlash(
+          rec.laserTarget.x, rec.laserTarget.y + 1.2, rec.laserTarget.z,
+          0xff5a20, 18, 17, 0.42,
+        );
+        this.vfxOptions.onShockwave?.(rec.laserTarget, 1.0, 0.42);
+        this.vfxOptions.onHeatHaze?.(rec.laserTarget, 1.0, 0.85);
       }
       return 0.0;
     }
@@ -2173,6 +2283,46 @@ export class EnemyManager implements IEnemyManager {
     slot.mesh.visible = true;
   }
 
+  private spawnPulseDome(center: THREE.Vector3, maxRadius: number, colorHex: number, maxAge = 0.56): void {
+    let slot = this.pulseDomePool[0];
+    for (let i = 0; i < this.pulseDomePool.length; i++) {
+      if (!this.pulseDomePool[i].active) {
+        slot = this.pulseDomePool[i];
+        break;
+      }
+    }
+    if (!slot) return;
+    slot.active = true;
+    slot.centerX = center.x;
+    slot.centerY = center.y;
+    slot.centerZ = center.z;
+    slot.age = 0;
+    slot.maxAge = maxAge;
+    slot.maxRadius = maxRadius;
+    slot.mat.uniforms.uColor.value.setHex(colorHex);
+    slot.mat.uniforms.uOpacity.value = 0.95;
+    slot.mesh.position.set(center.x, center.y - 0.15, center.z);
+    slot.mesh.scale.setScalar(0.8);
+    slot.mesh.visible = true;
+  }
+
+  private spawnSeismicCrack(center: THREE.Vector3, radius: number, maxAge = 1.65): void {
+    let slot = this.crackDecalPool[0];
+    for (let i = 0; i < this.crackDecalPool.length; i++) {
+      if (!this.crackDecalPool[i].active) {
+        slot = this.crackDecalPool[i];
+        break;
+      }
+    }
+    if (!slot) return;
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = maxAge;
+    conformDiscToTerrain(slot.disc, center.x, center.z, radius, this.getGroundHeight, 0.13);
+    slot.mat.uniforms.uOpacity.value = 1.0;
+    slot.mesh.visible = true;
+  }
+
   private updateVfx(dt: number): void {
     // 1. Update pooled feathered radial death puff rings & smoke cloud billboards (2 draw calls total!)
     const drag = Math.exp(-3.6 * dt);
@@ -2302,6 +2452,38 @@ export class EnemyManager implements IEnemyManager {
       conformDiscToTerrain(sw.disc, sw.centerX, sw.centerZ, r, this.getGroundHeight, 0.16);
       sw.mat.opacity = (1 - t) * 0.92;
     }
+
+    // 4. Pooled etched Sheikah energy pulse domes & Hinox seismic crack decals
+    for (let i = 0; i < this.pulseDomePool.length; i++) {
+      const pd = this.pulseDomePool[i];
+      if (!pd.active) continue;
+      pd.age += dt;
+      const t = pd.age / pd.maxAge;
+      if (t >= 1) {
+        pd.active = false;
+        pd.mesh.visible = false;
+        continue;
+      }
+      const easeOut = 1 - Math.pow(1 - t, 3);
+      const rad = 0.7 + easeOut * pd.maxRadius;
+      pd.mesh.scale.set(rad, rad * 0.72, rad);
+      pd.mat.uniforms.uTime.value = this.lastElapsed;
+      pd.mat.uniforms.uOpacity.value = (1 - t) * 0.95;
+    }
+
+    for (let i = 0; i < this.crackDecalPool.length; i++) {
+      const cd = this.crackDecalPool[i];
+      if (!cd.active) continue;
+      cd.age += dt;
+      const t = cd.age / cd.maxAge;
+      if (t >= 1) {
+        cd.active = false;
+        cd.mesh.visible = false;
+        continue;
+      }
+      cd.mat.uniforms.uTime.value = this.lastElapsed;
+      cd.mat.uniforms.uOpacity.value = Math.pow(Math.max(0.0001, 1 - t), 1.4);
+    }
   }
 
   private setHitFlash(rig: EnemyRig, active: boolean): void {
@@ -2402,6 +2584,24 @@ export class EnemyManager implements IEnemyManager {
       sw.mat.dispose();
     }
     this.shockwavePool.length = 0;
+
+    for (let i = 0; i < this.pulseDomePool.length; i++) {
+      const pd = this.pulseDomePool[i];
+      this.vfxGroup.remove(pd.mesh);
+      pd.mat.dispose();
+    }
+    this.pulseDomePool.length = 0;
+
+    for (let i = 0; i < this.crackDecalPool.length; i++) {
+      const cd = this.crackDecalPool[i];
+      this.vfxGroup.remove(cd.mesh);
+      cd.disc.geometry.dispose();
+      cd.mat.dispose();
+    }
+    this.crackDecalPool.length = 0;
+
+    this.scene.remove(this.vfxGroup);
+    this.pulseDomeGeo.dispose();
 
     this.recordPool.length = 0;
     this.projectilePool.length = 0;

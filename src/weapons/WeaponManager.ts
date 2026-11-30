@@ -13,7 +13,7 @@ import {
   type WeaponUpdateCallbacks,
 } from '../types';
 import { getWeaponSpec, type WeaponLevelSpec } from './WeaponDefinitions';
-import { WeaponVFX, getWeaponTier, type WeaponTier } from './WeaponVFX';
+import { WeaponVFX, getWeaponTier, type WeaponTier, type WeaponVfxOptions } from './WeaponVFX';
 import { rng, rngInt } from '../utils/rng';
 
 interface WeaponRuntime {
@@ -114,6 +114,7 @@ interface BombProj {
   evolved: boolean;
   tier: WeaponTier;
   chainCount: number;
+  suctionTimer: number;
 }
 
 interface DelayedExplosion {
@@ -264,9 +265,16 @@ export class WeaponManager implements IWeaponManager {
     color: undefined,
   };
 
-  constructor(scene: THREE.Scene, getGroundHeight: (x: number, z: number) => number) {
+  private readonly vfxOptions: WeaponVfxOptions;
+
+  constructor(
+    scene: THREE.Scene,
+    getGroundHeight: (x: number, z: number) => number,
+    options: WeaponVfxOptions = {},
+  ) {
     this.getGroundHeight = getGroundHeight;
-    this.vfx = new WeaponVFX(scene);
+    this.vfxOptions = options;
+    this.vfx = new WeaponVFX(scene, options);
 
     // Pre-allocate weapon runtime map + cached HUD slot/stat objects
     for (let i = 0; i < ALL_WEAPON_IDS.length; i++) {
@@ -349,7 +357,7 @@ export class WeaponManager implements IWeaponManager {
         rotX: 0, rotY: 0, runeYaw: 0, pulseRot: 0,
         age: 0, flightTime: 0.4, primeTime: 0.25, arcHeight: 4,
         blastRadius: 3.4, damage: 40, knockback: 11, critChance: 0.12,
-        evolved: false, tier: 1, chainCount: 0,
+        evolved: false, tier: 1, chainCount: 0, suctionTimer: 0,
       });
     }
     for (let i = 0; i < MAX_DELAYED_EXPLOSIONS; i++) {
@@ -389,6 +397,10 @@ export class WeaponManager implements IWeaponManager {
       rt.totalDamage = 0;
       rt.order = 999;
     }
+  }
+
+  public getVfxRootGroup(): THREE.Group {
+    return this.vfx.vfxRootGroup;
   }
 
   public setWeaponLevel(id: WeaponId, level: number, evolved = false): void {
@@ -693,6 +705,9 @@ export class WeaponManager implements IWeaponManager {
 
     if (p.isSpin) {
       this.vfx.spawnSwordSlash(player.pos, aimAngle, p.reach, p.evolved, true, false, p.tier);
+      if (p.evolved) {
+        this.vfxOptions.onImpactFrame?.(player.pos, 1, 0x38e8ff, 0xffe45c, 0.55, 0.055, aimAngle);
+      }
       const isCrit = rng() < p.critChance + 0.12;
       const dmg = p.baseDmg * (isCrit ? 1.75 : 1.0);
       const hits = enemies.damageArea(player.pos, p.reach, dmg, p.knockback * 1.25, isCrit);
@@ -1083,6 +1098,7 @@ export class WeaponManager implements IWeaponManager {
       slot.evolved = rt.evolved;
       slot.tier = tier;
       slot.chainCount = spec.chainCount ?? 0;
+      slot.suctionTimer = 0;
     }
   }
 
@@ -1143,6 +1159,14 @@ export class WeaponManager implements IWeaponManager {
         const ps = (0.75 + p * 1.45) * (0.55 + accelFlash * 0.85);
         const pulseOp = Math.min(1, 0.45 + accelFlash * 0.55);
         const inward = b.blastRadius * Math.max(0.12, 1.04 - p * 0.92);
+
+        if (p > 0.55) {
+          b.suctionTimer -= dt;
+          if (b.suctionTimer <= 0) {
+            b.suctionTimer = 0.06;
+            this.vfx.spawnBombPrimeSuction(b.curPos, b.blastRadius, b.tier);
+          }
+        }
 
         this.vfx.submitBomb(
           b.tier,
@@ -1419,6 +1443,9 @@ export class WeaponManager implements IWeaponManager {
       if (s.playAudio) {
         callbacks.onWeaponSfx('lightning');
         callbacks.onCameraShake(s.evolved ? 0.28 : 0.16);
+        if (s.evolved) {
+          this.vfxOptions.onImpactFrame?.(s.strikePos, 2, 0x9b5de5, 0xffe860, 0.52, 0.05);
+        }
       }
 
       this.vfx.spawnLightningBolt(s.strikePos, s.strikeRadius, s.evolved, s.tier);

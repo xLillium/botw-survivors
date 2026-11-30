@@ -1,7 +1,36 @@
 import * as THREE from 'three';
 import { rngRange } from '../utils/rng';
+import {
+  createDepthSharedUniforms,
+  DEPTH_FADE_GLSL,
+  FLOWMAP_ADVECT_GLSL,
+  getSharedVfxAtlas,
+  SHEIKAH_SDF_GLSL,
+  type DepthSharedUniforms,
+} from '../vfx/VfxAtlas';
+import type { VfxLightPool } from '../vfx/VfxLightPool';
 
 export type WeaponTier = 1 | 2 | 3;
+
+export interface WeaponVfxOptions {
+  depthUniforms?: DepthSharedUniforms;
+  lightPool?: VfxLightPool;
+  onShockwave?: (
+    worldPos: THREE.Vector3,
+    strength?: number,
+    duration?: number,
+  ) => void;
+  onHeatHaze?: (worldPos: THREE.Vector3, strength?: number, duration?: number) => void;
+  onImpactFrame?: (
+    worldPos: THREE.Vector3,
+    mode: 0 | 1 | 2,
+    tintHex: number,
+    rimHex: number,
+    strength?: number,
+    duration?: number,
+    dirAngle?: number,
+  ) => void;
+}
 
 export function getWeaponTier(level: number, evolved: boolean): WeaponTier {
   if (evolved) return 3;
@@ -109,6 +138,124 @@ const INSTANCED_BILLBOARD_FRAG = /* glsl */ `
   }
 `;
 
+const INSTANCED_SMOKE_FRAG = /* glsl */ `
+  uniform sampler2D uMap;
+  ${DEPTH_FADE_GLSL}
+  varying vec2 vUv;
+  varying vec4 vColorAlpha;
+  void main() {
+    vec4 tex = texture2D(uMap, vUv);
+    float alphaBase = smoothstep(0.14, 0.42, tex.a) * vColorAlpha.a;
+    float depthSoft = smoothstep(0.0, 0.78, getSceneDepthDiff());
+    float a = clamp(alphaBase * depthSoft, 0.0, 0.92);
+    if (a < 0.01) discard;
+
+    // 2-step cel puff lighting + crisp dark indigo ink rim on outermost contour
+    float litStep = smoothstep(0.36, 0.56, tex.r + tex.g * 0.12);
+    float inkRim = 1.0 - smoothstep(0.15, 0.25, tex.a);
+    vec3 shadowCol = vColorAlpha.rgb * vec3(0.56, 0.58, 0.72);
+    vec3 litCol = vColorAlpha.rgb * vec3(1.06, 1.04, 1.00);
+    vec3 celCol = mix(shadowCol, litCol, litStep);
+    vec3 col = mix(celCol, vec3(0.05, 0.06, 0.13), inkRim * 0.58);
+    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(1.5)), a);
+  }
+`;
+
+const ETERNAL_DOME_VERT = /* glsl */ `
+  attribute vec4 aColorAlpha;
+  varying vec2 vUv;
+  varying vec4 vColorAlpha;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+  void main() {
+    vUv = uv;
+    vColorAlpha = aColorAlpha;
+    vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+    vViewPos = -mvPos.xyz;
+    vNormalView = normalize(normalMatrix * mat3(instanceMatrix) * normal + vec3(1e-5));
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const ETERNAL_DOME_FRAG = /* glsl */ `
+  uniform sampler2D uNoiseTex;
+  uniform sampler2D uFlowTex;
+  uniform float uTime;
+  ${DEPTH_FADE_GLSL}
+  ${FLOWMAP_ADVECT_GLSL}
+  varying vec2 vUv;
+  varying vec4 vColorAlpha;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+
+  void main() {
+    vec3 V = normalize(vViewPos + vec3(1e-5));
+    vec3 N = normalize(vNormalView + vec3(1e-5));
+    float fresnel = pow(max(0.0001, 1.0 - abs(dot(N, V))), 1.9);
+
+    vec4 adv = sampleAdvectedNoise(
+      uNoiseTex, uFlowTex,
+      vUv * vec2(3.2, 2.2) + vec2(uTime * 0.16, -uTime * 0.22),
+      vUv * 1.6,
+      uTime * 1.4,
+      0.16
+    );
+    float caustic = smoothstep(0.52, 0.90, adv.a);
+    float depthDiff = getSceneDepthDiff();
+    float groundSeam = 1.0 - smoothstep(0.0, 0.85, depthDiff);
+
+    vec3 baseCol = vColorAlpha.rgb * (0.18 + adv.r * 0.28);
+    vec3 rimCol = vColorAlpha.rgb * 1.35 + vec3(0.28, 0.48, 0.58);
+    vec3 col = baseCol + rimCol * (fresnel * 0.85 + caustic * 0.68 + groundSeam * 0.78);
+    col = clamp(col, vec3(0.0), vec3(3.1));
+
+    float alpha = (0.09 + fresnel * 0.54 + caustic * 0.26 + groundSeam * 0.34) * clamp(vColorAlpha.a, 0.0, 1.0);
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.86));
+  }
+`;
+
+const ORBITER_SDF_VERT = /* glsl */ `
+  attribute vec4 aColorAlpha;
+  varying vec2 vUv;
+  varying vec4 vColorAlpha;
+  void main() {
+    vUv = uv;
+    vColorAlpha = aColorAlpha;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  }
+`;
+
+const ORBITER_SDF_FRAG = /* glsl */ `
+  uniform float uTime;
+  ${SHEIKAH_SDF_GLSL}
+  varying vec2 vUv;
+  varying vec4 vColorAlpha;
+
+  void main() {
+    vec2 p = vUv * 2.0 - 1.0;
+    float r = length(p);
+    float dHex = sdPolygon(p, 0.76, 6.0);
+    if (dHex > 0.06) discard;
+
+    float dInnerHex = sdPolygon(p, 0.52, 6.0);
+    float outerRim = glowLine(dHex, 13.0);
+    float innerRim = glowLine(dInnerHex, 15.0);
+    float ring1 = glowLine(r - 0.34, 18.0);
+    float coreDot = smoothstep(0.18, 0.04, r);
+    // Concentric Sheikah teardrop lash ticks
+    float eyeTop = glowLine(length(p - vec2(0.0, 0.24)) - 0.055, 22.0);
+    float pulse = 0.85 + 0.15 * sin(uTime * 5.0 + p.y * 4.0);
+
+    float lineEnergy = clamp(outerRim + innerRim * 0.85 + ring1 * 0.9 + eyeTop * 0.8 + coreDot * 1.1, 0.0, 1.8);
+    vec3 fillCol = vec3(0.06, 0.14, 0.18) * 0.45;
+    vec3 col = fillCol + vColorAlpha.rgb * (lineEnergy * pulse);
+    float alpha = clamp((0.34 + lineEnergy * 0.66) * smoothstep(0.04, -0.02, dHex) * vColorAlpha.a, 0.0, 0.96);
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.4)), alpha);
+  }
+`;
+
 const INSTANCED_COLOR_ALPHA_VERT = /* glsl */ `
   attribute vec4 aColorAlpha;
   varying vec4 vColorAlpha;
@@ -176,6 +323,8 @@ const INSTANCED_SLASH_ARC_VERT = /* glsl */ `
 
 const INSTANCED_SLASH_ARC_FRAG = /* glsl */ `
   uniform sampler2D uNoiseTex;
+  uniform sampler2D uFlowTex;
+  ${FLOWMAP_ADVECT_GLSL}
   varying vec2 vUv;
   varying vec3 vFillColor;
   varying vec3 vEdgeColor;
@@ -185,23 +334,26 @@ const INSTANCED_SLASH_ARC_FRAG = /* glsl */ `
   void main() {
     float uProgress = vParams.x;
     float uOpacity = vParams.y;
-    float tipFade = smoothstep(0.0, 0.16, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
-    vec2 streakUv = vec2(vUv.x * 1.8 - uProgress * 1.4, vUv.y * 1.3);
-    vec4 n = texture2D(uNoiseTex, streakUv);
+    float tipFade = smoothstep(0.0, 0.15, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
+    vec2 streakUv = vec2(vUv.x * 1.9 - uProgress * 1.5, vUv.y * 1.35);
+    vec4 n = sampleAdvectedNoise(uNoiseTex, uFlowTex, streakUv, vec2(vUv.x * 1.2, vUv.y), uProgress * 2.2, 0.09);
 
-    float dissolveMask = smoothstep(uProgress * 0.65 - 0.15, uProgress * 0.65 + 0.35, vUv.x * 0.72 + n.g * 0.45);
-    float innerWash = smoothstep(0.02, 0.68, vUv.y) * (0.14 + 0.12 * n.g);
-    float outerEdge = smoothstep(0.74, 0.94, vUv.y);
+    float dissolveMask = smoothstep(uProgress * 0.62 - 0.16, uProgress * 0.62 + 0.34, vUv.x * 0.72 + n.g * 0.45);
+    float inkBand = 1.0 - smoothstep(0.10, 0.24, vUv.y);
+    float innerWash = smoothstep(0.05, 0.68, vUv.y) * (0.20 + 0.16 * n.g);
+    float outerEdge = smoothstep(0.72, 0.93, vUv.y);
     float hotRim = smoothstep(0.88, 0.99, vUv.y);
-    float streakHighlight = smoothstep(0.58, 0.92, n.g) * smoothstep(0.35, 0.85, vUv.y);
+    float streakHighlight = smoothstep(0.54, 0.90, n.b) * smoothstep(0.32, 0.88, vUv.y);
 
-    vec3 col = mix(vFillColor, vEdgeColor, clamp(outerEdge + streakHighlight * 0.45, 0.0, 1.0));
-    col = mix(col, vCoreColor, hotRim * 0.75);
-    col += vCoreColor * (0.35 * hotRim * (0.65 + 0.35 * n.b));
+    // 3-value ink-capped cel ramp (deep indigo trailing border -> color fill -> blazing HDR core)
+    vec3 col = mix(vFillColor, vEdgeColor, clamp(outerEdge + streakHighlight * 0.50, 0.0, 1.0));
+    col = mix(col, vCoreColor, hotRim * 0.80);
+    col += vCoreColor * (0.38 * hotRim * (0.65 + 0.35 * n.b));
+    col = mix(col, vec3(0.04, 0.06, 0.14), inkBand * 0.65 * (1.0 - outerEdge));
     col = clamp(col, vec3(0.0), vec3(3.5));
 
-    float alpha = (innerWash + outerEdge * 0.78 + streakHighlight * 0.24) * tipFade * mix(0.35, 1.0, dissolveMask) * clamp(uOpacity, 0.0, 1.0);
-    alpha = clamp(alpha, 0.0, 0.94);
+    float alpha = (innerWash + inkBand * 0.34 + outerEdge * 0.82 + streakHighlight * 0.26) * tipFade * mix(0.38, 1.0, dissolveMask) * clamp(uOpacity, 0.0, 1.0);
+    alpha = clamp(alpha, 0.0, 0.95);
     if (alpha < 0.01) discard;
 
     gl_FragColor = vec4(col, alpha);
@@ -284,6 +436,9 @@ const INSTANCED_VORTEX_VERT = /* glsl */ `
 
 const INSTANCED_VORTEX_FRAG = /* glsl */ `
   uniform sampler2D uNoiseTex;
+  uniform sampler2D uFlowTex;
+  ${DEPTH_FADE_GLSL}
+  ${FLOWMAP_ADVECT_GLSL}
   varying vec2 vUv;
   varying vec3 vBaseColor;
   varying vec3 vCrestColor;
@@ -297,19 +452,22 @@ const INSTANCED_VORTEX_FRAG = /* glsl */ `
     float crossEdge = sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265);
     float crossShape = pow(max(0.0001, crossEdge), 1.35);
 
-    vec2 uv1 = vec2(vUv.x * 2.6 - uTime * uSpeed, vUv.y * 1.1);
-    vec2 uv2 = vec2(vUv.x * 4.2 - uTime * (uSpeed * 1.45), vUv.y * 1.6 + 0.37);
-    vec4 n1 = texture2D(uNoiseTex, uv1);
+    vec2 uv1 = vec2(vUv.x * 2.6 - uTime * uSpeed, vUv.y * 1.15);
+    vec2 uv2 = vec2(vUv.x * 4.4 - uTime * (uSpeed * 1.45), vUv.y * 1.65 + 0.37);
+    vec4 n1 = sampleAdvectedNoise(uNoiseTex, uFlowTex, uv1, vec2(vUv.x * 1.4, vUv.y), uTime * 1.1, 0.10);
     vec4 n2 = texture2D(uNoiseTex, uv2);
 
-    float streaks = smoothstep(0.22, 0.86, n1.g * 0.65 + n2.g * 0.35);
-    float brightSpine = smoothstep(0.62, 0.96, crossEdge) * smoothstep(0.45, 0.92, n1.g);
+    float streaks = smoothstep(0.20, 0.84, n1.g * 0.62 + n2.b * 0.38);
+    float brightSpine = smoothstep(0.60, 0.96, crossEdge) * smoothstep(0.42, 0.90, n1.g);
+    float depthDiff = getSceneDepthDiff();
+    float groundCollar = (1.0 - smoothstep(0.0, 0.55, depthDiff)) * 0.45;
+    float depthSoft = smoothstep(0.0, 0.32, depthDiff);
 
-    vec3 col = mix(vBaseColor, vCrestColor, clamp(brightSpine * 0.85 + streaks * 0.3, 0.0, 1.0));
+    vec3 col = mix(vBaseColor, vCrestColor, clamp(brightSpine * 0.85 + streaks * 0.34 + groundCollar, 0.0, 1.0));
     col = clamp(col, vec3(0.0), vec3(3.5));
 
-    float alpha = (0.18 + streaks * 0.52 + brightSpine * 0.28) * crossShape * endFade * clamp(uOpacity, 0.0, 1.0);
-    alpha = clamp(alpha, 0.0, 0.82);
+    float alpha = (0.18 + streaks * 0.52 + brightSpine * 0.30) * crossShape * endFade * mix(0.65, 1.0, depthSoft) * clamp(uOpacity, 0.0, 1.0);
+    alpha = clamp(alpha, 0.0, 0.86);
     if (alpha < 0.01) discard;
 
     gl_FragColor = vec4(col, alpha);
@@ -345,17 +503,19 @@ const BATCHED_RIBBON_TRAIL_FRAG = /* glsl */ `
     float uOpacity = vParams.y;
     float alongFade = pow(max(0.0001, vUv.x), 1.35) * (1.0 - smoothstep(0.92, 1.0, vUv.x));
     float centerDist = abs(vUv.y * 2.0 - 1.0);
-    float widthShape = 1.0 - smoothstep(0.12, 1.0, centerDist);
+    float widthShape = 1.0 - smoothstep(0.14, 1.0, centerDist);
     float coreLine = 1.0 - smoothstep(0.0, 0.34, centerDist);
+    float inkBorder = smoothstep(0.62, 0.90, centerDist) * (1.0 - smoothstep(0.90, 1.0, centerDist));
 
     vec4 n = texture2D(uNoiseTex, vec2(vUv.x * 2.4 - uTime * 2.6, vUv.y));
-    float streaks = 0.55 + 0.45 * n.g;
+    float streaks = 0.56 + 0.44 * n.g;
 
-    vec3 col = mix(vEdgeColor, vCoreColor, clamp(coreLine * 0.82 + n.b * 0.2, 0.0, 1.0));
+    vec3 col = mix(vEdgeColor, vCoreColor, clamp(coreLine * 0.85 + n.b * 0.24, 0.0, 1.0));
+    col = mix(col, vec3(0.04, 0.06, 0.14), inkBorder * 0.55);
     col = clamp(col, vec3(0.0), vec3(3.5));
 
-    float alpha = alongFade * widthShape * streaks * clamp(uOpacity, 0.0, 1.0);
-    alpha = clamp(alpha, 0.0, 0.88);
+    float alpha = alongFade * (widthShape + inkBorder * 0.25) * streaks * clamp(uOpacity, 0.0, 1.0);
+    alpha = clamp(alpha, 0.0, 0.90);
     if (alpha < 0.01) discard;
 
     gl_FragColor = vec4(col, alpha);
@@ -363,196 +523,8 @@ const BATCHED_RIBBON_TRAIL_FRAG = /* glsl */ `
 `;
 
 // ============================================================================
-// PROCEDURAL CANVAS TEXTURE GENERATORS (Baked ONCE at init, deterministic hash)
+// PROCEDURAL RUNE TEXTURE GENERATOR (Smoke/Star/Noise/Flowmap live in VfxAtlas)
 // ============================================================================
-
-function hash2D(ix: number, iy: number, px: number, py: number): number {
-  const x = ((ix % px) + px) % px;
-  const y = ((iy % py) + py) % py;
-  let h = (x * 374761393 + y * 668265263) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-}
-
-function periodicValueNoise(u: number, v: number, px: number, py: number): number {
-  const gx = u * px;
-  const gy = v * py;
-  const ix = Math.floor(gx);
-  const iy = Math.floor(gy);
-  const fx = gx - ix;
-  const fy = gy - iy;
-  const sx = fx * fx * (3 - 2 * fx);
-  const sy = fy * fy * (3 - 2 * fy);
-
-  const a = hash2D(ix, iy, px, py);
-  const b = hash2D(ix + 1, iy, px, py);
-  const c = hash2D(ix, iy + 1, px, py);
-  const d = hash2D(ix + 1, iy + 1, px, py);
-
-  return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
-}
-
-function periodicFbm(u: number, v: number, basePx: number, basePy: number, octaves: number): number {
-  let sum = 0;
-  let amp = 0.5;
-  let norm = 0;
-  let px = basePx;
-  let py = basePy;
-  for (let o = 0; o < octaves; o++) {
-    sum += periodicValueNoise(u, v, px, py) * amp;
-    norm += amp;
-    amp *= 0.5;
-    px *= 2;
-    py *= 2;
-  }
-  return sum / Math.max(0.0001, norm);
-}
-
-/** Soft feathered multi-lobe BotW painterly smoke/cloud puff texture (128x128). */
-function createSmokePuffTexture(): THREE.CanvasTexture {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const img = ctx.createImageData(size, size);
-    const data = img.data;
-
-    const lobes = [
-      { cx: 0.0, cy: -0.06, rad: 0.46, w: 1.0 },
-      { cx: -0.22, cy: 0.06, rad: 0.34, w: 0.82 },
-      { cx: 0.23, cy: 0.05, rad: 0.33, w: 0.80 },
-      { cx: -0.10, cy: -0.22, rad: 0.30, w: 0.78 },
-      { cx: 0.14, cy: -0.18, rad: 0.28, w: 0.72 },
-    ];
-
-    for (let y = 0; y < size; y++) {
-      const ny = (y / (size - 1)) * 2 - 1;
-      for (let x = 0; x < size; x++) {
-        const nx = (x / (size - 1)) * 2 - 1;
-        const radial = Math.hypot(nx, ny);
-
-        let puff = 0;
-        for (let l = 0; l < lobes.length; l++) {
-          const lb = lobes[l];
-          const d = Math.hypot(nx - lb.cx, ny - lb.cy) / lb.rad;
-          const g = Math.exp(-d * d * 2.15) * lb.w;
-          if (g > puff) puff = g;
-          else puff += g * 0.22;
-        }
-
-        const n = periodicFbm(x / size, y / size, 4, 4, 3);
-        const edgeFade = Math.max(0, 1 - Math.max(0, (radial - 0.38) / 0.60));
-        const smoothEdge = edgeFade * edgeFade * (3 - 2 * edgeFade);
-        const alpha = Math.max(0, Math.min(1, (puff * (0.76 + 0.34 * n) - 0.10) * smoothEdge * 1.15));
-
-        const topLight = Math.max(0, Math.min(1, 0.72 - ny * 0.28 + (n - 0.5) * 0.18));
-        const shadeR = Math.round((0.80 + 0.20 * topLight) * 255);
-        const shadeG = Math.round((0.78 + 0.22 * topLight) * 255);
-        const shadeB = Math.round((0.82 + 0.18 * topLight) * 255);
-
-        const idx = (y * size + x) * 4;
-        data[idx] = shadeR;
-        data[idx + 1] = shadeG;
-        data[idx + 2] = shadeB;
-        data[idx + 3] = Math.round(alpha * 255);
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/** Crisp BotW 4+4 star-glint & impact spark texture (128x128). */
-function createStarGlintTexture(): THREE.CanvasTexture {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const img = ctx.createImageData(size, size);
-    const data = img.data;
-    const invSqrt2 = Math.SQRT1_2;
-
-    for (let y = 0; y < size; y++) {
-      const ny = (y / (size - 1)) * 2 - 1;
-      for (let x = 0; x < size; x++) {
-        const nx = (x / (size - 1)) * 2 - 1;
-        const r = Math.hypot(nx, ny);
-        const ax = Math.abs(nx);
-        const ay = Math.abs(ny);
-
-        const core = Math.exp(-r * r * 24.0);
-        const halo = Math.exp(-r * r * 4.5) * 0.42;
-        const spikeH = Math.exp(-ay * 18.0 - ax * 2.8);
-        const spikeV = Math.exp(-ax * 18.0 - ay * 2.8);
-
-        const dx = Math.abs((nx + ny) * invSqrt2);
-        const dy = Math.abs((nx - ny) * invSqrt2);
-        const diagA = Math.exp(-dy * 24.0 - dx * 5.4) * 0.48;
-        const diagB = Math.exp(-dx * 24.0 - dy * 5.4) * 0.48;
-
-        const borderFade = Math.max(0, 1 - Math.max(0, (r - 0.72) / 0.28));
-        const val = Math.min(1, (core + halo + (spikeH + spikeV) * 0.92 + diagA + diagB) * borderFade);
-
-        const idx = (y * size + x) * 4;
-        data[idx] = 255;
-        data[idx + 1] = 255;
-        data[idx + 2] = 255;
-        data[idx + 3] = Math.round(val * 255);
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/** Seamless tileable 3-channel energy erosion, streak, and filament texture (256x256). */
-function createEnergyNoiseTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const img = ctx.createImageData(size, size);
-    const data = img.data;
-    for (let y = 0; y < size; y++) {
-      const v = y / size;
-      for (let x = 0; x < size; x++) {
-        const u = x / size;
-        const warpU = u + (periodicFbm(u, v, 4, 4, 2) - 0.5) * 0.14;
-        const warpV = v + (periodicFbm(u + 0.37, v + 0.61, 4, 4, 2) - 0.5) * 0.14;
-        const organic = periodicFbm(warpU, warpV, 6, 6, 3);
-        const streak = periodicFbm(u, v, 3, 12, 3);
-        const ridgeRaw = periodicFbm(u, v, 8, 8, 3);
-        const ridge = Math.max(0, 1 - Math.abs(ridgeRaw * 2 - 1) * 2.1);
-
-        const idx = (y * size + x) * 4;
-        data[idx] = Math.round(Math.max(0, Math.min(1, organic)) * 255);
-        data[idx + 1] = Math.round(Math.max(0, Math.min(1, streak)) * 255);
-        data[idx + 2] = Math.round(Math.max(0, Math.min(1, ridge)) * 255);
-        data[idx + 3] = 255;
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.needsUpdate = true;
-  return tex;
-}
 
 /** Crisp BotW Sheikah concentric rune seal / strike reticle / scorch texture (256x256). */
 function createSheikahRuneTexture(): THREE.CanvasTexture {
@@ -912,13 +884,22 @@ interface TransientLeaf {
 
 export class WeaponVFX {
   private readonly scene: THREE.Scene;
+  public readonly vfxRootGroup = new THREE.Group();
+  private readonly lightPool?: VfxLightPool;
+  private readonly onShockwave?: WeaponVfxOptions['onShockwave'];
+  private readonly onHeatHaze?: WeaponVfxOptions['onHeatHaze'];
+  private readonly depthUniforms: DepthSharedUniforms;
+  private readonly timeUniform = { value: 0 };
+  private elapsed = 0;
+
   private readonly ownedGeos: THREE.BufferGeometry[] = [];
   private readonly ownedMats: THREE.Material[] = [];
 
-  // Shared procedural VFX textures (baked ONCE at init, disposed in dispose())
-  public readonly smokePuffTex: THREE.CanvasTexture;
-  public readonly starGlintTex: THREE.CanvasTexture;
-  public readonly energyNoiseTex: THREE.CanvasTexture;
+  // Shared procedural VFX textures (atlas textures live in VfxAtlas and are disposed by Game)
+  public readonly smokePuffTex: THREE.Texture;
+  public readonly starGlintTex: THREE.Texture;
+  public readonly energyNoiseTex: THREE.Texture;
+  public readonly flowmapTex: THREE.Texture;
   public readonly sheikahRuneTex: THREE.CanvasTexture;
 
   // InstancedMesh pools for ALL transient VFX & active projectiles
@@ -1010,9 +991,12 @@ export class WeaponVFX {
   private readonly orbiterT1Mesh: THREE.InstancedMesh;
   private readonly orbiterT2Mesh: THREE.InstancedMesh;
   private readonly guardianT3Mesh: THREE.InstancedMesh;
+  private readonly orbiterSdfFaceMesh: THREE.InstancedMesh;
+  private readonly orbiterSdfColorAttr: THREE.InstancedBufferAttribute;
   private orbiterT1Count = 0;
   private orbiterT2Count = 0;
   private guardianT3Count = 0;
+  private orbiterSdfFrameCount = 0;
 
   private readonly whirlwindOuterMesh: THREE.InstancedMesh;
   private readonly wwOuterBaseAttr: THREE.InstancedBufferAttribute;
@@ -1075,28 +1059,36 @@ export class WeaponVFX {
   private readonly colTrailEdgeT3 = createHdrColor(0xffe060, 1.85);
   private readonly colTrailCoreT3 = createHdrColor(0x7effd8, 2.25);
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, options: WeaponVfxOptions = {}) {
     this.scene = scene;
+    this.vfxRootGroup.name = 'WeaponVFXGroup';
+    this.scene.add(this.vfxRootGroup);
+    this.lightPool = options.lightPool;
+    this.onShockwave = options.onShockwave;
+    this.onHeatHaze = options.onHeatHaze;
+    this.depthUniforms = options.depthUniforms ?? createDepthSharedUniforms();
 
-    // 1. Bake shared procedural VFX textures ONCE
-    this.smokePuffTex = createSmokePuffTexture();
-    this.starGlintTex = createStarGlintTexture();
-    this.energyNoiseTex = createEnergyNoiseTexture();
+    // 1. Acquire shared procedural VFX atlas ONCE + rune stencil
+    const atlas = getSharedVfxAtlas();
+    this.smokePuffTex = atlas.smokePuff;
+    this.starGlintTex = atlas.starGlint;
+    this.energyNoiseTex = atlas.noise;
+    this.flowmapTex = atlas.flowmap;
     this.sheikahRuneTex = createSheikahRuneTexture();
 
     // 2. Build base procedural geometries ONCE (disposed after baking merged meshes if temporary)
-    const slashArcGeo = createCrescentRibbonGeometry(1.0, 0.44, Math.PI * 0.90, 24);
-    const spinRingGeo = createCrescentRibbonGeometry(1.0, 0.62, Math.PI * 1.98, 36);
-    const waveBladeGeo = createCrescentRibbonGeometry(1.0, 0.52, Math.PI * 0.74, 20);
-    const waveRimGeo = createCrescentRibbonGeometry(1.04, 0.85, Math.PI * 0.74, 20);
-    const orbiterTrailGeo = createCrescentRibbonGeometry(1.0, 0.74, Math.PI * 0.46, 14);
+    const slashArcGeo = createCrescentRibbonGeometry(1.0, 0.46, Math.PI * 0.94, 26);
+    const spinRingGeo = createCrescentRibbonGeometry(1.0, 0.64, Math.PI * 1.98, 36);
+    const waveBladeGeo = createCrescentRibbonGeometry(1.0, 0.54, Math.PI * 0.78, 22);
+    const waveRimGeo = createCrescentRibbonGeometry(1.04, 0.86, Math.PI * 0.78, 22);
+    const orbiterTrailGeo = createCrescentRibbonGeometry(1.0, 0.74, Math.PI * 0.48, 14);
 
-    const boomerangWingGeo = createBoomerangWingGeometry(1.0, 0.24, 0.08);
-    const boomerangTrimGeo = createBoomerangWingGeometry(1.06, 0.10, 0.095);
-    const chakramGeo = createChakramGeometry(1.12, 0.74, 6);
+    const boomerangWingGeo = createBoomerangWingGeometry(0.84, 0.18, 0.058);
+    const boomerangTrimGeo = createBoomerangWingGeometry(0.89, 0.075, 0.072);
+    const chakramGeo = createChakramGeometry(0.54, 0.39, 6);
 
-    const bombCoreGeo = new THREE.IcosahedronGeometry(0.46, 1);
-    const bombCageGeo = createFacetedBombCageGeometry(0.58);
+    const bombCoreGeo = new THREE.IcosahedronGeometry(0.42, 1);
+    const bombCageGeo = createFacetedBombCageGeometry(0.52);
 
     const sheikahPrismGeo = createSheikahPrismGeometry();
     const guardianTurretGeo = createGuardianTurretGeometry();
@@ -1165,17 +1157,21 @@ export class WeaponVFX {
         new THREE.ShaderMaterial({
           uniforms: {
             uMap: { value: this.smokePuffTex },
-            uMaxHdr: { value: 1.0 },
+            tDepth: this.depthUniforms.tDepth,
+            uResolution: this.depthUniforms.uResolution,
+            uCameraNear: this.depthUniforms.uCameraNear,
+            uCameraFar: this.depthUniforms.uCameraFar,
+            uHasDepth: this.depthUniforms.uHasDepth,
           },
           vertexShader: INSTANCED_BILLBOARD_VERT,
-          fragmentShader: INSTANCED_BILLBOARD_FRAG,
+          fragmentShader: INSTANCED_SMOKE_FRAG,
           transparent: true,
           depthWrite: false,
           blending: THREE.NormalBlending,
           toneMapped: false,
         }),
       );
-      this.smokeMesh = this.createInstanced(geo, mat, MAX_SMOKES, 5);
+      this.smokeMesh = this.createInstanced(geo, mat, MAX_SMOKES, 5, true);
     }
 
     // 3c. Flying Angular HDR Shards (bomb shards + hit-spark shards, 1 draw call)
@@ -1327,9 +1323,18 @@ export class WeaponVFX {
       plasmaGeo.setAttribute('aColorAlpha', this.plasmaDomeColorAttr);
       const plasmaMat = this.trackMat(
         new THREE.ShaderMaterial({
-          uniforms: { uMaxHdr: { value: 3.5 } },
-          vertexShader: INSTANCED_COLOR_ALPHA_VERT,
-          fragmentShader: INSTANCED_COLOR_ALPHA_FRAG,
+          uniforms: {
+            uNoiseTex: { value: this.energyNoiseTex },
+            uFlowTex: { value: this.flowmapTex },
+            uTime: this.timeUniform,
+            tDepth: this.depthUniforms.tDepth,
+            uResolution: this.depthUniforms.uResolution,
+            uCameraNear: this.depthUniforms.uCameraNear,
+            uCameraFar: this.depthUniforms.uCameraFar,
+            uHasDepth: this.depthUniforms.uHasDepth,
+          },
+          vertexShader: ETERNAL_DOME_VERT,
+          fragmentShader: ETERNAL_DOME_FRAG,
           transparent: true,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -1337,7 +1342,7 @@ export class WeaponVFX {
           toneMapped: false,
         }),
       );
-      this.plasmaDomeMesh = this.createInstanced(plasmaGeo, plasmaMat, MAX_CORES, 4);
+      this.plasmaDomeMesh = this.createInstanced(plasmaGeo, plasmaMat, MAX_CORES, 4, true);
     }
 
     // 3i. Instanced Slash Arcs, Spin Rings, and Orbiter Trails (3 draw calls max)
@@ -1358,7 +1363,10 @@ export class WeaponVFX {
         geo.setAttribute('aParams', paramsAttr);
         const mat = this.trackMat(
           new THREE.ShaderMaterial({
-            uniforms: { uNoiseTex: { value: this.energyNoiseTex } },
+            uniforms: {
+              uNoiseTex: { value: this.energyNoiseTex },
+              uFlowTex: { value: this.flowmapTex },
+            },
             vertexShader: INSTANCED_SLASH_ARC_VERT,
             fragmentShader: INSTANCED_SLASH_ARC_FRAG,
             transparent: true,
@@ -1367,7 +1375,7 @@ export class WeaponVFX {
             toneMapped: false,
           }),
         );
-        const mesh = this.createInstanced(geo, mat, cap, 4);
+        const mesh = this.createInstanced(geo, mat, cap, 4, true);
         return { mesh, fillAttr, edgeAttr, coreAttr, paramsAttr };
       };
 
@@ -1467,48 +1475,51 @@ export class WeaponVFX {
 
     // 4b. Boomerang T1, Boomerang T2, Chakram T3 (1 draw call for active tier!)
     {
-      const cBody = new THREE.Color(0x1e4a52);
-      const cEdge = new THREE.Color(0x42e092);
-      const cRune = createHdrColor(0x46eaff, 1.85);
-      const cChakram = createHdrColor(0x5effc8, 1.75);
-      const cWhite = createHdrColor(0xeefbff, 2.05);
-      const cGold = createHdrColor(0xffdc4d, 1.75);
+      const cBody = new THREE.Color(0x1b424c);
+      const cEdge = new THREE.Color(0x3bd48a);
+      const cRune = createHdrColor(0x3ee2ff, 1.45);
+      const cChakram = new THREE.Color(0x183c48);
+      const cChakramEdge = createHdrColor(0x4cf0d0, 1.15);
+      const cWhite = createHdrColor(0xeefbff, 1.55);
+      const cGold = createHdrColor(0xf4c244, 1.15);
 
       const t1Geo = this.trackGeo(
         mergeVertexColorParts([
           { geo: boomerangWingGeo, color: cBody },
           { geo: boomerangTrimGeo, color: cEdge, pos: [0, 0.015, 0] },
-          { geo: octaBase, color: cRune, pos: [0, 0.05, 0.22], scale: [0.22, 0.10, 0.22] },
+          { geo: octaBase, color: cRune, pos: [0, 0.05, 0.20], scale: [0.18, 0.09, 0.18] },
         ]),
       );
-      this.boomerangT1Mesh = this.createInstanced(t1Geo, solidVertColorMat, MAX_BOOMERANGS, 0);
+      this.boomerangT1Mesh = this.createInstanced(t1Geo, solidVertColorMat, MAX_BOOMERANGS, 0, false);
 
       const t2Geo = this.trackGeo(
         mergeVertexColorParts([
           { geo: boomerangWingGeo, color: cBody },
           { geo: boomerangTrimGeo, color: cEdge, pos: [0, 0.015, 0] },
-          { geo: octaBase, color: cRune, pos: [0, 0.05, 0.22], scale: [0.22, 0.10, 0.22] },
+          { geo: octaBase, color: cRune, pos: [0, 0.05, 0.20], scale: [0.18, 0.09, 0.18] },
           { geo: boomerangTrimGeo, color: cRune, pos: [0, 0.04, 0], scale: [1.04, 1.18, 1.04] },
         ]),
       );
-      this.boomerangT2Mesh = this.createInstanced(t2Geo, solidVertColorMat, MAX_BOOMERANGS, 0);
+      this.boomerangT2Mesh = this.createInstanced(t2Geo, solidVertColorMat, MAX_BOOMERANGS, 0, false);
 
       const chakramParts: MergePartSpec[] = [
         { geo: chakramGeo, color: cChakram },
-        { geo: octaBase, color: cGold, scale: [0.30, 0.18, 0.30] },
+        { geo: chakramGeo, color: cChakramEdge, pos: [0, 0.014, 0], scale: [1.05, 0.65, 1.05] },
+        { geo: chakramGeo, color: cGold, pos: [0, 0.025, 0], scale: [0.68, 0.85, 0.68] },
+        { geo: octaBase, color: cGold, scale: [0.22, 0.14, 0.22] },
       ];
       for (let i = 0; i < 3; i++) {
         const a = (i / 3) * Math.PI * 2;
         chakramParts.push({
           geo: ritoFeatherGeo,
           color: cWhite,
-          pos: [Math.cos(a) * 1.48, 0.06, Math.sin(a) * 1.48],
+          pos: [Math.cos(a) * 0.70, 0.04, Math.sin(a) * 0.70],
           rot: [0, -a + Math.PI * 0.5, 0],
-          scale: [0.42, 0.42, 0.56],
+          scale: [0.24, 0.24, 0.34],
         });
       }
       const t3Geo = this.trackGeo(mergeVertexColorParts(chakramParts));
-      this.chakramT3Mesh = this.createInstanced(t3Geo, solidVertColorMat, MAX_BOOMERANGS, 0);
+      this.chakramT3Mesh = this.createInstanced(t3Geo, solidVertColorMat, MAX_BOOMERANGS, 0, false);
     }
 
     // 4c. Batched Dynamic Boomerang Ribbon Trail BufferGeometry (1 draw call for all 20 trails!)
@@ -1572,7 +1583,7 @@ export class WeaponVFX {
       this.boomerangTrailMesh.frustumCulled = false;
       this.boomerangTrailMesh.visible = false;
       this.boomerangTrailMesh.renderOrder = 3;
-      this.scene.add(this.boomerangTrailMesh);
+      this.vfxRootGroup.add(this.boomerangTrailMesh);
     }
 
     // 4d. Sheikah Bombs T1, T2, T3 (1 draw call for active tier!)
@@ -1585,14 +1596,14 @@ export class WeaponVFX {
       const cGold = createHdrColor(0xffdc4d, 1.75);
 
       const buildBombGeo = (tier: WeaponTier): THREE.BufferGeometry => {
-        const cs = tier === 3 ? 1.22 : tier === 2 ? 1.08 : 1.0;
+        const cs = tier === 3 ? 0.90 : tier === 2 ? 0.78 : 0.72;
         const parts: MergePartSpec[] = [
           { geo: bombCoreGeo, color: tier === 3 ? cShellEvo : cShell, scale: [cs, cs, cs] },
           { geo: bombCageGeo, color: tier === 3 ? cCageOrange : cCageCyan, scale: [cs, cs, cs] },
           {
             geo: octaBase,
             color: tier === 3 ? cGold : cWhite,
-            pos: [0, 0.56 * cs, 0],
+            pos: [0, 0.54 * cs, 0],
             scale: [0.14 * cs, 0.22 * cs, 0.14 * cs],
           },
         ];
@@ -1607,14 +1618,14 @@ export class WeaponVFX {
         return this.trackGeo(mergeVertexColorParts(parts));
       };
 
-      this.bombT1Mesh = this.createInstanced(buildBombGeo(1), solidVertColorMat, MAX_BOMBS, 0);
-      this.bombT2Mesh = this.createInstanced(buildBombGeo(2), solidVertColorMat, MAX_BOMBS, 0);
-      this.bombT3Mesh = this.createInstanced(buildBombGeo(3), solidVertColorMat, MAX_BOMBS, 0);
+      this.bombT1Mesh = this.createInstanced(buildBombGeo(1), solidVertColorMat, MAX_BOMBS, 0, false);
+      this.bombT2Mesh = this.createInstanced(buildBombGeo(2), solidVertColorMat, MAX_BOMBS, 0, false);
+      this.bombT3Mesh = this.createInstanced(buildBombGeo(3), solidVertColorMat, MAX_BOMBS, 0, false);
     }
 
     // 4e. Spirit Orbiters T1, T2 & Guardian Sentinels T3 (1 draw call for active tier!)
     {
-      const cStone = new THREE.Color(0x263842);
+      const cStone = new THREE.Color(0x1f303a);
       const cTrim = createHdrColor(0xffd447, 1.68);
       const cAccent = createHdrColor(0xff822e, 1.95);
       const cWhite = createHdrColor(0xeefbff, 2.05);
@@ -1622,14 +1633,33 @@ export class WeaponVFX {
       const buildPrismGeo = (boost: number): THREE.BufferGeometry =>
         this.trackGeo(
           mergeVertexColorParts([
-            { geo: sheikahPrismGeo, color: createHdrColor(0x2ec8f0, boost), alpha: 0.86, scale: [0.46, 0.62, 0.28] },
-            { geo: sheikahPrismGeo, color: cStone, alpha: 1.0, scale: [0.32, 0.44, 0.34] },
-            { geo: octaBase, color: cTrim, alpha: 1.0, pos: [0, 0.44, 0], scale: [0.14, 0.20, 0.14] },
+            { geo: sheikahPrismGeo, color: createHdrColor(0x28d4ff, boost), alpha: 0.92, scale: [0.56, 0.66, 0.24] },
+            { geo: sheikahPrismGeo, color: cStone, alpha: 1.0, scale: [0.44, 0.52, 0.30] },
+            { geo: octaBase, color: cTrim, alpha: 1.0, pos: [0, 0.48, 0], scale: [0.13, 0.19, 0.13] },
           ]),
         );
 
-      this.orbiterT1Mesh = this.createInstanced(buildPrismGeo(1.20), orbiterPrismMat, MAX_ORBITERS, 0);
-      this.orbiterT2Mesh = this.createInstanced(buildPrismGeo(1.45), orbiterPrismMat, MAX_ORBITERS, 0);
+      this.orbiterT1Mesh = this.createInstanced(buildPrismGeo(1.22), orbiterPrismMat, MAX_ORBITERS, 0, false);
+      this.orbiterT2Mesh = this.createInstanced(buildPrismGeo(1.48), orbiterPrismMat, MAX_ORBITERS, 0, false);
+
+      // Luminous SDF Sheikah Eye/Mandala ward-shield faceplate layered in front of Aegis prism
+      const sdfGeo = this.trackGeo(billboardQuadBase.clone());
+      this.orbiterSdfColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_ORBITERS * 4), 4);
+      this.orbiterSdfColorAttr.setUsage(THREE.DynamicDrawUsage);
+      sdfGeo.setAttribute('aColorAlpha', this.orbiterSdfColorAttr);
+      const sdfMat = this.trackMat(
+        new THREE.ShaderMaterial({
+          uniforms: { uTime: this.timeUniform },
+          vertexShader: ORBITER_SDF_VERT,
+          fragmentShader: ORBITER_SDF_FRAG,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          toneMapped: false,
+        }),
+      );
+      this.orbiterSdfFaceMesh = this.createInstanced(sdfGeo, sdfMat, MAX_ORBITERS, 5, true);
 
       const guardGeo = this.trackGeo(
         mergeVertexColorParts([
@@ -1638,7 +1668,7 @@ export class WeaponVFX {
           { geo: octaBase, color: cWhite, pos: [0, 0.08, 0.34], scale: [0.18, 0.18, 0.22] },
         ]),
       );
-      this.guardianT3Mesh = this.createInstanced(guardGeo, solidVertColorMat, MAX_ORBITERS, 0);
+      this.guardianT3Mesh = this.createInstanced(guardGeo, solidVertColorMat, MAX_ORBITERS, 0, false);
     }
 
     // 4f. Whirlwind Helical Vortex Ribbons (outer + inner = 2 draw calls for ALL active cyclones!)
@@ -1656,7 +1686,15 @@ export class WeaponVFX {
         tracked.setAttribute('aParams', paramsAttr);
         const mat = this.trackMat(
           new THREE.ShaderMaterial({
-            uniforms: { uNoiseTex: { value: this.energyNoiseTex } },
+            uniforms: {
+              uNoiseTex: { value: this.energyNoiseTex },
+              uFlowTex: { value: this.flowmapTex },
+              tDepth: this.depthUniforms.tDepth,
+              uResolution: this.depthUniforms.uResolution,
+              uCameraNear: this.depthUniforms.uCameraNear,
+              uCameraFar: this.depthUniforms.uCameraFar,
+              uHasDepth: this.depthUniforms.uHasDepth,
+            },
             vertexShader: INSTANCED_VORTEX_VERT,
             fragmentShader: INSTANCED_VORTEX_FRAG,
             transparent: true,
@@ -1665,7 +1703,7 @@ export class WeaponVFX {
             toneMapped: false,
           }),
         );
-        const mesh = this.createInstanced(tracked, mat, MAX_WHIRLWINDS, 4);
+        const mesh = this.createInstanced(tracked, mat, MAX_WHIRLWINDS, 4, true);
         return { mesh, baseAttr, crestAttr, paramsAttr };
       };
 
@@ -1699,7 +1737,7 @@ export class WeaponVFX {
           toneMapped: false,
         }),
       );
-      this.leafMesh = this.createInstanced(lGeo, lMat, MAX_LEAVES, 0);
+      this.leafMesh = this.createInstanced(lGeo, lMat, MAX_LEAVES, 0, false);
 
       const fGeo = this.trackGeo(ritoFeatherGeo);
       this.featherColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_FEATHERS * 4), 4);
@@ -1716,7 +1754,7 @@ export class WeaponVFX {
           toneMapped: false,
         }),
       );
-      this.featherMesh = this.createInstanced(fGeo, fMat, MAX_FEATHERS, 0);
+      this.featherMesh = this.createInstanced(fGeo, fMat, MAX_FEATHERS, 0, false);
     }
 
     // Dispose temporary source geometries already baked/cloned into instanced pools
@@ -1841,6 +1879,7 @@ export class WeaponVFX {
     mat: THREE.Material,
     capacity: number,
     renderOrder: number,
+    inVfxGroup = true,
   ): THREE.InstancedMesh {
     const mesh = new THREE.InstancedMesh(geo, mat, capacity);
     mesh.count = 0;
@@ -1850,7 +1889,11 @@ export class WeaponVFX {
     mesh.receiveShadow = false;
     if (renderOrder > 0) mesh.renderOrder = renderOrder;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.scene.add(mesh);
+    if (inVfxGroup) {
+      this.vfxRootGroup.add(mesh);
+    } else {
+      this.scene.add(mesh);
+    }
     return mesh;
   }
 
@@ -1874,6 +1917,7 @@ export class WeaponVFX {
     this.orbiterT1Count = 0;
     this.orbiterT2Count = 0;
     this.guardianT3Count = 0;
+    this.orbiterSdfFrameCount = 0;
     this.wwOuterCount = 0;
     this.wwInnerCount = 0;
     this.leafFrameCount = 0;
@@ -1890,9 +1934,10 @@ export class WeaponVFX {
   }
 
   public submitBoomerang(tier: WeaponTier, pos: THREE.Vector3, yaw: number, scale: number): void {
+    const meshScale = tier === 3 ? Math.min(1.42, scale * 0.62) : Math.min(1.28, scale * 0.86);
     TMP_EULER.set(0, yaw, 0);
     TMP_QUAT.setFromEuler(TMP_EULER);
-    TMP_SCALE.set(scale, scale, scale);
+    TMP_SCALE.set(meshScale, meshScale, meshScale);
     TMP_MAT4.compose(pos, TMP_QUAT, TMP_SCALE);
 
     if (tier === 1) {
@@ -1905,21 +1950,21 @@ export class WeaponVFX {
       }
       // Tier 2 glowing cyan spin halo via shared thinRingMesh
       this.pushThinRing(
-        pos.x, pos.y, pos.z, 0, 1.06 * scale,
-        this.colCyanGlow.r, this.colCyanGlow.g, this.colCyanGlow.b, 0.82,
+        pos.x, pos.y, pos.z, 0, 0.92 * scale,
+        this.colCyanGlow.r, this.colCyanGlow.g, this.colCyanGlow.b, 0.58,
       );
     } else {
       if (this.chakramT3Count < MAX_BOOMERANGS) {
         this.chakramT3Mesh.setMatrixAt(this.chakramT3Count++, TMP_MAT4);
       }
-      // Tier 3 blazing gold halo & inner cyan rune ring via shared thinRingMesh
+      // Tier 3 crisp gold halo & inner cyan rune ring via shared thinRingMesh
       this.pushThinRing(
-        pos.x, pos.y + 0.02 * scale, pos.z, 0, 1.36 * scale,
-        this.colChakramGold.r, this.colChakramGold.g, this.colChakramGold.b, 0.72,
+        pos.x, pos.y + 0.02, pos.z, 0, 0.96 * scale,
+        this.colChakramGold.r, this.colChakramGold.g, this.colChakramGold.b, 0.48,
       );
       this.pushThinRing(
-        pos.x, pos.y + 0.04 * scale, pos.z, 0, 0.72 * scale,
-        this.colCyanGlow.r, this.colCyanGlow.g, this.colCyanGlow.b, 0.82,
+        pos.x, pos.y + 0.04, pos.z, 0, 0.56 * scale,
+        this.colCyanGlow.r, this.colCyanGlow.g, this.colCyanGlow.b, 0.58,
       );
     }
   }
@@ -2022,7 +2067,7 @@ export class WeaponVFX {
     }
 
     // Glowing equator energy band around bomb
-    const coreScale = tier === 3 ? 1.22 : tier === 2 ? 1.08 : 1.0;
+    const coreScale = tier === 3 ? 0.90 : tier === 2 ? 0.78 : 0.72;
     const bandCol = tier === 3 ? this.colOrangeGlow : this.colCyanGlow;
     if (this.thinRingFrameCount < MAX_THIN_RINGS) {
       const idx = this.thinRingFrameCount++;
@@ -2070,8 +2115,26 @@ export class WeaponVFX {
 
     if (tier === 1) {
       if (this.orbiterT1Count < MAX_ORBITERS) this.orbiterT1Mesh.setMatrixAt(this.orbiterT1Count++, TMP_MAT4);
+      if (this.orbiterSdfFrameCount < MAX_ORBITERS) {
+        const sIdx = this.orbiterSdfFrameCount++;
+        TMP_POS2.set(x + Math.sin(yaw) * 0.16 * scale, y, z + Math.cos(yaw) * 0.16 * scale);
+        TMP_SCALE.set(0.86 * scale, 0.86 * scale, 0.86 * scale);
+        TMP_MAT4.compose(TMP_POS2, TMP_QUAT, TMP_SCALE);
+        this.orbiterSdfFaceMesh.setMatrixAt(sIdx, TMP_MAT4);
+        const sc = setHdrRgb(0x3ce8ff, 1.55);
+        this.orbiterSdfColorAttr.setXYZW(sIdx, sc.r, sc.g, sc.b, 0.88);
+      }
     } else if (tier === 2) {
       if (this.orbiterT2Count < MAX_ORBITERS) this.orbiterT2Mesh.setMatrixAt(this.orbiterT2Count++, TMP_MAT4);
+      if (this.orbiterSdfFrameCount < MAX_ORBITERS) {
+        const sIdx = this.orbiterSdfFrameCount++;
+        TMP_POS2.set(x + Math.sin(yaw) * 0.18 * scale, y, z + Math.cos(yaw) * 0.18 * scale);
+        TMP_SCALE.set(0.96 * scale, 0.96 * scale, 0.96 * scale);
+        TMP_MAT4.compose(TMP_POS2, TMP_QUAT, TMP_SCALE);
+        this.orbiterSdfFaceMesh.setMatrixAt(sIdx, TMP_MAT4);
+        const sc = setHdrRgb(0x6af4ff, 1.90);
+        this.orbiterSdfColorAttr.setXYZW(sIdx, sc.r, sc.g, sc.b, 0.95);
+      }
       // Tier 2 rotating vertical cyan Sheikah rune halo
       const rc = setHdrRgb(0x4cf0ff, 1.85);
       this.pushRuneDecal(x, y, z, Math.PI * 0.5, yaw + runeHaloYaw, 0.56 * scale, rc.r, rc.g, rc.b, 0.82);
@@ -2345,6 +2408,31 @@ export class WeaponVFX {
       m.rot = 0; m.rotSpeed = 0;
       m.mode = 0;
     }
+
+    // Ground-skimming wind dust wisps whipped up along the swept blade arc
+    const dustCount = isSpin ? 5 : 3;
+    const dustColor = tier === 3 ? 0xe8d9b8 : 0xbdd6d4;
+    TMP_COLOR.setHex(dustColor);
+    for (let i = 0; i < dustCount; i++) {
+      const frac = dustCount > 1 ? i / (dustCount - 1) - 0.5 : 0;
+      const a = angle + frac * span * 0.9;
+      const r = radius * rngRange(0.76, 1.04);
+      const sm = this.allocSmoke();
+      sm.age = 0; sm.maxAge = 0.42; sm.delay = 0;
+      sm.x = origin.x + Math.sin(a) * r;
+      sm.y = origin.y + 0.16;
+      sm.z = origin.z + Math.cos(a) * r;
+      sm.vx = Math.sin(a) * rngRange(1.4, 2.6);
+      sm.vy = rngRange(0.28, 0.72);
+      sm.vz = Math.cos(a) * rngRange(1.4, 2.6);
+      sm.dragXZ = 3.2; sm.dragY = 2.0; sm.liftY = 0.15;
+      sm.r = TMP_COLOR.r; sm.g = TMP_COLOR.g; sm.b = TMP_COLOR.b;
+      sm.peakOpacity = 0.38;
+      sm.startScale = 0.36; sm.endScale = 0.92;
+      sm.rot = rngRange(0, Math.PI * 2);
+      sm.rotSpeed = rngRange(-1.8, 1.8);
+      sm.fadeMode = 0;
+    }
   }
 
   // ===========================================================================
@@ -2398,12 +2486,47 @@ export class WeaponVFX {
   // 3. SHEIKAH BOMB / ANCIENT CORE DETONATION & AFTERMATH
   // ===========================================================================
 
+  public spawnBombPrimeSuction(center: THREE.Vector3, radius: number, tier: WeaponTier): void {
+    const col = setHdrRgb(tier === 3 ? 0xffb848 : 0x5ef4ff, 2.4);
+    for (let i = 0; i < 2; i++) {
+      const a = rngRange(0, Math.PI * 2);
+      const dist = radius * rngRange(0.65, 1.02);
+      const st = this.allocStar();
+      st.age = 0; st.maxAge = 0.22;
+      st.x = center.x + Math.cos(a) * dist;
+      st.y = center.y + rngRange(0.25, 0.75);
+      st.z = center.z + Math.sin(a) * dist;
+      const spd = dist / 0.22;
+      st.vx = -Math.cos(a) * spd;
+      st.vy = (center.y + 0.36 - st.y) / 0.22;
+      st.vz = -Math.sin(a) * spd;
+      st.dragY = 0;
+      st.r = col.r; st.g = col.g; st.b = col.b;
+      st.baseOpacity = 0.85;
+      st.scaleX0 = 0.42; st.scaleY0 = 0.16;
+      st.scaleX1 = 0.18; st.scaleY1 = 0.10;
+      st.rot = a; st.rotSpeed = 0;
+      st.mode = 2;
+    }
+  }
+
   public spawnBombExplosion(
     center: THREE.Vector3,
     radius: number,
     evolved: boolean,
     tier: WeaponTier = evolved ? 3 : 1,
   ): void {
+    this.lightPool?.spawnFlash(
+      center.x, center.y + 1.0, center.z,
+      tier === 3 ? 0xff7824 : 0x38e8ff,
+      tier === 3 ? 16 : 11,
+      tier === 3 ? 16 : 13,
+      0.36,
+    );
+    this.onShockwave?.(center, tier === 3 ? 0.95 : 0.62, 0.36);
+    if (tier === 3) {
+      this.onHeatHaze?.(center, 0.90, 0.75);
+    }
     // 1a. Blazing incandescent core sphere
     {
       const c = setHdrRgb(tier === 3 ? 0xfff6d2 : 0xe4ffff, tier === 3 ? 2.95 : 2.65);
@@ -2427,7 +2550,7 @@ export class WeaponVFX {
       pd.r0 = 0.45; pd.r1 = 0.45 + radius * 0.92;
       pd.ySquash = 0.76;
       pd.r = c.r; pd.g = c.g; pd.b = c.b;
-      pd.baseOpacity = 0.52; pd.fadeMult = 1.0;
+      pd.baseOpacity = 0.36; pd.fadeMult = 1.05;
     }
 
     // 1c. Impact star-glint cross flare
@@ -2717,11 +2840,11 @@ export class WeaponVFX {
       pillar.age = 0; pillar.maxAge = maxAge;
       pillar.x = targetPos.x; pillar.y = targetPos.y + 7.5; pillar.z = targetPos.z;
       pillar.qx = 0; pillar.qy = 0; pillar.qz = 0; pillar.qw = 1;
-      pillar.radius0 = radius * 0.28;
-      pillar.radius1 = radius * 0.50;
+      pillar.radius0 = radius * 0.14;
+      pillar.radius1 = radius * 0.25;
       pillar.length = 15.0;
       pillar.r = pc.r; pillar.g = pc.g; pillar.b = pc.b;
-      pillar.baseOpacity = 0.42; pillar.fadeMult = 1.25;
+      pillar.baseOpacity = 0.26; pillar.fadeMult = 1.35;
       pillar.flickerFreq = 0; pillar.flickerThresh = -2; pillar.flickerLow = 1;
     }
 
@@ -2739,7 +2862,22 @@ export class WeaponVFX {
     flare.rot = 0; flare.rotSpeed = 3.0;
     flare.mode = 4;
 
-    // Expanding electric crackle shockwave ring
+    // Expanding electric crackle shockwave ring + ground flash + scorch seal
+    this.lightPool?.spawnFlash(
+      targetPos.x, targetPos.y + 1.4, targetPos.z,
+      tier === 3 ? 0xc070ff : 0x70f0ff,
+      tier === 3 ? 17 : 12,
+      16,
+      0.32,
+    );
+    this.onShockwave?.(targetPos, tier === 3 ? 0.88 : 0.55, 0.32);
+
+    const scChar = this.allocCharDecal();
+    scChar.age = 0; scChar.maxAge = 0.95;
+    scChar.x = targetPos.x; scChar.y = targetPos.y + 0.11; scChar.z = targetPos.z;
+    scChar.scale = radius * 0.56;
+    scChar.baseOpacity = 0.40;
+
     this.emitShockwave(
       targetPos.x, targetPos.y + 0.16, targetPos.z, radius * 1.15, maxAge, 0,
       ringOuterHex, 2.05, ringCoreHex, 2.75, 0.94, 0.14, 2.2,
@@ -2939,6 +3077,49 @@ export class WeaponVFX {
       center.x, center.y + 0.16, center.z, radius * 1.08, 0.28, 0,
       0x3ce8c0, 1.75, 0xb8fff0, 2.25, 0.85, 0.14, 2.0,
     );
+    this.onShockwave?.(center, 0.42, 0.26);
+
+    // Radial wind-dust puffs
+    TMP_COLOR.setHex(0xc8f0dc);
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2 + rngRange(-0.2, 0.2);
+      const sm = this.allocSmoke();
+      sm.age = 0; sm.maxAge = 0.44; sm.delay = 0;
+      sm.x = center.x + Math.cos(a) * 0.35;
+      sm.y = center.y + 0.22;
+      sm.z = center.z + Math.sin(a) * 0.35;
+      sm.vx = Math.cos(a) * rngRange(2.4, 3.8);
+      sm.vy = rngRange(0.45, 0.95);
+      sm.vz = Math.sin(a) * rngRange(2.4, 3.8);
+      sm.dragXZ = 3.6; sm.dragY = 1.8; sm.liftY = 0.25;
+      sm.r = TMP_COLOR.r; sm.g = TMP_COLOR.g; sm.b = TMP_COLOR.b;
+      sm.peakOpacity = 0.42;
+      sm.startScale = 0.38; sm.endScale = 0.96;
+      sm.rot = rngRange(0, Math.PI * 2);
+      sm.rotSpeed = rngRange(-2.0, 2.0);
+      sm.fadeMode = 0;
+    }
+
+    // Crisp turquoise speed-streak glints
+    const col = setHdrRgb(0x6effdc, 2.1);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + rngRange(-0.18, 0.18);
+      const st = this.allocStar();
+      st.age = 0; st.maxAge = 0.28;
+      st.x = center.x + Math.cos(a) * 0.45;
+      st.y = center.y + 0.36;
+      st.z = center.z + Math.sin(a) * 0.45;
+      st.vx = Math.cos(a) * 4.2;
+      st.vy = rngRange(0.3, 0.8);
+      st.vz = Math.sin(a) * 4.2;
+      st.dragY = 0;
+      st.r = col.r; st.g = col.g; st.b = col.b;
+      st.baseOpacity = 0.92;
+      st.scaleX0 = 0.48; st.scaleY0 = 0.16;
+      st.scaleX1 = 0.20; st.scaleY1 = 0.08;
+      st.rot = a; st.rotSpeed = 0;
+      st.mode = 2;
+    }
   }
 
   // ===========================================================================
@@ -3125,6 +3306,9 @@ export class WeaponVFX {
   // ===========================================================================
 
   public update(dt: number): void {
+    this.elapsed += dt;
+    this.timeUniform.value = this.elapsed;
+
     // 1. Update transient star glints/motes/embers -> append to starMesh
     for (let i = 0; i < this.stars.length; i++) {
       const s = this.stars[i];
@@ -3270,8 +3454,9 @@ export class WeaponVFX {
         b.active = false;
         continue;
       }
+      const flickerT = Math.floor(b.age * 24.0) / Math.max(0.01, b.maxAge * 24.0);
       const flicker =
-        b.flickerFreq > 0 ? (Math.sin(t * b.flickerFreq) > b.flickerThresh ? 1.0 : b.flickerLow) : 1.0;
+        b.flickerFreq > 0 ? (Math.sin(flickerT * b.flickerFreq) > b.flickerThresh ? 1.0 : b.flickerLow) : 1.0;
       const rawFade = b.fadeMult < 0 ? 0.35 + t * 0.65 : Math.max(0, 1 - t * b.fadeMult);
       const alpha = rawFade * b.baseOpacity * flicker;
       if (alpha <= 0.01) continue;
@@ -3549,6 +3734,7 @@ export class WeaponVFX {
     this.flushMatrixOnly(this.orbiterT1Mesh, this.orbiterT1Count);
     this.flushMatrixOnly(this.orbiterT2Mesh, this.orbiterT2Count);
     this.flushMatrixOnly(this.guardianT3Mesh, this.guardianT3Count);
+    this.flushInstanced(this.orbiterSdfFaceMesh, this.orbiterSdfFrameCount, this.orbiterSdfColorAttr);
 
     this.whirlwindOuterMesh.count = this.wwOuterCount;
     this.whirlwindOuterMesh.visible = this.wwOuterCount > 0;
@@ -3644,23 +3830,17 @@ export class WeaponVFX {
 
   public dispose(): void {
     this.clearAll();
-    const meshes: THREE.Object3D[] = [
-      this.starMesh, this.smokeMesh, this.shardMesh,
-      this.boltCoreMesh, this.boltGlowMesh, this.runeDecalMesh, this.charDecalMesh,
-      this.thinRingMesh, this.coreSphereMesh, this.plasmaDomeMesh,
-      this.slashArcMesh, this.spinRingMesh, this.orbiterTrailMesh, this.shockwaveMesh,
-      this.skywardWaveMesh, this.boomerangT1Mesh, this.boomerangT2Mesh, this.chakramT3Mesh,
-      this.boomerangTrailMesh, this.bombT1Mesh, this.bombT2Mesh, this.bombT3Mesh,
+    this.scene.remove(this.vfxRootGroup);
+    const opaqueMeshes: THREE.Object3D[] = [
+      this.boomerangT1Mesh, this.boomerangT2Mesh, this.chakramT3Mesh,
+      this.bombT1Mesh, this.bombT2Mesh, this.bombT3Mesh,
       this.orbiterT1Mesh, this.orbiterT2Mesh, this.guardianT3Mesh,
-      this.whirlwindOuterMesh, this.whirlwindInnerMesh, this.leafMesh, this.featherMesh,
+      this.leafMesh, this.featherMesh,
     ];
-    for (let i = 0; i < meshes.length; i++) {
-      this.scene.remove(meshes[i]);
+    for (let i = 0; i < opaqueMeshes.length; i++) {
+      this.scene.remove(opaqueMeshes[i]);
     }
 
-    this.smokePuffTex.dispose();
-    this.starGlintTex.dispose();
-    this.energyNoiseTex.dispose();
     this.sheikahRuneTex.dispose();
 
     for (let i = 0; i < this.ownedGeos.length; i++) this.ownedGeos[i].dispose();
@@ -3933,15 +4113,16 @@ function createFacetedBombCageGeometry(radius: number): THREE.BufferGeometry {
 }
 
 function createSheikahPrismGeometry(): THREE.BufferGeometry {
+  // Curved hexagonal Sheikah Aegis ward-shield silhouette (wider, armored profile)
   const positions = new Float32Array([
-    0, 0.95, 0,
-    0, -0.95, 0,
-    0.58, 0.24, 0,
-    0.46, -0.34, 0,
-    -0.46, -0.34, 0,
-    -0.58, 0.24, 0,
-    0, 0.08, 0.44,
-    0, 0.08, -0.44,
+    0, 0.92, 0.04,
+    0, -0.92, 0.04,
+    0.78, 0.44, -0.02,
+    0.72, -0.44, -0.02,
+    -0.72, -0.44, -0.02,
+    -0.78, 0.44, -0.02,
+    0, 0.04, 0.34,
+    0, 0.04, -0.34,
   ]);
   const indices = [
     6, 0, 2, 6, 2, 3, 6, 3, 1, 6, 1, 4, 6, 4, 5, 6, 5, 0,

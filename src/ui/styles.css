@@ -42,14 +42,16 @@
 
 .botw-panel {
   position: relative;
-  background: var(--botw-glass);
-  border: 1px solid var(--botw-gold-border);
+  background: linear-gradient(180deg, rgba(20, 26, 33, 0.84), rgba(11, 15, 20, 0.90));
+  border: 1px solid rgba(233, 196, 106, 0.52);
   border-radius: 6px;
   box-shadow:
-    0 12px 32px rgba(0, 0, 0, 0.48),
-    inset 0 1px 0 rgba(250, 227, 162, 0.14);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+    0 14px 36px rgba(0, 0, 0, 0.56),
+    0 0 18px rgba(56, 232, 255, 0.08),
+    inset 0 1px 0 rgba(250, 227, 162, 0.22),
+    inset 0 -1px 0 rgba(56, 232, 255, 0.10);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
 .botw-corner {
@@ -456,7 +458,11 @@
 
 .botw-slot.is-evolved {
   border-color: #fde047;
-  box-shadow: 0 0 14px rgba(250, 204, 21, 0.65), inset 0 0 10px rgba(250, 204, 21, 0.2);
+  background: linear-gradient(180deg, rgba(58, 44, 16, 0.9), rgba(22, 28, 36, 0.94));
+  box-shadow:
+    0 0 16px rgba(250, 204, 21, 0.72),
+    0 0 6px rgba(56, 232, 255, 0.35),
+    inset 0 0 10px rgba(250, 204, 21, 0.25);
 }
 
 .botw-slot-icon {
@@ -980,8 +986,10 @@
 
 .botw-upgrade-card.is-evolution {
   border-color: #fde047;
-  background: linear-gradient(180deg, rgba(48, 38, 16, 0.92), rgba(20, 24, 32, 0.95));
-  box-shadow: 0 0 22px rgba(250, 204, 21, 0.28);
+  background: linear-gradient(180deg, rgba(64, 48, 16, 0.94), rgba(18, 23, 32, 0.96));
+  box-shadow:
+    0 0 28px rgba(250, 204, 21, 0.36),
+    inset 0 1px 0 rgba(254, 240, 138, 0.35);
 }
 
 .botw-card-key {

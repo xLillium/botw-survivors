@@ -1,4 +1,12 @@
 import * as THREE from 'three';
+import {
+  createDepthSharedUniforms,
+  DEPTH_FADE_GLSL,
+  FLOWMAP_ADVECT_GLSL,
+  getSharedVfxAtlas,
+  SHEIKAH_SDF_GLSL,
+  type DepthSharedUniforms,
+} from '../vfx/VfxAtlas';
 
 /**
  * Shared cel-shaded materials, toon gradient ramp, procedural eye/shadow textures,
@@ -795,6 +803,217 @@ export function createDangerTelegraphMaterial(opts?: {
   });
 }
 
+function createGuardianCeramicTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#c8d6d8';
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = 'rgba(22, 34, 40, 0.34)';
+    ctx.lineWidth = 3;
+    for (let y = 16; y < size; y += 32) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(size, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(182, 140, 74, 0.36)';
+    for (let x = 24; x < size; x += 48) {
+      for (let y = 32; y < size; y += 64) {
+        ctx.beginPath();
+        ctx.arc(x, y, 12, 0, Math.PI * 1.5);
+        ctx.stroke();
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const GUARDIAN_RETICLE_FRAG = /* glsl */ `
+  uniform float uProgress;
+  uniform float uTime;
+  uniform float uOpacity;
+  uniform vec3 uOuterColor;
+  uniform vec3 uFillColor;
+  uniform vec3 uChargeColor;
+  ${SHEIKAH_SDF_GLSL}
+
+  varying vec2 vUv;
+
+  void main() {
+    float rNorm = vUv.x;
+    float angle = vUv.y * 6.2831853;
+    vec2 p = vec2(cos(angle), sin(angle)) * rNorm;
+
+    float dOct = sdPolygon(p, 0.88, 8.0);
+    float dInnerHex = sdPolygon(p, mix(0.25, 0.68, clamp(uProgress, 0.0, 1.0)), 6.0);
+    float outerRing = glowLine(dOct, 16.0);
+    float innerHexLine = glowLine(dInnerHex, 18.0);
+    float centerRing = glowLine(rNorm - 0.16, 20.0);
+
+    // 4 rotating crosshair ticks
+    float rotAng = angle + uTime * 2.2;
+    float crossTick = pow(max(0.0, abs(cos(rotAng * 2.0))), 28.0) * smoothstep(0.28, 0.42, rNorm) * (1.0 - smoothstep(0.84, 0.94, rNorm));
+    float fillWash = (1.0 - smoothstep(0.10, 0.96, rNorm)) * (0.14 + 0.16 * uProgress);
+
+    vec3 col = uFillColor * 0.55;
+    col = mix(col, uOuterColor * 1.2, clamp(outerRing + crossTick * 0.85, 0.0, 1.0));
+    col = mix(col, uChargeColor * 1.35, clamp(innerHexLine + centerRing, 0.0, 1.0));
+    col += uChargeColor * (0.45 * (innerHexLine + crossTick * 0.5) * step(0.65, uProgress));
+    col = clamp(col, vec3(0.0), vec3(2.8));
+
+    float alpha = (fillWash + outerRing * 0.92 + innerHexLine * 0.88 + centerRing * 0.85 + crossTick * 0.75) * clamp(uOpacity, 0.0, 1.0);
+    alpha *= (1.0 - smoothstep(0.985, 1.0, rNorm));
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+export function createGuardianReticleMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uProgress: { value: 0 },
+      uTime: { value: 0 },
+      uOpacity: { value: 1 },
+      uOuterColor: { value: new THREE.Color(0xff5500) },
+      uFillColor: { value: new THREE.Color(0xff7a00) },
+      uChargeColor: { value: new THREE.Color(0xffc438) },
+    },
+    vertexShader: DANGER_TELEGRAPH_VERT,
+    fragmentShader: GUARDIAN_RETICLE_FRAG,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+}
+
+const ETCHED_DOME_VERT = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+  void main() {
+    vUv = uv;
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    vViewPos = -mvPos.xyz;
+    vNormalView = normalize(normalMatrix * normal + vec3(1e-5));
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const ETCHED_DOME_FRAG = /* glsl */ `
+  uniform sampler2D uNoiseTex;
+  uniform sampler2D uFlowTex;
+  uniform vec3 uColor;
+  uniform float uTime;
+  uniform float uOpacity;
+  ${DEPTH_FADE_GLSL}
+  ${FLOWMAP_ADVECT_GLSL}
+
+  varying vec2 vUv;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+
+  void main() {
+    vec3 V = normalize(vViewPos + vec3(1e-5));
+    vec3 N = normalize(vNormalView + vec3(1e-5));
+    float fresnel = pow(max(0.0001, 1.0 - abs(dot(N, V))), 1.75);
+
+    vec4 adv = sampleAdvectedNoise(
+      uNoiseTex, uFlowTex,
+      vUv * vec2(4.0, 2.5) + vec2(uTime * 0.24, -uTime * 0.30),
+      vUv * 1.8,
+      uTime * 1.5,
+      0.16
+    );
+    float caustic = smoothstep(0.50, 0.90, adv.a);
+    float depthDiff = getSceneDepthDiff();
+    float groundSeam = 1.0 - smoothstep(0.0, 0.95, depthDiff);
+
+    vec3 col = uColor * (0.28 + adv.r * 0.42) + (uColor * 1.55 + vec3(0.35, 0.55, 0.65)) * (fresnel * 0.9 + caustic * 0.72 + groundSeam * 0.95);
+    col = clamp(col, vec3(0.0), vec3(3.4));
+    float alpha = (0.14 + fresnel * 0.68 + caustic * 0.32 + groundSeam * 0.44) * clamp(uOpacity, 0.0, 1.0);
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
+  }
+`;
+
+export function createEtchedPulseDomeMaterial(
+  depthUniforms: DepthSharedUniforms = createDepthSharedUniforms(),
+): THREE.ShaderMaterial {
+  const atlas = getSharedVfxAtlas();
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uNoiseTex: { value: atlas.noise },
+      uFlowTex: { value: atlas.flowmap },
+      uColor: { value: new THREE.Color(0x38e8ff) },
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+      tDepth: depthUniforms.tDepth,
+      uResolution: depthUniforms.uResolution,
+      uCameraNear: depthUniforms.uCameraNear,
+      uCameraFar: depthUniforms.uCameraFar,
+      uHasDepth: depthUniforms.uHasDepth,
+    },
+    vertexShader: ETCHED_DOME_VERT,
+    fragmentShader: ETCHED_DOME_FRAG,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  });
+}
+
+const SEISMIC_CRACK_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uOpacity;
+  varying vec2 vUv;
+
+  void main() {
+    float r = vUv.x;
+    float a = vUv.y * 6.2831853;
+    float spokeWave = abs(sin(a * 4.5 + sin(r * 9.0) * 0.85));
+    float crackMask = (1.0 - smoothstep(0.01, 0.09, spokeWave)) * smoothstep(0.04, 0.14, r) * (1.0 - smoothstep(0.76, 0.99, r));
+    float crater = smoothstep(0.24, 0.02, r) * 0.72;
+    float glow = crackMask * (0.45 + 0.55 * (0.5 + 0.5 * sin(uTime * 10.0 - r * 8.0)));
+    vec3 col = mix(vec3(0.08, 0.04, 0.03), vec3(2.2, 0.92, 0.22), glow);
+    float alpha = clamp((crackMask * 0.88 + crater) * clamp(uOpacity, 0.0, 1.0), 0.0, 0.92);
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
+
+export function createSeismicCrackMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 1 },
+    },
+    vertexShader: DANGER_TELEGRAPH_VERT,
+    fragmentShader: SEISMIC_CRACK_FRAG,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    toneMapped: false,
+  });
+}
+
 export function createSharedEnemyResources(): SharedEnemyResources {
   const toonGradient = createToonGradientTexture();
   const shadowTexture = createContactShadowTexture();
@@ -802,12 +1021,14 @@ export function createSharedEnemyResources(): SharedEnemyResources {
   const puffRingTexture = createPuffRingTexture();
   const chuchuEyeTexture = createChuchuEyeTexture();
   const hinoxEyeTexture = createHinoxEyeTexture();
+  const guardianCeramicTexture = createGuardianCeramicTexture();
   const bloodMoonUniform = { value: 0 };
 
-  const toon = (color: number, opts?: EnemyToonOpts): THREE.MeshToonMaterial => {
+  const toon = (color: number, opts?: EnemyToonOpts & { map?: THREE.Texture }): THREE.MeshToonMaterial => {
     const mat = new THREE.MeshToonMaterial({
       color,
       gradientMap: toonGradient,
+      map: opts?.map ?? null,
       emissive: opts?.emissive ?? 0x000000,
       emissiveIntensity: opts?.emissiveIntensity ?? 0,
       transparent: opts?.transparent ?? false,
@@ -1149,15 +1370,16 @@ export function createSharedEnemyResources(): SharedEnemyResources {
       toneMapped: false,
     }),
 
-    // Guardian Boss (ref-004/ref-011: dark teal Sheikah stone + warm bronze trim)
-    guardianStone: toon(0x325059, {
+    // Guardian Boss (ref-004/ref-011: dark teal Sheikah stone ceramic relief + warm bronze trim)
+    guardianStone: toon(0x375862, {
+      map: guardianCeramicTexture,
       emissive: 0x0c191e,
       emissiveIntensity: 0.18,
       outlineColor: 0x0d171c,
       outlineStrength: 0.86,
       outlineWidth: 0.34,
       rimColor: 0x9ce8f5,
-      rimStrength: 0.42,
+      rimStrength: 0.44,
     }),
     guardianStoneDark: toon(0x21323a, {
       outlineColor: 0x0a1014,
@@ -1304,6 +1526,7 @@ export function createSharedEnemyResources(): SharedEnemyResources {
     puffRingTexture.dispose();
     chuchuEyeTexture.dispose();
     hinoxEyeTexture.dispose();
+    guardianCeramicTexture.dispose();
     hitFlashMat.dispose();
     shadowMat.dispose();
     eliteRingMat.dispose();

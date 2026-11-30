@@ -610,17 +610,17 @@ function buildEyeAssembly(
 
   // Static sclera & upper lash rim baked into head's single static-eye mesh
   const scleraGeo = new THREE.CircleGeometry(0.028, 18);
-  scleraGeo.scale(1.06, 0.94, 1);
+  scleraGeo.scale(1.12, 0.78, 1);
   headStaticEyeParts.push(bakeBasicColorPart(scleraGeo, mat.sclera, eyeMatrixInHead));
   scleraGeo.dispose();
 
   const lashCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.031 * side, -0.004, 0.003),
-    new THREE.Vector3(-0.015 * side, 0.024, 0.004),
-    new THREE.Vector3(0.012 * side, 0.026, 0.004),
-    new THREE.Vector3(0.033 * side, 0.008, 0.003),
+    new THREE.Vector3(-0.032 * side, -0.002, 0.003),
+    new THREE.Vector3(-0.015 * side, 0.019, 0.004),
+    new THREE.Vector3(0.012 * side, 0.021, 0.004),
+    new THREE.Vector3(0.034 * side, 0.007, 0.003),
   ]);
-  const lashGeo = new THREE.TubeGeometry(lashCurve, 12, 0.0036, 6, false);
+  const lashGeo = new THREE.TubeGeometry(lashCurve, 12, 0.0038, 6, false);
   headStaticEyeParts.push(bakeBasicColorPart(lashGeo, mat.eyelash, eyeMatrixInHead));
   lashGeo.dispose();
 
@@ -628,31 +628,31 @@ function buildEyeAssembly(
   const irisGroup = new THREE.Group();
   const irisParts: THREE.BufferGeometry[] = [];
 
-  const irisOuterGeo = new THREE.CircleGeometry(0.0195, 18);
-  irisOuterGeo.scale(0.92, 1.06, 1);
-  irisParts.push(bakeBasicColorPart(irisOuterGeo, mat.irisOuter, makeTransformMatrix(0, 0, 0.0014)));
+  const irisOuterGeo = new THREE.CircleGeometry(0.0205, 18);
+  irisOuterGeo.scale(0.98, 1.02, 1);
+  irisParts.push(bakeBasicColorPart(irisOuterGeo, mat.irisOuter, makeTransformMatrix(0, -0.0020, 0.0014)));
   irisOuterGeo.dispose();
 
-  const irisInnerGeo = new THREE.CircleGeometry(0.0152, 16);
-  irisInnerGeo.scale(0.9, 1.04, 1);
-  irisParts.push(bakeBasicColorPart(irisInnerGeo, mat.irisInner, makeTransformMatrix(0, -0.0015, 0.0022)));
+  const irisInnerGeo = new THREE.CircleGeometry(0.0160, 16);
+  irisInnerGeo.scale(0.96, 1.0, 1);
+  irisParts.push(bakeBasicColorPart(irisInnerGeo, mat.irisInner, makeTransformMatrix(0, -0.0032, 0.0022)));
   irisInnerGeo.dispose();
 
-  const hiGeo = new THREE.RingGeometry(0.007, 0.013, 12, 1, Math.PI * 1.15, Math.PI * 0.7);
-  irisParts.push(bakeBasicColorPart(hiGeo, mat.irisHighlight, makeTransformMatrix(0, -0.001, 0.0029)));
+  const hiGeo = new THREE.RingGeometry(0.0072, 0.0132, 12, 1, Math.PI * 1.15, Math.PI * 0.7);
+  irisParts.push(bakeBasicColorPart(hiGeo, mat.irisHighlight, makeTransformMatrix(0, -0.0028, 0.0029)));
   hiGeo.dispose();
 
-  const pupilGeo = new THREE.CircleGeometry(0.0082, 14);
-  pupilGeo.scale(0.88, 1.05, 1);
-  irisParts.push(bakeBasicColorPart(pupilGeo, mat.pupil, makeTransformMatrix(0, 0.001, 0.0034)));
+  const pupilGeo = new THREE.CircleGeometry(0.0086, 14);
+  pupilGeo.scale(0.94, 1.02, 1);
+  irisParts.push(bakeBasicColorPart(pupilGeo, mat.pupil, makeTransformMatrix(0, -0.0014, 0.0034)));
   pupilGeo.dispose();
 
-  const bigCatchGeo = new THREE.CircleGeometry(0.0052, 10);
-  irisParts.push(bakeBasicColorPart(bigCatchGeo, mat.catchlight, makeTransformMatrix(-0.0062, 0.0078, 0.0044)));
+  const bigCatchGeo = new THREE.CircleGeometry(0.0044, 10);
+  irisParts.push(bakeBasicColorPart(bigCatchGeo, mat.catchlight, makeTransformMatrix(-0.0058, 0.0050, 0.0044)));
   bigCatchGeo.dispose();
 
-  const smallCatchGeo = new THREE.CircleGeometry(0.0024, 8);
-  irisParts.push(bakeBasicColorPart(smallCatchGeo, mat.catchlight, makeTransformMatrix(0.0065, -0.0068, 0.0044)));
+  const smallCatchGeo = new THREE.CircleGeometry(0.0020, 8);
+  irisParts.push(bakeBasicColorPart(smallCatchGeo, mat.catchlight, makeTransformMatrix(0.0060, -0.0076, 0.0044)));
   smallCatchGeo.dispose();
 
   const irisMerged = new THREE.Mesh(
@@ -662,10 +662,10 @@ function buildEyeAssembly(
   irisGroup.add(irisMerged);
   group.add(irisGroup);
 
-  // Upper & lower animated eyelids (hidden when wide open -> 0 draw calls most frames)
+  // Upper & lower animated eyelids (confident anime half-lid coverage over sclera)
   const eyelidUpper = new THREE.Mesh(new THREE.PlaneGeometry(0.068, 0.056), mat.skin);
-  eyelidUpper.position.set(0, 0.025, 0.0052);
-  eyelidUpper.scale.y = 0.14;
+  eyelidUpper.position.set(0, 0.0225, 0.0052);
+  eyelidUpper.scale.y = 0.20;
   group.add(eyelidUpper);
 
   const eyelidLower = new THREE.Mesh(new THREE.PlaneGeometry(0.068, 0.056), mat.skin);
@@ -1076,6 +1076,23 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
       mat.tunicTrim,
       makeTransformMatrix(0, -length + 0.004, curveOut * 0.95)
     );
+    // Crisp Champion filigree chevrons along hem of front/back tunic flaps
+    if (name === 'TunicFlapFront' || name === 'TunicFlapBack') {
+      pushBonePart(
+        flapBatch,
+        new THREE.BoxGeometry(widthBot * 0.86, 0.011, 0.024),
+        mat.undershirt,
+        makeTransformMatrix(0, -length + 0.032, curveOut * 0.86)
+      );
+      for (const s of [-1, 1] as const) {
+        pushBonePart(
+          flapBatch,
+          new THREE.BoxGeometry(0.056, 0.012, 0.024),
+          mat.undershirt,
+          makeTransformMatrix(s * 0.048, -length + 0.056, curveOut * 0.76, 0, 0, s * 0.42)
+        );
+      }
+    }
     // Tunic flaps sit right around pelvis & thighs which already cast shadows (saves 4 shadow draw calls!)
     flushBoneBatch(pivot, flapBatch, bakedCelDouble, bakedOutlineMat, false, name);
 
@@ -1172,12 +1189,38 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     );
   }
 
-  // Champion's Emblem on center chest
+  // Champion's Master-Sword & Filigree Crest across center chest (BotW tunic detail!)
   pushBonePart(
     chestBatch,
-    new THREE.OctahedronGeometry(0.042, 0),
+    new THREE.BoxGeometry(0.016, 0.138, 0.016),
+    mat.undershirt,
+    makeTransformMatrix(0, -0.048, 0.149, 0.08, 0, 0)
+  );
+  pushBonePart(
+    chestBatch,
+    new THREE.BoxGeometry(0.086, 0.016, 0.016),
     mat.tunicTrim,
-    makeTransformMatrix(0, -0.025, 0.146, 0, 0, 0, 1.15, 0.85, 0.25)
+    makeTransformMatrix(0, -0.016, 0.151, 0.05, 0, 0)
+  );
+  for (const side of [-1, 1] as const) {
+    pushBonePart(
+      chestBatch,
+      new THREE.BoxGeometry(0.068, 0.014, 0.015),
+      mat.undershirt,
+      makeTransformMatrix(side * 0.052, 0.002, 0.146, 0.06, -side * 0.18, side * 0.48)
+    );
+    pushBonePart(
+      chestBatch,
+      new THREE.BoxGeometry(0.052, 0.012, 0.015),
+      mat.tunicTrim,
+      makeTransformMatrix(side * 0.044, -0.028, 0.148, 0.08, -side * 0.16, -side * 0.42)
+    );
+  }
+  pushBonePart(
+    chestBatch,
+    new THREE.OctahedronGeometry(0.036, 0),
+    mat.tunicTrim,
+    makeTransformMatrix(0, -0.018, 0.154, 0, 0, 0, 1.12, 0.90, 0.28)
   );
 
   // Diagonal leather sword baldric strap across chest

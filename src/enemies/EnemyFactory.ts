@@ -271,6 +271,8 @@ function buildChuchu(
   res: SharedEnemyResources,
 ): void {
   const { bodyGroup, flashMeshes } = rig;
+  // Crisp, bouncy Chuchu scale relative to Kael
+  bodyGroup.scale.setScalar(0.84);
   const bodyMat =
     kind === 'chuchuBlue'
       ? res.mats.chuchuBlueBody
@@ -704,9 +706,12 @@ function buildHinox(rig: EnemyRig, res: SharedEnemyResources): void {
   addMesh(treeClub, res.geos.unitCylinder, res.mats.bokoWood, [0, 0.9, 0], [0.26, 2.4, 0.26]);
   // Wider trunk knot + side branch
   addMesh(treeClub, res.geos.unitCylinder, res.mats.bokoWood, [0.22, 1.55, 0], [0.12, 0.72, 0.12], [0, 0, -0.7]);
-  // Lush emerald leaf clusters at top of tree club!
-  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [0, 2.22, 0], [0.56, 0.46, 0.56]);
-  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [0.42, 1.92, 0.1], [0.34, 0.3, 0.34]);
+  // Clustered emerald-moss leaf tufts atop Hinox's tree club
+  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [0, 2.26, 0], [0.54, 0.42, 0.54]);
+  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [0.42, 1.98, 0.14], [0.36, 0.30, 0.34]);
+  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [-0.36, 2.08, -0.18], [0.34, 0.28, 0.34]);
+  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [0.10, 2.46, -0.22], [0.32, 0.28, 0.32]);
+  addMesh(treeClub, res.geos.unitSphere, res.mats.hinoxLeaf, [-0.14, 2.12, 0.36], [0.30, 0.26, 0.30]);
   rig.rightArm = rightArm;
 
   // Heavy stomping legs
@@ -793,18 +798,22 @@ function buildGuardian(rig: EnemyRig, res: SharedEnemyResources): void {
     // Hip socket
     addMesh(hip, res.geos.unitSphere, res.mats.guardianBronze, [0, 0, 0], [0.24, 0.24, 0.24]);
 
-    // Upper arched femur segment (extends along +X outward & slightly up)
+    // Upper arched femur segment with corrugated ancient glowing rings
     const upper = new THREE.Group();
     hip.add(upper);
     addMesh(upper, res.geos.unitCylinder, res.mats.guardianLegJoint, [0.56, 0.28, 0], [0.14, 1.18, 0.14], [0, 0, -1.12], flashMeshes);
+    addMesh(upper, res.geos.unitCylinder, guardianGlowMat, [0.36, 0.18, 0], [0.165, 0.10, 0.165], [0, 0, -1.12]);
+    addMesh(upper, res.geos.unitCylinder, guardianGlowMat, [0.76, 0.38, 0], [0.165, 0.10, 0.165], [0, 0, -1.12]);
     addMesh(upper, res.geos.unitSphere, guardianGlowMat, [0.56, 0.28, 0], [0.16, 0.16, 0.16]);
 
-    // Knee joint + lower downward tibia claw
+    // Knee joint + lower corrugated tibia claw
     const lower = new THREE.Group();
     lower.position.set(1.08, 0.52, 0);
     upper.add(lower);
     addMesh(lower, res.geos.unitSphere, res.mats.guardianBronze, [0, 0, 0], [0.19, 0.19, 0.19]);
     addMesh(lower, res.geos.unitCylinder, res.mats.guardianStoneDark, [0.34, -0.82, 0], [0.12, 1.78, 0.12], [0, 0, 0.36], flashMeshes);
+    addMesh(lower, res.geos.unitCylinder, guardianGlowMat, [0.22, -0.52, 0], [0.145, 0.10, 0.145], [0, 0, 0.36]);
+    addMesh(lower, res.geos.unitCylinder, guardianGlowMat, [0.46, -1.12, 0], [0.145, 0.10, 0.145], [0, 0, 0.36]);
     addMesh(lower, res.geos.unitCone, res.mats.guardianBronze, [0.66, -1.66, 0], [0.14, 0.26, 0.14], [0, 0, Math.PI + 0.2]);
 
     legs.push({

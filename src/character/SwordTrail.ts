@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getSharedVfxAtlas } from '../vfx/VfxAtlas';
 
 interface TrailSample {
   base: THREE.Vector3;
@@ -20,27 +21,34 @@ const TRAIL_VERT = /* glsl */ `
 `;
 
 const TRAIL_FRAG = /* glsl */ `
+  uniform sampler2D uNoiseTex;
   varying vec2 vUv;
   varying float vAlpha;
 
   void main() {
     // vUv.y: 0 = hilt edge, 1 = glowing blade tip edge
     // vUv.x: 0 = head (fresh), 1 = tail (old)
-    float edgeFade = smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.86, vUv.y);
-    float tailFade = pow(1.0 - vUv.x, 1.45);
-    float alpha = vAlpha * tailFade * (0.28 + 0.72 * edgeFade);
+    vec4 n = texture2D(uNoiseTex, vec2(vUv.x * 2.2, vUv.y * 1.4));
+    float brush = smoothstep(0.24, 0.84, n.g * 0.65 + n.b * 0.35);
+
+    float edgeFade = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.90, vUv.y);
+    float tailFade = pow(max(0.0001, 1.0 - vUv.x), 1.35);
+    float alpha = vAlpha * tailFade * edgeFade * (0.45 + 0.55 * brush);
     if (alpha < 0.01) discard;
 
-    // Warm gold inner sweep transitioning into electric Sheikah cyan & white-hot blade tip
+    // 3-value ink-capped BotW slash ribbon: dark indigo border -> gold/cyan body -> HDR tip
+    vec3 inkCol = vec3(0.04, 0.07, 0.16);
     vec3 goldCol = vec3(1.0, 0.84, 0.36);
-    vec3 cyanCol = vec3(0.28, 0.94, 1.0);
-    vec3 hotCore = vec3(1.0, 0.99, 0.94);
+    vec3 cyanCol = vec3(0.28, 1.35, 1.85);
+    vec3 hotCore = vec3(2.2, 2.3, 2.1);
 
-    vec3 col = mix(goldCol, cyanCol, smoothstep(0.15, 0.72, vUv.y));
-    float tipHot = smoothstep(0.72, 0.96, vUv.y) * smoothstep(0.55, 0.0, vUv.x);
-    col = mix(col, hotCore, tipHot * 0.85);
+    float inkMask = 1.0 - smoothstep(0.10, 0.28, vUv.y);
+    vec3 bodyCol = mix(goldCol, cyanCol, smoothstep(0.22, 0.72, vUv.y));
+    vec3 col = mix(bodyCol, inkCol, inkMask * 0.85);
+    float tipHot = smoothstep(0.74, 0.96, vUv.y) * smoothstep(0.60, 0.0, vUv.x);
+    col = mix(col, hotCore, tipHot * 0.82);
 
-    gl_FragColor = vec4(col, clamp(alpha * 0.88, 0.0, 0.95));
+    gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.2)), clamp(alpha * 0.90, 0.0, 0.94));
   }
 `;
 
@@ -90,12 +98,16 @@ export class SwordTrail {
     this.geometry.setDrawRange(0, 0);
 
     const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uNoiseTex: { value: getSharedVfxAtlas().noise },
+      },
       vertexShader: TRAIL_VERT,
       fragmentShader: TRAIL_FRAG,
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       side: THREE.DoubleSide,
+      toneMapped: false,
     });
 
     this.mesh = new THREE.Mesh(this.geometry, mat);
@@ -234,16 +246,45 @@ function catmullRomVec3(
   return out;
 }
 
+const DASH_GHOST_VERT = /* glsl */ `
+  varying vec3 vNormalView;
+  varying vec3 vViewDir;
+  void main() {
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    vNormalView = normalize(normalMatrix * normal);
+    vViewDir = normalize(-mvPos.xyz);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const DASH_GHOST_FRAG = /* glsl */ `
+  uniform float uOpacity;
+  varying vec3 vNormalView;
+  varying vec3 vViewDir;
+
+  void main() {
+    vec3 N = normalize(vNormalView + vec3(1e-5));
+    vec3 V = normalize(vViewDir + vec3(1e-5));
+    float fresnel = pow(max(0.0001, 1.0 - max(dot(N, V), 0.0)), 1.6);
+    vec3 col = mix(vec3(0.18, 0.95, 1.45), vec3(0.95, 2.15, 2.45), fresnel);
+    float alpha = clamp((0.25 + 0.75 * fresnel) * uOpacity, 0.0, 0.90);
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
 interface AfterimageSlot {
   group: THREE.Group;
-  material: THREE.MeshBasicMaterial;
+  material: THREE.ShaderMaterial;
   age: number;
   maxAge: number;
   active: boolean;
 }
 
 /**
- * Glowing cyan Sheikah wind-step afterimages that trail behind Kael during dash!
+ * Glowing Fresnel-rimmed cyan Sheikah wind-step afterimages that trail behind Kael during dash!
  */
 export class DashAfterimageSystem {
   public readonly group = new THREE.Group();
@@ -253,21 +294,23 @@ export class DashAfterimageSystem {
   constructor() {
     this.group.name = 'HeroDashAfterimages';
 
-    // Build 5 stylized streamlined silhouette ghosts
+    // Build 5 stylized streamlined Fresnel silhouette ghosts
     const torsoGeo = new THREE.CapsuleGeometry(0.16, 0.42, 6, 10);
     const headGeo = new THREE.SphereGeometry(0.135, 10, 8);
     const scarfGeo = new THREE.ConeGeometry(0.1, 0.62, 6);
     scarfGeo.rotateX(-Math.PI * 0.42);
-    const windRingGeo = new THREE.TorusGeometry(0.32, 0.018, 6, 20);
+    const windRingGeo = new THREE.TorusGeometry(0.34, 0.022, 6, 20);
     windRingGeo.rotateX(Math.PI * 0.5);
 
     for (let i = 0; i < 5; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x45f2ff,
+      const mat = new THREE.ShaderMaterial({
+        uniforms: { uOpacity: { value: 0 } },
+        vertexShader: DASH_GHOST_VERT,
+        fragmentShader: DASH_GHOST_FRAG,
         transparent: true,
-        opacity: 0,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
+        toneMapped: false,
       });
 
       const g = new THREE.Group();
@@ -302,8 +345,6 @@ export class DashAfterimageSystem {
     heroVelocityLocal: THREE.Vector3,
     facingAngle: number
   ): void {
-    // Move existing ghosts backwards relative to hero (since this group sits under hero root,
-    // we drift them backward along hero velocity so they stay anchored in world space!)
     for (const slot of this.slots) {
       if (!slot.active) continue;
       slot.age += dt;
@@ -316,8 +357,8 @@ export class DashAfterimageSystem {
       slot.group.position.addScaledVector(heroVelocityLocal, -dt);
       slot.group.position.y += dt * 0.15;
       const scale = 1.0 - p * 0.18;
-      slot.group.scale.set(scale, scale, scale + p * 0.35);
-      slot.material.opacity = (1.0 - p) * (1.0 - p) * 0.42;
+      slot.group.scale.set(scale, scale, scale + p * 0.38);
+      slot.material.uniforms.uOpacity.value = (1.0 - p) * (1.0 - p) * 0.72;
     }
 
     if (isDashing) {
@@ -331,7 +372,7 @@ export class DashAfterimageSystem {
         free.group.position.copy(heroLocalOffset);
         free.group.rotation.set(0, facingAngle, 0);
         free.group.scale.set(1, 1, 1);
-        free.material.opacity = 0.45;
+        free.material.uniforms.uOpacity.value = 0.72;
       }
     } else {
       this.spawnAccum = 0.05;

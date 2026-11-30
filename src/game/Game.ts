@@ -21,12 +21,15 @@ import {
   type RunSummaryData,
   type UpgradeChoice,
   type WeaponDamageStat,
+  type WeaponId,
   type WeaponUpdateCallbacks,
   WEAPON_META,
 } from '../types';
 import { HeroController } from '../character';
 import { WorldManager } from '../world';
 import { PostProcessingPipeline } from '../world/PostProcessing';
+import { VfxLightPool } from '../vfx/VfxLightPool';
+import { disposeSharedVfxAtlas } from '../vfx/VfxAtlas';
 import { EnemyManager } from '../enemies';
 import { WeaponManager } from '../weapons';
 import { UIManager } from '../ui';
@@ -63,6 +66,9 @@ export interface GameDebugAPI {
   setSeed: (seed: number) => void;
   setLowQuality: (enabled: boolean) => void;
   setBiome: (biome: BiomePhase) => void;
+  equipShowcaseKit: (evolved?: boolean) => void;
+  triggerVfxBurst: () => void;
+  setReducedMotion: (enabled: boolean) => void;
   getState: () => {
     phase: GamePhase;
     biome: BiomePhase;
@@ -142,6 +148,9 @@ export class Game {
   private readonly ui: IUIManager;
   private readonly showcase: ShowcaseMode;
   private readonly postProcessing: PostProcessingPipeline;
+  private readonly vfxLightPool: VfxLightPool;
+  private readonly depthExcludedNodes: THREE.Object3D[] = [];
+  private readonly depthPrevVisible: boolean[] = [];
 
   private phase: GamePhase = 'title';
   private activeOverlay: 'none' | 'shrine' | 'codex' = 'none';
@@ -253,17 +262,89 @@ export class Game {
       this.cameraController.camera,
       this.lowQuality,
     );
+    this.vfxLightPool = new VfxLightPool(this.scene);
+    this.vfxLightPool.setLowQuality(this.lowQuality);
+
+    const onShockwave = (
+      worldPos: THREE.Vector3,
+      strength?: number,
+      duration?: number,
+    ) => this.postProcessing.triggerShockwave(worldPos, strength, duration);
+    const onHeatHaze = (worldPos: THREE.Vector3, strength?: number, duration?: number) =>
+      this.postProcessing.triggerHeatHaze(worldPos, strength, duration);
+    const onImpactFrame = (
+      worldPos: THREE.Vector3,
+      mode: 0 | 1 | 2,
+      tintHex: number,
+      rimHex: number,
+      strength?: number,
+      duration?: number,
+      dirAngle?: number,
+    ) =>
+      this.postProcessing.triggerImpactFrame(
+        worldPos,
+        mode,
+        tintHex,
+        rimHex,
+        strength,
+        duration,
+        dirAngle,
+      );
 
     // Subsystems
-    this.world = new WorldManager(this.scene);
+    this.world = new WorldManager(this.scene, {
+      depthUniforms: this.postProcessing.depthUniforms,
+      lightPool: this.vfxLightPool,
+      onShockwave,
+    });
     if (this.lowQuality) {
       this.world.setLowQuality?.(true);
     }
     this.hero = new HeroController(this.scene);
     this.getGroundHeightBound = (x: number, z: number) => this.world.getGroundHeight(x, z);
     const getObstacles = () => this.world.getObstacles();
-    this.enemies = new EnemyManager(this.scene, this.getGroundHeightBound, getObstacles);
-    this.weapons = new WeaponManager(this.scene, this.getGroundHeightBound);
+    this.enemies = new EnemyManager(this.scene, this.getGroundHeightBound, getObstacles, {
+      depthUniforms: this.postProcessing.depthUniforms,
+      lightPool: this.vfxLightPool,
+      onShockwave,
+      onHeatHaze,
+    });
+    this.weapons = new WeaponManager(this.scene, this.getGroundHeightBound, {
+      depthUniforms: this.postProcessing.depthUniforms,
+      lightPool: this.vfxLightPool,
+      onShockwave,
+      onHeatHaze,
+      onImpactFrame,
+    });
+
+    const worldExcluded = this.world.getDepthExcludedGroups?.() ?? [];
+    for (let i = 0; i < worldExcluded.length; i++) {
+      this.depthExcludedNodes.push(worldExcluded[i]);
+      this.depthPrevVisible.push(true);
+    }
+    const weaponVfxGroup = this.weapons.getVfxRootGroup?.();
+    if (weaponVfxGroup) {
+      this.depthExcludedNodes.push(weaponVfxGroup);
+      this.depthPrevVisible.push(true);
+    }
+    const enemyVfxGroup = this.enemies.getVfxGroup?.();
+    if (enemyVfxGroup) {
+      this.depthExcludedNodes.push(enemyVfxGroup);
+      this.depthPrevVisible.push(true);
+    }
+    this.postProcessing.setDepthPrePassHooks(
+      () => {
+        for (let i = 0; i < this.depthExcludedNodes.length; i++) {
+          this.depthPrevVisible[i] = this.depthExcludedNodes[i].visible;
+          this.depthExcludedNodes[i].visible = false;
+        }
+      },
+      () => {
+        for (let i = 0; i < this.depthExcludedNodes.length; i++) {
+          this.depthExcludedNodes[i].visible = this.depthPrevVisible[i];
+        }
+      },
+    );
     this.pickups = new PickupManager(this.scene, this.getGroundHeightBound);
     this.waveDirector = new WaveDirector();
     this.progression = new Progression();
@@ -734,6 +815,8 @@ export class Game {
     this.enemies.clearAll();
     this.pickups.clearAll();
     this.weapons.reset();
+    this.vfxLightPool.reset();
+    this.postProcessing.resetOpticalEffects();
     this.waveDirector.reset();
     this.resetPlayerState();
     this.cachedRelics = this.progression.getRelicSlots();
@@ -788,6 +871,8 @@ export class Game {
 
     this.enemies.clearAll();
     this.pickups.clearAll();
+    this.vfxLightPool.reset();
+    this.postProcessing.resetOpticalEffects();
     this.waveDirector.reset();
     this.resetPlayerState();
     this.progression.reset(this.weapons);
@@ -823,6 +908,8 @@ export class Game {
     this.enemies.clearAll();
     this.pickups.clearAll();
     this.weapons.reset();
+    this.vfxLightPool.reset();
+    this.postProcessing.resetOpticalEffects();
     this.ui.hideLevelUp();
     this.ui.hideChest();
     this.closeOverlays();
@@ -843,6 +930,7 @@ export class Game {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, next ? 1.25 : 2));
     this.postProcessing.setLowQuality(next);
     this.postProcessing.setSize(window.innerWidth, window.innerHeight);
+    this.vfxLightPool.setLowQuality(next);
     this.world.setLowQuality?.(next);
   }
 
@@ -1441,6 +1529,7 @@ export class Game {
 
     this.enemies.setBloodMoonIntensity?.(this.bloodMoonIntensity);
     this.hero.setBloodMoonIntensity?.(this.bloodMoonIntensity);
+    this.vfxLightPool.update(rawDt);
     this.postProcessing.update(rawDt, activeBiome, this.bloodMoonIntensity);
 
     // Low-HP audio heartbeat state (active strictly when hp/maxHp <= 0.30 during active gameplay)
@@ -1585,6 +1674,33 @@ export class Game {
       setBiome: (biome: BiomePhase) => {
         this.setBiome(biome, true);
       },
+      equipShowcaseKit: (evolved = true) => {
+        const ids = Object.keys(WEAPON_META) as WeaponId[];
+        for (let i = 0; i < ids.length; i++) {
+          const id = ids[i];
+          this.weapons.setWeaponLevel(id, WEAPON_META[id].maxLevel, evolved);
+        }
+        this.player.areaMult = Math.max(this.player.areaMult, 1.15);
+        this.player.cooldownMult = Math.min(this.player.cooldownMult, 0.72);
+        this.player.might = Math.max(this.player.might, 1.6);
+      },
+      triggerVfxBurst: () => {
+        this.weapons.triggerDashBurst(this.player);
+        this.world.spawnLevelUpBurst?.(this.player.pos);
+        this.vfxLightPool.spawnFlash(
+          this.player.pos.x,
+          this.player.pos.y + 1.5,
+          this.player.pos.z,
+          0x38e8ff,
+          15,
+          15,
+          0.36,
+        );
+        this.postProcessing.triggerShockwave(this.player.pos, 0.92, 0.38);
+      },
+      setReducedMotion: (enabled: boolean) => {
+        this.postProcessing.setReducedMotion(enabled);
+      },
       getState: () => {
         const boss = this.enemies.getActiveBoss();
         return {
@@ -1647,6 +1763,8 @@ export class Game {
     this.world.dispose();
     this.audio.dispose();
     this.ui.dispose();
+    this.vfxLightPool.dispose();
+    disposeSharedVfxAtlas();
     this.postProcessing.dispose();
     this.renderer.dispose();
   }
