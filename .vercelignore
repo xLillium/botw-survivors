@@ -1,0 +1,11 @@
+node_modules
+dist
+qa
+art-reference
+r2g-case
+.git
+.env
+.env.*
+*.mp4
+*.webm
+*.log
