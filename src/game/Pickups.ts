@@ -52,11 +52,15 @@ const INSTANCED_HDR_GEM_VERT = /* glsl */ `
 
   varying vec3 vNormal;
   varying vec3 vColor;
+  varying vec3 vWorldPos;
+  varying vec3 vLocalPos;
 
   void main() {
     vColor = aInstColor;
-    vNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+    vLocalPos = position;
+    vNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal + vec3(0.0, 1e-4, 0.0));
     vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
@@ -64,27 +68,79 @@ const INSTANCED_HDR_GEM_VERT = /* glsl */ `
 const VCOLOR_HDR_PICKUP_VERT = /* glsl */ `
   varying vec3 vNormal;
   varying vec3 vColor;
+  varying vec3 vWorldPos;
 
   void main() {
     vColor = color;
-    vNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+    vNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal + vec3(0.0, 1e-4, 0.0));
     vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+// Bragg iridescent faceted crystal rupee shader (adapted from glsl-studies/materials/lib/10_opal.glsl L10-15)
+const CRYSTAL_RUPEE_FRAG = /* glsl */ `
+  varying vec3 vNormal;
+  varying vec3 vColor;
+  varying vec3 vWorldPos;
+  varying vec3 vLocalPos;
+
+  void main() {
+    vec3 N = normalize(vNormal + vec3(0.0, 1e-4, 0.0));
+    vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
+    vec3 L = normalize(vec3(0.54, 0.74, 0.40));
+    vec3 H = normalize(L + V);
+
+    float ndl = dot(N, L);
+    float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+    float ndoth = clamp(dot(N, H), 0.0, 1.0);
+    float fresnel = pow(1.0 - ndotv, 2.9);
+
+    // Crisp 3-band cut-crystal facet shading
+    float celMid = smoothstep(-0.18, 0.08, ndl);
+    float celHigh = smoothstep(0.42, 0.68, ndl);
+    float facetShade = mix(0.60, 1.08, celMid) + celHigh * 0.24;
+
+    // Internal glowing crystal core & backlit transmission through facets
+    float innerGlow = (0.28 + 0.34 * max(0.0, -ndl * 0.5 + 0.5)) * (1.0 - fresnel * 0.45);
+    float heightSpark = smoothstep(-0.15, 0.38, vLocalPos.y) * 0.20;
+
+    // View-dependent first-order Bragg diffraction iridescence (lambda = 2*n*d*cos(theta))
+    float braggPhase = ndotv * 5.2 + ndoth * 4.6 + vLocalPos.y * 3.4;
+    vec3 braggSpectrum = 0.5 + 0.5 * cos(braggPhase + vec3(0.0, 2.094, 4.188));
+    float braggMask = pow(ndoth, 12.0) * 0.68 + pow(1.0 - ndotv, 3.5) * 0.36;
+
+    // Razor-sharp specular facet glint + Fresnel edge sparkle
+    float specGlint = pow(ndoth, 28.0) * 0.92;
+    vec3 crystalBase = vColor * (facetShade + innerGlow * 0.42 + heightSpark);
+    vec3 edgeSparkle = (vColor * 0.55 + vec3(0.95, 1.0, 1.05) * 0.65) * fresnel * 0.85;
+    vec3 iridFlash = mix(vColor, braggSpectrum * 1.45 + vec3(0.35), 0.52) * braggMask * 0.72;
+    vec3 specCol = (vec3(1.15, 1.15, 1.20) + vColor * 0.35) * specGlint;
+
+    vec3 col = crystalBase + edgeSparkle + iridFlash + specCol;
+    col = clamp(col, vec3(0.0), vec3(5.0));
+    gl_FragColor = vec4(col, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
 const HDR_PICKUP_FRAG = /* glsl */ `
   varying vec3 vNormal;
   varying vec3 vColor;
+  varying vec3 vWorldPos;
 
   void main() {
     vec3 N = normalize(vNormal + vec3(0.0, 0.0001, 0.0));
+    vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
     vec3 L = normalize(vec3(0.54, 0.74, 0.40));
     float ndl = dot(N, L);
-    // Crisp 2-step BotW cel facet shading preserving selective HDR bloom
+    float fresnel = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 3.0);
+    // Crisp 2-step BotW cel facet shading + clean Fresnel rim preserving selective HDR bloom
     float cel = mix(0.70, 1.18, smoothstep(-0.08, 0.22, ndl));
-    float topGlint = pow(max(N.y * 0.65 + ndl * 0.35, 0.0), 6.0) * 0.22;
-    vec3 col = vColor * cel + vec3(topGlint) * min(vColor, vec3(1.4));
+    float topGlint = pow(max(N.y * 0.65 + ndl * 0.35, 0.0), 6.0) * 0.24;
+    vec3 col = vColor * cel + (vec3(topGlint) + vec3(0.32) * fresnel) * min(vColor + vec3(0.2), vec3(1.5));
     col = clamp(col, vec3(0.0), vec3(5.0));
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
@@ -465,7 +521,7 @@ export class PickupManager {
     // 2. Materials
     this.matXpInstanced = new THREE.ShaderMaterial({
       vertexShader: INSTANCED_HDR_GEM_VERT,
-      fragmentShader: HDR_PICKUP_FRAG,
+      fragmentShader: CRYSTAL_RUPEE_FRAG,
       toneMapped: false,
     });
 
