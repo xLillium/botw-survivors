@@ -529,7 +529,7 @@ const TRAVEL_GATE_FRAG = /* glsl */ `
   // Carved radial dark-teal Sheikah basalt paving (from 10_summoning_circle_ascension_pillar.glsl)
   vec2 evalRadialStoneSlabs(vec2 p) {
     float r = length(p);
-    float th = atan(p.y, p.x);
+    float th = dot(p, p) > 1e-8 ? atan(p.y, p.x) : 0.0;
     float ringIdx = floor(r * 4.2);
     float ringF = fract(r * 4.2);
     float segCount = max(8.0, floor(8.0 + ringIdx * 4.0));
@@ -541,7 +541,7 @@ const TRAVEL_GATE_FRAG = /* glsl */ `
     float dRing = min(ringF, 1.0 - ringF) / 4.2;
     float dSeg = min(segF, 1.0 - segF) * (TG_TAU * max(r, 0.15) / segCount);
     float seam = min(dRing, dSeg);
-    float mortar = smoothstep(0.016, 0.002, seam);
+    float mortar = 1.0 - smoothstep(0.002, 0.016, seam);
     float id = botwHash12(vec2(ringIdx, segIdx));
     return vec2(mortar, id);
   }
@@ -556,7 +556,7 @@ const TRAVEL_GATE_FRAG = /* glsl */ `
     // Base dark-teal carved Sheikah basalt stone (#1d3642 family, ref-006)
     vec2 p = vLocalPos.xz / 2.65;
     float r = length(p);
-    float ang = atan(p.y, p.x);
+    float ang = dot(p, p) > 1e-8 ? atan(p.y, p.x) : 0.0;
     float isTop = smoothstep(0.012, 0.022, vLocalPos.y);
 
     vec2 slab = evalRadialStoneSlabs(p);
@@ -610,7 +610,7 @@ const TRAVEL_GATE_FRAG = /* glsl */ `
       dCyan = min(dCyan, max(min(min(oct1, oct2), min(octIn1, octIn2)), octBand));
 
       // 4 interlocking Sheikah cardinal scroll arcs & warm amber constellation nodes
-      float thMid = atan(pMid.y, pMid.x);
+      float thMid = dot(pMid, pMid) > 1e-8 ? atan(pMid.y, pMid.x) : 0.0;
       float qSec = mod(thMid + TG_PI * 0.25, TG_PI * 0.5) - TG_PI * 0.25;
       vec2 pCard = vec2(cos(qSec), sin(qSec)) * r;
       float scrollArc = abs(length(pCard - vec2(0.505, 0.0)) - 0.115) - 0.008;
@@ -639,8 +639,8 @@ const TRAVEL_GATE_FRAG = /* glsl */ `
 
     // Carved V-groove bevel channel around every inlaid glyph so stone looks genuinely chiselled
     float dAll = min(dCyan, dAmber);
-    float vGroove = smoothstep(0.030, 0.002, dAll) * isTop;
-    float vRim = smoothstep(0.044, 0.024, dAll) * (1.0 - smoothstep(0.024, 0.010, dAll)) * isTop;
+    float vGroove = (1.0 - smoothstep(0.002, 0.030, dAll)) * isTop;
+    float vRim = (1.0 - smoothstep(0.024, 0.044, dAll)) * smoothstep(0.010, 0.024, dAll) * isTop;
     stoneAlbedo *= (1.0 - vGroove * 0.62);
     stoneAlbedo += vec3(0.032, 0.058, 0.068) * vRim;
 
@@ -669,7 +669,7 @@ const TRAVEL_GATE_FRAG = /* glsl */ `
     // ------------------------------------------------------------------------
     if (isTop > 0.05 && r < 0.995) {
       float crispCyan = 1.0 - smoothstep(-fw * 0.45, fw * 1.25, dCyan);
-      float haloCyan = (exp(-max(dCyan, 0.0) * 28.0) * 0.55 + exp(-max(dCyan, 0.0) * 9.0) * 0.16) * smoothstep(1.02, 0.88, r);
+      float haloCyan = (exp(-max(dCyan, 0.0) * 28.0) * 0.55 + exp(-max(dCyan, 0.0) * 9.0) * 0.16) * (1.0 - smoothstep(0.88, 1.02, r));
 
       float crispAmber = 1.0 - smoothstep(-fw * 0.45, fw * 1.25, dAmber);
       float haloAmber = exp(-max(dAmber, 0.0) * 32.0) * 0.55;
@@ -695,7 +695,7 @@ const TRAVEL_GATE_FRAG = /* glsl */ `
       float emFog = 1.0 - fogFactor * 0.50;
       float cyanEnergy = (crispCyan * 1.12 + haloCyan * 0.58) * (breathe + wave * 0.42) * bmDim;
       // Subtle ambient ignition ring sweep across the stone
-      float waveSweep = wave * 0.18 * smoothstep(0.98, 0.20, r) * bmDim;
+      float waveSweep = wave * 0.18 * (1.0 - smoothstep(0.20, 0.98, r)) * bmDim;
       float amberEnergy = (crispAmber * 1.15 + haloAmber * 0.65) * (0.86 + 0.14 * sin(uTime * 3.4)) * mix(1.0, 0.55, uBloodMoon);
 
       col += (cyanColor * (cyanEnergy + waveSweep) + amberColor * amberEnergy) * emFog;
@@ -726,11 +726,11 @@ const GATE_SDF_FRAG = /* glsl */ `
 
   void main() {
     vec2 p = vUv * 2.0 - 1.0;
+    float fw = max(length(fwidth(p)) * 1.15, 0.003);
     float r = length(p);
     if (r > 0.995) discard;
 
-    float fw = max(length(fwidth(p)) * 1.15, 0.003);
-    float ang = atan(p.y, p.x + 1e-5);
+    float ang = dot(p, p) > 1e-8 ? atan(p.y, p.x) : 0.0;
     float rotA = ang + uTime * 0.35;
 
     // Razor-sharp fwidth-AA outer halo ring + outward ignition energy ripple
@@ -741,7 +741,8 @@ const GATE_SDF_FRAG = /* glsl */ `
 
     float phase = fract(uTime * 0.24);
     float pulseR = phase * 0.98;
-    float wave = exp(-pow((r - pulseR) * 14.0, 2.0)) * sin(phase * GS_PI) * 0.48;
+    float dWave = (r - pulseR) * 14.0;
+    float wave = exp(-(dWave * dWave)) * sin(phase * GS_PI) * 0.48;
 
     float pulse = 0.80 + 0.20 * sin(uTime * 2.4);
     float bmDim = mix(1.0, 0.26, uBloodMoon);
@@ -766,6 +767,7 @@ export class HyruleProps {
   private readonly obstacles: WorldObstacle[] = [];
   private readonly materials: THREE.Material[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
+  private readonly instancedMeshes: THREE.InstancedMesh[] = [];
   private readonly runeGlowMats: THREE.ShaderMaterial[] = [];
 
   // Build-time static geometry buckets flushed into 1 merged Mesh per shared material
@@ -1030,6 +1032,11 @@ export class HyruleProps {
     return g;
   }
 
+  private trackInstancedMesh(m: THREE.InstancedMesh): THREE.InstancedMesh {
+    this.instancedMeshes.push(m);
+    return m;
+  }
+
   private addObstacle(x: number, z: number, radius: number): void {
     this.obstacles.push({ x, z, radius });
   }
@@ -1087,7 +1094,7 @@ export class HyruleProps {
     const count = this.mossMatrices.length;
     if (count === 0) return;
     const mossGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.65, 0));
-    const mossMesh = new THREE.InstancedMesh(mossGeo, mossDrapMat, count);
+    const mossMesh = this.trackInstancedMesh(new THREE.InstancedMesh(mossGeo, mossDrapMat, count));
     mossMesh.name = 'InstancedArchwayMoss';
     mossMesh.userData.skipDepthPrepass = true;
     for (let i = 0; i < count; i++) {
@@ -1558,15 +1565,17 @@ export class HyruleProps {
     const emeraldList = placements.filter((p) => p.variant === 0);
     const goldList = placements.filter((p) => p.variant === 1);
 
-    const trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, placements.length);
+    const trunkMesh = this.trackInstancedMesh(new THREE.InstancedMesh(trunkGeo, trunkMat, placements.length));
     trunkMesh.castShadow = true;
     trunkMesh.receiveShadow = true;
 
-    const emeraldMesh = new THREE.InstancedMesh(canopyGeo, canopyEmeraldMat, emeraldList.length);
+    const emeraldMesh = this.trackInstancedMesh(new THREE.InstancedMesh(canopyGeo, canopyEmeraldMat, emeraldList.length));
     emeraldMesh.castShadow = true;
     emeraldMesh.receiveShadow = true;
 
-    const goldMesh = new THREE.InstancedMesh(canopyGeo, canopyAutumnGoldMat, Math.max(1, goldList.length));
+    const goldMesh = this.trackInstancedMesh(
+      new THREE.InstancedMesh(canopyGeo, canopyAutumnGoldMat, Math.max(1, goldList.length)),
+    );
     goldMesh.castShadow = true;
     goldMesh.receiveShadow = true;
 
@@ -1664,7 +1673,9 @@ export class HyruleProps {
       });
     }
 
-    const boulderMesh = new THREE.InstancedMesh(boulderGeo, boulderMat, boulderPlacements.length);
+    const boulderMesh = this.trackInstancedMesh(
+      new THREE.InstancedMesh(boulderGeo, boulderMat, boulderPlacements.length),
+    );
     boulderMesh.castShadow = true;
     boulderMesh.receiveShadow = true;
 
@@ -1815,6 +1826,7 @@ export class HyruleProps {
   }
 
   dispose(): void {
+    for (const im of this.instancedMeshes) im.dispose();
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
     this.scene.remove(this.group);

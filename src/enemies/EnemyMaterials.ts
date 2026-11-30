@@ -203,6 +203,14 @@ float enemyFbm3( vec2 p ) {
 	v += 0.16 * enemyNoise2( p );
 	return v;
 }
+
+float enemyTriNoise2( vec3 p, vec3 tw ) {
+	return enemyNoise2( p.xy ) * tw.z + enemyNoise2( p.zy ) * tw.x + enemyNoise2( p.xz ) * tw.y;
+}
+
+float enemyTriFbm3( vec3 p, vec3 tw ) {
+	return enemyFbm3( p.xy ) * tw.z + enemyFbm3( p.zy ) * tw.x + enemyFbm3( p.xz ) * tw.y;
+}
 `;
 
 /**
@@ -323,7 +331,7 @@ ${
         '#include <worldpos_vertex>',
         /* glsl */ `
 #include <worldpos_vertex>
-vWorldNorm = normalize( mat3( modelMatrix ) * objectNormal + vec3( 1e-5 ) );
+vWorldNorm = normalize( ( vec4( transformedNormal, 0.0 ) * viewMatrix ).xyz + vec3( 1e-5 ) );
 `,
       );
 
@@ -361,16 +369,19 @@ varying vec3 vWorldNorm;
 	float enemyCircuitSeam = 0.0;
 	if ( uSurfaceStyle > 0.5 ) {
 		vec3 wn = normalize( vWorldNorm + vec3( 1e-5 ) );
-		float cylAng = atan( vObjPos.z, vObjPos.x + 1e-5 );
-		vec2 triUv = vec2( cylAng * 1.4 + vObjPos.x * 0.85, vObjPos.y * 1.85 + vObjPos.z * 0.35 );
+		vec3 an = abs( normalize( vObjNorm + vec3( 1e-5 ) ) );
+		vec3 tw = an * an;
+		tw /= max( tw.x + tw.y + tw.z, 1e-4 );
 
 		if ( uSurfaceStyle < 1.5 ) {
-			// 1: Guardian Ancient Bronze Verdigris Runoff (adapted from wear/lib/05_copper_verdigris_runoff.glsl)
-			float weather = enemyFbm3( triUv * 2.2 );
-			float grains = enemyFbm3( triUv * 9.5 + vec2( 3.1, 1.7 ) );
-			float flow = enemyFbm3( vec2( ( cylAng + 0.14 * sin( vObjPos.y * 5.2 ) ) * 5.8, vObjPos.y * 1.45 ) );
-			float trickle = enemyFbm3( vec2( cylAng * 13.0 + 1.2 * sin( 3.1 * vObjPos.y ), vObjPos.y * 2.4 ) );
-			float gravityBias = smoothstep( 0.58, -0.42, wn.y );
+			// 1: Guardian Ancient Bronze Verdigris Runoff (seamless 3D triplanar, zero atan seam)
+			float weather = enemyTriFbm3( vObjPos * 3.1, tw );
+			float grains = enemyTriFbm3( vObjPos * 13.0 + vec3( 3.1, 1.7, 5.3 ), tw );
+			vec3 flowP = vec3( ( vObjPos.x + 0.14 * sin( vObjPos.y * 5.2 ) ) * 5.8, vObjPos.y * 1.45, ( vObjPos.z + 0.14 * cos( vObjPos.y * 5.2 ) ) * 5.8 );
+			float flow = enemyTriFbm3( flowP, tw );
+			vec3 trickleP = vec3( vObjPos.x * 13.0 + 1.2 * sin( 3.1 * vObjPos.y ), vObjPos.y * 2.4, vObjPos.z * 13.0 + 1.2 * cos( 3.1 * vObjPos.y ) );
+			float trickle = enemyTriFbm3( trickleP, tw );
+			float gravityBias = 1.0 - smoothstep( -0.42, 0.58, wn.y );
 			float streak = smoothstep( 0.42, 0.82, ( 0.24 + 0.44 * flow + 0.36 * trickle + 0.16 * weather ) * ( 0.45 + 0.55 * gravityBias ) + 0.14 * ( grains - 0.5 ) );
 			float generalOxide = smoothstep( 0.62, 0.86, weather + 0.16 * grains ) * 0.65;
 			float oxide = clamp( max( streak, generalOxide ), 0.0, 0.88 );
@@ -379,16 +390,21 @@ varying vec3 vWorldNorm;
 			diffuseColor.rgb = mix( hammeredBronze, verdigrisCrust, oxide );
 			diffuseColor.rgb *= 0.82 + 0.22 * weather + 0.10 * streak;
 		} else if ( uSurfaceStyle < 2.5 ) {
-			// 2: Guardian Carved Dark-Teal Temple Stone + Sheikah/Malice Glowing Circuit Seams
-			float stoneGrain = enemyFbm3( triUv * 4.4 );
-			float microChip = enemyFbm3( triUv * 12.5 + vec2( 7.2, 4.1 ) );
+			// 2: Guardian Carved Dark-Teal Temple Stone + Sheikah/Malice Glowing Circuit Seams (seamless 3D triplanar)
+			float stoneGrain = enemyTriFbm3( vObjPos * 6.2, tw );
+			float microChip = enemyTriFbm3( vObjPos * 16.5 + vec3( 7.2, 4.1, 2.9 ), tw );
 			float blockH = abs( fract( vObjPos.y * 2.2 + 0.18 * ( stoneGrain - 0.5 ) ) - 0.5 );
-			float blockV = abs( fract( cylAng * 1.91 + floor( vObjPos.y * 2.2 ) * 0.5 ) - 0.5 );
-			float mortar = 1.0 - smoothstep( 0.015, 0.055, min( blockH, blockV ) );
+			float rowStagger = floor( vObjPos.y * 2.2 ) * 0.5;
+			float mortarH = 1.0 - smoothstep( 0.015, 0.055, blockH );
+			float mortarVX = 1.0 - smoothstep( 0.015, 0.055, abs( fract( vObjPos.x * 2.1 + rowStagger ) - 0.5 ) );
+			float mortarVZ = 1.0 - smoothstep( 0.015, 0.055, abs( fract( vObjPos.z * 2.1 + rowStagger ) - 0.5 ) );
+			float mortar = max( mortarH, mortarVX * tw.z + mortarVZ * tw.x + max( mortarVX, mortarVZ ) * tw.y );
 			// Carved ancient circuit tracks along horizontal tiers & vertical ribs
 			float seamH = 1.0 - smoothstep( 0.008, 0.028, abs( fract( vObjPos.y * 1.65 + 0.25 ) - 0.5 ) );
-			float seamV = 1.0 - smoothstep( 0.008, 0.026, abs( fract( cylAng * 0.955 ) - 0.5 ) );
-			float circuitGate = smoothstep( 0.38, 0.70, enemyNoise2( vec2( cylAng * 3.0, vObjPos.y * 3.0 ) ) );
+			float seamVX = 1.0 - smoothstep( 0.008, 0.026, abs( fract( vObjPos.x * 1.05 ) - 0.5 ) );
+			float seamVZ = 1.0 - smoothstep( 0.008, 0.026, abs( fract( vObjPos.z * 1.05 ) - 0.5 ) );
+			float seamV = seamVX * tw.z + seamVZ * tw.x + max( seamVX, seamVZ ) * tw.y;
+			float circuitGate = smoothstep( 0.38, 0.70, enemyTriNoise2( vObjPos * 3.2, tw ) );
 			enemyCircuitSeam = max( seamH * circuitGate, seamV * 0.65 ) * ( 0.72 + 0.28 * sin( uTime * 3.6 - vObjPos.y * 4.2 ) );
 			// Moss/dust settles gently in upward ledges
 			float dust = smoothstep( 0.48, 0.86, wn.y ) * smoothstep( 0.42, 0.78, stoneGrain );
@@ -397,9 +413,6 @@ varying vec3 vWorldNorm;
 			diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.18, 0.29, 0.24 ), dust * 0.32 );
 		} else if ( uSurfaceStyle < 3.5 ) {
 			// 3: Hinox Matte Painterly Mottled Giant Hide (ref-012, seamless 3D triplanar — zero atan seam!)
-			vec3 an = abs( normalize( vObjNorm + vec3( 1e-5 ) ) );
-			vec3 tw = an * an;
-			tw /= max( tw.x + tw.y + tw.z, 1e-4 );
 			vec2 uvXY = vObjPos.xy * 1.9;
 			vec2 uvZY = vObjPos.zy * 1.9;
 			vec2 uvXZ = vObjPos.xz * 1.9;
@@ -414,25 +427,26 @@ varying vec3 vWorldNorm;
 			hideCol *= 0.90 + 0.12 * pores - 0.07 * ( 1.0 - crease );
 			diffuseColor.rgb = hideCol;
 		} else if ( uSurfaceStyle < 4.5 ) {
-			// 4: Hinox Weathered Tree-Trunk Bark & Moss Club
-			vec2 barkUv = vec2( cylAng * 3.2, vObjPos.y * 2.2 );
-			float barkWarp = enemyFbm3( barkUv * 2.4 );
-			float ridgeWave = sin( cylAng * 15.0 + barkWarp * 5.2 + vObjPos.y * 1.8 );
+			// 4: Hinox Weathered Tree-Trunk Bark & Moss Club (seamless 3D triplanar, zero atan seam)
+			vec3 barkP = vec3( vObjPos.x * 3.4, vObjPos.y * 2.2, vObjPos.z * 3.4 );
+			float barkWarp = enemyTriFbm3( barkP * 2.4, tw );
+			float ridgeX = sin( vObjPos.x * 16.0 + barkWarp * 5.2 + vObjPos.y * 1.8 );
+			float ridgeZ = sin( vObjPos.z * 16.0 + barkWarp * 5.2 + vObjPos.y * 1.8 );
+			float ridgeWave = ridgeX * tw.z + ridgeZ * tw.x + sin( ( vObjPos.x + vObjPos.z ) * 11.0 + barkWarp * 5.2 ) * tw.y;
 			float furrow = smoothstep( -0.45, 0.55, ridgeWave );
-			float fineGrain = enemyFbm3( vec2( cylAng * 12.0, vObjPos.y * 7.5 ) );
+			float fineGrain = enemyTriFbm3( vec3( vObjPos.x * 12.0, vObjPos.y * 7.5, vObjPos.z * 12.0 ), tw );
 			vec3 deepFurrow = diffuseColor.rgb * vec3( 0.46, 0.38, 0.32 );
 			vec3 weatheredBark = diffuseColor.rgb * vec3( 1.12, 1.04, 0.90 ) * ( 0.85 + 0.24 * fineGrain );
 			vec3 barkCol = mix( deepFurrow, weatheredBark, furrow );
 			// Upward-facing mossy lichen patches on the gnarled trunk
-			float mossNoise = enemyFbm3( vec2( cylAng * 3.6 + 4.1, vObjPos.y * 3.8 ) );
+			float mossNoise = enemyTriFbm3( vec3( vObjPos.x * 3.8 + 4.1, vObjPos.y * 3.8, vObjPos.z * 3.8 + 1.9 ), tw );
 			float mossMask = smoothstep( 0.22, 0.72, wn.y + ( mossNoise - 0.5 ) * 0.55 ) * smoothstep( 0.44, 0.72, mossNoise );
 			vec3 mossCol = mix( vec3( 0.19, 0.31, 0.13 ), vec3( 0.36, 0.48, 0.18 ), fineGrain );
 			diffuseColor.rgb = mix( barkCol, mossCol, mossMask * 0.78 );
 		} else {
-			// 5: Hinox Painterly Dappled Foliage Club Canopy (matte BotW leaf clusters)
-			vec2 leafUv = vec2( cylAng * 2.6 + vObjPos.x * 2.2, vObjPos.y * 2.6 + vObjPos.z * 2.2 );
-			float dapple = enemyFbm3( leafUv * 2.4 );
-			float leafBit = enemyFbm3( leafUv * 7.2 + vec2( 2.3, 5.1 ) );
+			// 5: Hinox Painterly Dappled Foliage Club Canopy (matte BotW leaf clusters, seamless 3D triplanar)
+			float dapple = enemyTriFbm3( vObjPos * 5.2, tw );
+			float leafBit = enemyTriFbm3( vObjPos * 15.0 + vec3( 2.3, 5.1, 3.7 ), tw );
 			vec3 deepLeaf = diffuseColor.rgb * vec3( 0.54, 0.68, 0.58 );
 			vec3 sunlitLeaf = diffuseColor.rgb * vec3( 1.22, 1.18, 0.78 );
 			float canopyLift = smoothstep( -0.25, 0.80, wn.y ) * 0.55 + dapple * 0.45;
@@ -523,7 +537,7 @@ varying vec3 vWorldNorm;
 			float specVal = pow( max( dot( nView, halfVec ), 0.0001 ), 24.0 );
 			float specCap = smoothstep( 0.66, 0.78, specVal );
 			wetSpecPin = smoothstep( 0.88, 0.96, specVal ) * uGlossStrength * ( 1.0 - bm * 0.72 );
-			float wetFresnel = pow( max( fresnel, 0.0 ), 3.8 ) * ( 1.0 - contourMask * 0.85 );
+			float wetFresnel = pow( max( fresnel, 1e-4 ), 3.8 ) * ( 1.0 - contourMask * 0.85 );
 
 			vec3 jellyCol = mix( jewelCore, beerTrans * bmLightTint * bmDamp, mix( 0.36, 0.22, bm ) ) + internalGlow;
 			jellyCol += ( mix( vec3( 1.0 ), uRimColor, 0.48 ) * specCap * 0.40 + uRimColor * wetFresnel * 0.34 ) * bmDamp;
@@ -549,7 +563,7 @@ varying vec3 vWorldNorm;
 		float bodyMax = max( outgoingLight.r, max( outgoingLight.g, outgoingLight.b ) );
 		if ( bodyMax > 0.80 ) {
 			float excess = bodyMax - 0.80;
-			float compressed = 0.80 + ( excess / ( 1.0 + excess * 8.0 ) ) * 0.12;
+			float compressed = 0.80 + ( excess * 0.12 ) / ( 0.12 + excess );
 			outgoingLight *= compressed / max( bodyMax, 1e-4 );
 		}
 		outgoingLight = min( outgoingLight, vec3( 0.92 ) );
@@ -572,10 +586,10 @@ varying vec3 vWorldNorm;
 		// Tasteful Blood Moon crimson-scarlet silhouette rim (strictly on rim, NEVER pink body wash; crisp boost on Chuchus & Stal-Knights)
 		if ( bm > 0.001 ) {
 			float rimBoost = 1.0 + 0.42 * max( uBonePreserve, clamp( uGlossStrength, 0.0, 1.0 ) );
-			float bmRimPow = pow( max( fresnel, 0.0 ), 3.0 );
+			float bmRimPow = fresnel * fresnel * fresnel;
 			float backBias = 0.48 + 0.52 * smoothstep( -0.25, 0.65, dot( nView, keyDirView ) );
 			float bmRim = smoothstep( 0.24, 0.80, bmRimPow ) * ( 0.36 + 0.64 * upperMask ) * backBias;
-			float bmCrest = pow( max( fresnel, 0.0 ), 5.2 ) * upperMask;
+			float bmCrest = pow( max( fresnel, 1e-4 ), 5.2 ) * upperMask;
 			outgoingLight += ( vec3( 1.65, 0.032, 0.052 ) * bmRim + vec3( 0.78, 0.02, 0.03 ) * bmCrest ) * rimBoost * bm;
 		}
 
@@ -584,7 +598,7 @@ varying vec3 vWorldNorm;
 		if ( fl > 0.001 ) {
 			float flLit = smoothstep( -0.20, 0.55, dot( nView, keyDirView ) );
 			vec3 warmCore = mix( vec3( 0.68, 0.56, 0.46 ), vec3( 0.92, 0.86, 0.74 ), flLit );
-			float flRim = pow( max( fresnel, 0.0 ), 2.2 ) * ( 1.0 - contourMask * 0.85 );
+			float flRim = pow( max( fresnel, 1e-4 ), 2.2 ) * ( 1.0 - contourMask * 0.85 );
 			vec3 flashCol = outgoingLight * 0.36 + warmCore * 0.50 + vec3( 0.95, 0.88, 0.72 ) * flRim * 0.40;
 			flashCol = mix( flashCol, activeOutline * 0.85, contourMask * 0.88 );
 			flashCol = min( flashCol, vec3( 0.92 ) );
@@ -632,7 +646,7 @@ const HIT_FLASH_FRAG = /* glsl */ `
     // Punchy warm-white core + bright rim retaining strong cel shadow contrast (never flat white marshmallow)
     float lit = smoothstep( -0.18, 0.52, dot( n, keyDir ) );
     vec3 shadedBase = mix( vec3( 0.34, 0.26, 0.22 ), vec3( 0.86, 0.78, 0.66 ), lit );
-    float rim = pow( max( fresnel, 0.0 ), 2.2 );
+    float rim = pow( max( fresnel, 1e-4 ), 2.2 );
     vec3 col = shadedBase + vec3( 0.94, 0.88, 0.74 ) * rim * 0.38;
 
     // Crisp grazing-angle dark umber silhouette contour
@@ -1070,21 +1084,21 @@ vec2 evalFloorCracks( vec2 p, float openAmt ) {
 		float arcD = abs( da ) * max( r, 0.12 );
 
 		float reach = maxReach * ( 0.78 + 0.24 * fract( sin( fi * 19.3 ) * 43758.5 ) );
-		float taper = smoothstep( reach, 0.16, r );
+		float taper = 1.0 - smoothstep( 0.16, reach, r );
 		float w = ( 0.048 * taper + 0.008 ) * mix( 0.85, 1.18, openAmt );
 
-		float c = ( 1.0 - smoothstep( w * 0.20, w + fw, arcD ) ) * smoothstep( reach, reach - 0.28, r );
+		float c = ( 1.0 - smoothstep( w * 0.20, w + fw, arcD ) ) * ( 1.0 - smoothstep( reach - 0.28, reach, r ) );
 		crackMask = max( crackMask, c );
 		minDist = min( minDist, arcD / max( w, 0.006 ) );
 	}
 
 	// Central shattered crater pit
-	float crater = smoothstep( 0.50, 0.20, r + ( enemyNoise2( xz * 6.5 ) - 0.5 ) * 0.14 ) * smoothstep( 0.05, 0.45, openAmt );
+	float crater = ( 1.0 - smoothstep( 0.20, 0.50, r + ( enemyNoise2( xz * 6.5 ) - 0.5 ) * 0.14 ) ) * smoothstep( 0.05, 0.45, openAmt );
 	crackMask = max( crackMask, crater );
 
 	// Hot glowing energy seeping along fractured edges
-	float edgeGlow = smoothstep( 2.3, 0.30, minDist ) * smoothstep( maxReach, 0.12, r );
-	edgeGlow = max( edgeGlow, smoothstep( 0.62, 0.16, r ) * 0.85 * openAmt );
+	float edgeGlow = ( 1.0 - smoothstep( 0.30, 2.3, minDist ) ) * ( 1.0 - smoothstep( 0.12, maxReach, r ) );
+	edgeGlow = max( edgeGlow, ( 1.0 - smoothstep( 0.16, 0.62, r ) ) * 0.85 * openAmt );
 
 	return vec2( clamp( crackMask, 0.0, 1.0 ), clamp( edgeGlow, 0.0, 1.0 ) );
 }
@@ -1316,9 +1330,9 @@ const GUARDIAN_LASER_FRAG = /* glsl */ `
     float phase2 = theta + yMeters * 1.65 - uTime * 11.0 + 1.8;
     float h1 = abs( sin( phase1 ) );
     float h2 = abs( sin( phase2 * 1.5 ) );
-    float radialHelixMask = smoothstep( 0.96, 0.28, dAxis ) * smoothstep( 0.04, 0.34, dAxis );
+    float radialHelixMask = ( 1.0 - smoothstep( 0.28, 0.96, dAxis ) ) * smoothstep( 0.04, 0.34, dAxis );
     float strand1 = exp( -( h1 * h1 ) * 14.0 ) * radialHelixMask;
-    float strand2 = exp( -( h2 * h2 ) * 11.0 ) * smoothstep( 0.98, 0.38, dAxis );
+    float strand2 = exp( -( h2 * h2 ) * 11.0 ) * ( 1.0 - smoothstep( 0.38, 0.98, dAxis ) );
 
     // Bright emitter & target impact end-flares (vUv.y = 0 at start, 1 at target)
     float endFade = smoothstep( 0.0, 0.035, vUv.y ) * ( 1.0 - smoothstep( 0.965, 1.0, vUv.y ) );
@@ -1345,7 +1359,7 @@ const GUARDIAN_LASER_FRAG = /* glsl */ `
     alpha *= clamp( uOpacity, 0.0, 1.0 ) * mix( 0.35, 1.0, depthFade );
 
     if ( alpha < 0.01 ) discard;
-    gl_FragColor = vec4( clamp( beamCol, vec3( 0.0 ), vec3( 4.2 ) ), alpha );
+    gl_FragColor = vec4( clamp( beamCol, vec3( 0.0 ), vec3( 4.0 ) ), alpha );
   }
 `;
 
@@ -1400,7 +1414,7 @@ const GUARDIAN_RETICLE_FRAG = /* glsl */ `
 
     // 4 rotating crosshair ticks
     float rotAng = angle + uTime * 2.2;
-    float crossTick = pow(max(0.0, abs(cos(rotAng * 2.0))), 28.0) * smoothstep(0.28, 0.42, rNorm) * (1.0 - smoothstep(0.84, 0.94, rNorm));
+    float crossTick = pow(max(1e-4, abs(cos(rotAng * 2.0))), 28.0) * smoothstep(0.28, 0.42, rNorm) * (1.0 - smoothstep(0.84, 0.94, rNorm));
     float fillWash = (1.0 - smoothstep(0.10, 0.96, rNorm)) * (0.14 + 0.16 * uProgress);
 
     vec3 col = uFillColor * 0.55;

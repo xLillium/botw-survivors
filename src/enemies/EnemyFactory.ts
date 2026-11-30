@@ -904,13 +904,22 @@ function buildGuardian(rig: EnemyRig, res: SharedEnemyResources): void {
     flashMeshes,
     true,
   );
-  // Ornate ancient verdigris bronze shoulder & waist trim rings merged into 1 mesh
+  // Ornate ancient verdigris bronze shoulder & waist trim rings + 6 static hip sockets merged into 1 mesh
+  const hullBronzeParts: MergedPartSpec[] = [
+    { geo: res.geos.unitCylinder, pos: [0, 0.02, 0], scale: [1.14, 0.16, 1.14] },
+    { geo: res.geos.unitCylinder, pos: [0, 0.66, 0], scale: [0.92, 0.12, 0.92] },
+  ];
+  for (let i = 0; i < 6; i++) {
+    const baseAngle = (i / 6) * Math.PI * 2 + Math.PI / 6;
+    hullBronzeParts.push({
+      geo: res.geos.unitSphere,
+      pos: [Math.cos(baseAngle) * 0.96, -0.26, Math.sin(baseAngle) * 0.96],
+      scale: [0.24, 0.24, 0.24],
+    });
+  }
   addMergedMesh(
     hull,
-    [
-      { geo: res.geos.unitCylinder, pos: [0, 0.02, 0], scale: [1.14, 0.16, 1.14] },
-      { geo: res.geos.unitCylinder, pos: [0, 0.66, 0], scale: [0.92, 0.12, 0.92] },
-    ],
+    hullBronzeParts,
     res.mats.guardianBronze,
     ownedGeometries,
     undefined,
@@ -965,10 +974,8 @@ function buildGuardian(rig: EnemyRig, res: SharedEnemyResources): void {
     hip.rotation.y = -baseAngle;
     hull.add(hip);
 
-    // Hip socket
-    addMesh(hip, res.geos.unitSphere, res.mats.guardianBronze, [0, 0, 0], [0.24, 0.24, 0.24], [0, 0, 0], undefined, true);
-
     // Upper arched femur segment with corrugated ancient glowing rings (merged glow rings)
+    // (Static hip socket sphere is merged into hullBronzeParts to save 18 draw calls per Guardian)
     const upper = new THREE.Group();
     hip.add(upper);
     addMesh(upper, res.geos.unitCylinder, res.mats.guardianLegJoint, [0.56, 0.28, 0], [0.14, 1.18, 0.14], [0, 0, -1.12], flashMeshes, true);
@@ -983,7 +990,7 @@ function buildGuardian(rig: EnemyRig, res: SharedEnemyResources): void {
       ownedGeometries,
     );
 
-    // Knee joint + lower corrugated tibia claw (merged bronze joint+claw, merged glow rings)
+    // Knee joint + lower corrugated tibia claw (merged bronze joint+claw without shadow/depth prepass, merged glow rings)
     const lower = new THREE.Group();
     lower.position.set(1.08, 0.52, 0);
     upper.add(lower);
@@ -996,7 +1003,7 @@ function buildGuardian(rig: EnemyRig, res: SharedEnemyResources): void {
       res.mats.guardianBronze,
       ownedGeometries,
       undefined,
-      true,
+      false,
     );
     addMesh(lower, res.geos.unitCylinder, res.mats.guardianStoneDark, [0.34, -0.82, 0], [0.12, 1.78, 0.12], [0, 0, 0.36], flashMeshes, true);
     addMergedMesh(

@@ -304,7 +304,7 @@ function buildHeroCelFrag(baked: boolean): string {
       float stripe2 = smoothstep(0.89, 0.91, vUv.x) * (1.0 - smoothstep(0.96, 0.98, vUv.x));
       float border = smoothstep(0.41, 0.45, abs(vUv.y - 0.5));
       float diamond = smoothstep(0.84, 0.86, vUv.x) * (1.0 - smoothstep(0.875, 0.89, vUv.x))
-                    * smoothstep(0.42, 0.22, abs(fract(vUv.y * 5.0) - 0.5));
+                    * (1.0 - smoothstep(0.22, 0.42, abs(fract(vUv.y * 5.0) - 0.5)));
       float goldMask = clamp(stripe1 + stripe2 + border * 0.55 + diamond * 0.85, 0.0, 1.0);
       baseCol = mix(baseCol, uScarfStripeColor, goldMask);
       shCol = mix(shCol, uScarfStripeColor * 0.52, goldMask);
@@ -313,34 +313,48 @@ function buildHeroCelFrag(baked: boolean): string {
     #endif
 
     // 2. Procedural micro-surface craft (2/2 twill cloth weave, embroidered trim, leather grain, hair strands, brushed metal)
+    // Evaluate screen-space derivatives in uniform control flow to band-limit high-frequency twill & trim against mobile moire
+    vec2 uvStep = fwidth(vUv);
+    vec3 posStep = fwidth(vLocalPos);
+    float triPosStep = max(posStep.x, posStep.y) * tw.z
+                     + max(posStep.z, posStep.y) * tw.x
+                     + max(posStep.x, posStep.z) * tw.y;
+
     float ndotlMicro = 0.0;
     float hairStrandVal = 0.5;
     float metalBrushVal = 0.5;
 
     if (isCloth > 0.5 && detailVis > 0.01) {
       vec2 weave;
+      float twillRate;
       if (scarfPattern > 0.5) {
         weave = evalTwill2(vUv * vec2(86.0, 26.0));
+        twillRate = max(uvStep.x * 86.0, uvStep.y * 26.0);
       } else {
         float wFreq = mix(106.0, 88.0, clamp(detailStr, 0.0, 1.0));
         weave = evalTwill2(vLocalPos.xy * wFreq) * tw.z
               + evalTwill2(vLocalPos.zy * wFreq) * tw.x
               + evalTwill2(vLocalPos.xz * wFreq) * tw.y;
+        twillRate = triPosStep * wFreq;
       }
-      float wAmp = detailVis * detailStr;
+      // Fade twill amplitude cleanly as thread frequency approaches pixel Nyquist (shimmer-free at 390x844 mobile)
+      float twillFilter = 1.0 - smoothstep(0.22, 0.50, twillRate);
+      float wAmp = detailVis * detailStr * twillFilter;
       // Subtle warp/weft hue-value interplay + thread crossing micro-occlusion
-      float weaveLit = 1.0 + weave.x * 0.11 * wAmp;
-      float weaveOcc = 1.0 - weave.y * 0.095 * wAmp;
+      float weaveLit = 1.0 + weave.x * 0.095 * wAmp;
+      float weaveOcc = 1.0 - weave.y * 0.085 * wAmp;
       baseCol *= weaveLit * weaveOcc;
-      shCol *= (0.96 + weave.x * 0.06 * wAmp) * weaveOcc;
-      ndotlMicro += weave.x * 0.042 * wAmp;
+      shCol *= (0.96 + weave.x * 0.055 * wAmp) * weaveOcc;
+      ndotlMicro += weave.x * 0.038 * wAmp;
 
       // Golden-cream satin stitch relief on embroidered Champion trim & scarf border
       if (embTrim > 0.25) {
         vec2 eCoord = scarfPattern > 0.5 ? vUv * vec2(120.0, 42.0) : (vLocalPos.xy * tw.z + vLocalPos.zy * tw.x + vLocalPos.xz * tw.y) * 145.0;
+        float embRate = scarfPattern > 0.5 ? max(uvStep.x * 34.0, uvStep.y * 12.0) : triPosStep * 41.0;
+        float embFilter = 1.0 - smoothstep(0.22, 0.50, embRate);
         float chevron = abs(fract((eCoord.x + eCoord.y) * 0.28) - 0.5) + abs(fract((eCoord.x - eCoord.y) * 0.28) - 0.5);
         float stitch = smoothstep(0.32, 0.72, chevron);
-        float eMask = embTrim * detailVis;
+        float eMask = embTrim * detailVis * embFilter;
         baseCol = mix(baseCol, baseCol * vec3(1.12, 1.09, 0.96), stitch * 0.26 * eMask);
         ndotlMicro += (stitch - 0.5) * 0.055 * eMask;
       }
@@ -393,12 +407,13 @@ function buildHeroCelFrag(baked: boolean): string {
 
     // 4. Warm Skin Subsurface Scattering Terminator (luminous coral-peach shift at cel shadow edge)
     if (isSkin > 0.5) {
-      float sssBand = exp(-pow((ndotl - 0.08) / 0.16, 2.0));
+      float sssD = (ndotl - 0.08) / 0.16;
+      float sssBand = exp(-(sssD * sssD));
       vec3 sssCol = mix(vec3(0.96, 0.38, 0.24), vec3(0.68, 0.20, 0.26), bm * 0.65);
       color += sssCol * sssBand * (0.21 + 0.07 * closeUp);
 
       // Soft warm backlit scatter on ears / cheeks when sun grazes from behind
-      float backScatter = pow(clamp(dot(V, -L), 0.0, 1.0), 2.4) * pow(max(fresnel, 0.0001), 1.65);
+      float backScatter = pow(max(1e-4, clamp(dot(V, -L), 0.0, 1.0)), 2.4) * pow(max(fresnel, 0.0001), 1.65);
       color += vec3(0.96, 0.46, 0.30) * backScatter * 0.15 * (1.0 - bm * 0.72);
     }
 
@@ -472,7 +487,7 @@ function buildHeroCelFrag(baked: boolean): string {
       }
       if (bladeGleam > 0.5) {
         // Subtle animated gleam traveling along the Champion's blade edge
-        float edgeSweep = pow(max(0.0, sin(vLocalPos.y * 5.8 - uTime * 2.6) * 0.5 + 0.5), 14.0);
+        float edgeSweep = pow(max(1e-4, sin(vLocalPos.y * 5.8 - uTime * 2.6) * 0.5 + 0.5), 14.0);
         float edgeMask = smoothstep(0.18, 0.85, fresnel) * smoothstep(0.14, 0.35, vLocalPos.y);
         bladeSpec = max(bladeSpec, edgeSweep * edgeMask * 0.72);
       }
@@ -537,11 +552,11 @@ function buildHeroCelFrag(baked: boolean): string {
       color += vec3(1.0, 0.84, 0.34) * (auraRim * 0.42) * uGlowAmount;
     }
 
-    // Strict sub-bloom shoulder compression: all non-emissive hero colors stay <= 0.90 linear (<= 0.92 spec)
+    // Strict sub-bloom shoulder compression: C1-continuous knee at 0.76 (unit slope), asymptotes to 0.90 linear
     float maxCh = max(color.r, max(color.g, color.b));
     if (maxCh > 0.76) {
       float excess = maxCh - 0.76;
-      float compressed = 0.76 + (excess / (1.0 + excess * 7.0)) * 0.14;
+      float compressed = 0.76 + (excess * 0.14) / (0.14 + excess);
       color *= compressed / maxCh;
     }
 
@@ -647,27 +662,15 @@ export function createBakedHeroCelMaterial(
   });
 }
 
-function buildOutlineVert(baked: boolean): string {
-  const header = baked ? '#define USE_BAKED_OUTLINE\n' : '';
-  return (
-    header +
-    /* glsl */ `
-  #ifdef USE_BAKED_OUTLINE
-    attribute float aOutlineWidth;
-    attribute vec3 aOutlineColor;
-    varying vec3 vOutlineColor;
-  #else
-    uniform float uOutlineWidth;
-  #endif
+const BAKED_OUTLINE_VERT = /* glsl */ `
+  attribute float aOutlineWidth;
+  attribute vec3 aOutlineColor;
+  varying vec3 vOutlineColor;
   varying float vGameplayDist;
 
   void main() {
-    #ifdef USE_BAKED_OUTLINE
-      vOutlineColor = aOutlineColor;
-      float w = aOutlineWidth;
-    #else
-      float w = uOutlineWidth;
-    #endif
+    vOutlineColor = aOutlineColor;
+    float w = aOutlineWidth;
     vec4 mvOrigin = modelViewMatrix * vec4(position, 1.0);
     float dist = max(-mvOrigin.z, 1.0);
     // Keep delicate ink lines in title/showcase close-up, expand smoothly at top-down gameplay distance
@@ -677,58 +680,20 @@ function buildOutlineVert(baked: boolean): string {
     vec3 displaced = position + nrm * (w * distScale);
     gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
   }
-`
-  );
-}
+`;
 
-function buildOutlineFrag(baked: boolean): string {
-  const header = baked ? '#define USE_BAKED_OUTLINE\n' : '';
-  return (
-    header +
-    /* glsl */ `
-  #ifdef USE_BAKED_OUTLINE
-    varying vec3 vOutlineColor;
-  #else
-    uniform vec3 uOutlineColor;
-  #endif
+const BAKED_OUTLINE_FRAG = /* glsl */ `
+  varying vec3 vOutlineColor;
   varying float vGameplayDist;
 
   void main() {
-    #ifdef USE_BAKED_OUTLINE
-      vec3 baseInk = vOutlineColor;
-    #else
-      vec3 baseInk = uOutlineColor;
-    #endif
     // Deepen outline to crisp charcoal ink at gameplay distance for clear grayscale silhouette pop
-    vec3 inkColor = mix(baseInk, baseInk * 0.48, vGameplayDist);
+    vec3 inkColor = mix(vOutlineColor, vOutlineColor * 0.48, vGameplayDist);
     gl_FragColor = vec4(inkColor, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
-`
-  );
-}
-
-const OUTLINE_VERT = buildOutlineVert(false);
-const OUTLINE_FRAG = buildOutlineFrag(false);
-const BAKED_OUTLINE_VERT = buildOutlineVert(true);
-const BAKED_OUTLINE_FRAG = buildOutlineFrag(true);
-
-export function createOutlineMaterial(
-  width: number = 0.0045,
-  color: number = 0x3b2a24
-): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uOutlineWidth: { value: width },
-      uOutlineColor: { value: new THREE.Color(color) },
-    },
-    vertexShader: OUTLINE_VERT,
-    fragmentShader: OUTLINE_FRAG,
-    side: THREE.BackSide,
-    depthWrite: true,
-  });
-}
+`;
 
 export function createBakedOutlineMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
@@ -737,24 +702,6 @@ export function createBakedOutlineMaterial(): THREE.ShaderMaterial {
     side: THREE.BackSide,
     depthWrite: true,
   });
-}
-
-/**
- * Adds a clean, subtle inverted-hull ink contour child mesh for crisp BotW silhouette readability.
- */
-export function attachOutline(
-  mesh: THREE.Mesh,
-  width: number = 0.0042,
-  color: number = 0x3b2a24
-): THREE.Mesh {
-  const outlineMat = createOutlineMaterial(width, color);
-  const outlineMesh = new THREE.Mesh(mesh.geometry, outlineMat);
-  outlineMesh.name = `${mesh.name}_outline`;
-  outlineMesh.renderOrder = -1;
-  outlineMesh.castShadow = false;
-  outlineMesh.receiveShadow = false;
-  mesh.add(outlineMesh);
-  return outlineMesh;
 }
 
 export interface HeroPaletteMaterials {

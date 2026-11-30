@@ -62,9 +62,10 @@ const TRAIL_FRAG = /* glsl */ `
     float flow = uArc * 8.5 - t * 4.2;
     float s1 = abs(fract(flow) - 0.20);
     float s2 = abs(fract(flow * 1.65 + 0.41) - 0.18);
-    float spike = smoothstep(0.34, 0.0, s1) * 0.14 + smoothstep(0.28, 0.0, s2) * 0.08;
-    float crestBoost = 1.0 + 0.65 * exp(-pow((uArc - 0.20) / 0.22, 2.0));
-    float env = smoothstep(0.0, 0.10, uArc) * smoothstep(0.96, 0.42, uArc);
+    float spike = (1.0 - smoothstep(0.0, 0.34, s1)) * 0.14 + (1.0 - smoothstep(0.0, 0.28, s2)) * 0.08;
+    float crestD = (uArc - 0.20) / 0.22;
+    float crestBoost = 1.0 + 0.65 * exp(-(crestD * crestD));
+    float env = smoothstep(0.0, 0.10, uArc) * (1.0 - smoothstep(0.42, 0.96, uArc));
     return spike * crestBoost * env;
   }
 
@@ -81,12 +82,12 @@ const TRAIL_FRAG = /* glsl */ `
 
     // Calligraphic feathery tail erosion: dissolves tail into wispy ink-edged brushstrokes
     float tailLife = clamp(1.0 - vUv.x, 0.0, 1.0);
-    float erodeThresh = mix(0.02, 0.72, pow(vUv.x, 1.25));
+    float erodeThresh = mix(0.02, 0.72, pow(max(1e-4, vUv.x), 1.25));
     float erodeMask = smoothstep(erodeThresh - 0.12, erodeThresh + 0.16, brush * 0.82 + tailLife * 0.45);
     float inkFringe = smoothstep(erodeThresh - 0.14, erodeThresh + 0.04, brush * 0.82 + tailLife * 0.45)
                     * (1.0 - smoothstep(erodeThresh + 0.04, erodeThresh + 0.18, brush * 0.82 + tailLife * 0.45));
 
-    float edgeFade = smoothstep(0.0, 0.11, vUv.y) * smoothstep(1.0, 0.91, vUv.y);
+    float edgeFade = smoothstep(0.0, 0.11, vUv.y) * (1.0 - smoothstep(0.91, 1.0, vUv.y));
     float tailFade = pow(max(0.0001, tailLife), 1.15);
     float alpha = vAlpha * tailFade * edgeFade * erodeMask;
     if (alpha < 0.015) discard;
@@ -94,15 +95,15 @@ const TRAIL_FRAG = /* glsl */ `
     // Sawtooth white-cyan hot leading crest (tip edge)
     float jag = jaggedEdgeGraphic(vUv.x, uTime);
     float hotThresh = clamp(0.76 - jag * 0.75, 0.50, 0.84);
-    float isHotEdge = smoothstep(hotThresh - 0.025, hotThresh + 0.020, vUv.y) * smoothstep(0.88, 0.08, vUv.x);
-    float isHotCore = smoothstep(hotThresh + 0.055, hotThresh + 0.11, vUv.y) * smoothstep(0.68, 0.0, vUv.x);
-    float edgeHairline = smoothstep(0.036, 0.012, abs(vUv.y - (hotThresh - 0.024))) * smoothstep(0.75, 0.10, vUv.x);
+    float isHotEdge = smoothstep(hotThresh - 0.025, hotThresh + 0.020, vUv.y) * (1.0 - smoothstep(0.08, 0.88, vUv.x));
+    float isHotCore = smoothstep(hotThresh + 0.055, hotThresh + 0.11, vUv.y) * (1.0 - smoothstep(0.0, 0.68, vUv.x));
+    float edgeHairline = (1.0 - smoothstep(0.012, 0.036, abs(vUv.y - (hotThresh - 0.024)))) * (1.0 - smoothstep(0.10, 0.75, vUv.x));
 
     // Crackling luminous energy spine running along the slash (adapted from 01_arcane_slash_arc.glsl)
     float jx = (vnoise2(vec2(vUv.x * 22.0 - uTime * 7.5, 3.1)) - 0.5) * 0.095
              + (vnoise2(vec2(vUv.x * 48.0 - uTime * 14.0, 9.7)) - 0.5) * 0.042;
     float dVein = vUv.y - (0.62 + jx);
-    float veinMask = smoothstep(0.02, 0.12, vUv.x) * smoothstep(0.92, 0.30, vUv.x);
+    float veinMask = smoothstep(0.02, 0.12, vUv.x) * (1.0 - smoothstep(0.30, 0.92, vUv.x));
     float vein = exp(-dVein * dVein * 680.0) * veinMask;
     float veinHalo = exp(-dVein * dVein * 110.0) * veinMask * 0.42;
 
@@ -178,10 +179,17 @@ export class SwordTrail {
       indices.push(a, b, c, b, d, c);
     }
 
+    const posAttr = new THREE.BufferAttribute(this.positions, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    const uvAttr = new THREE.BufferAttribute(this.uvs, 2);
+    uvAttr.setUsage(THREE.DynamicDrawUsage);
+    const alphaAttr = new THREE.BufferAttribute(this.alphas, 1);
+    alphaAttr.setUsage(THREE.DynamicDrawUsage);
+
     this.geometry = new THREE.BufferGeometry();
-    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
-    this.geometry.setAttribute('uv', new THREE.BufferAttribute(this.uvs, 2));
-    this.geometry.setAttribute('aAlpha', new THREE.BufferAttribute(this.alphas, 1));
+    this.geometry.setAttribute('position', posAttr);
+    this.geometry.setAttribute('uv', uvAttr);
+    this.geometry.setAttribute('aAlpha', alphaAttr);
     this.geometry.setIndex(indices);
     this.geometry.setDrawRange(0, 0);
 
@@ -400,8 +408,6 @@ const DASH_GHOST_FRAG = /* glsl */ `
     float alpha = clamp((0.20 + 0.72 * fresnel + 0.24 * windStreak) * (0.55 + 0.45 * heightFade) * vAlpha, 0.0, 0.92);
     if (alpha < 0.01) discard;
     gl_FragColor = vec4(col, alpha);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
   }
 `;
 
@@ -527,6 +533,16 @@ export class DashAfterimageSystem {
     }
   }
 
+  public clear(): void {
+    for (let i = 0; i < this.slots.length; i++) {
+      this.slots[i].active = false;
+      this.slots[i].age = 0;
+    }
+    this.spawnAccum = 0.05;
+    this.instancedMesh.count = 0;
+    this.instancedMesh.visible = false;
+  }
+
   public update(
     dt: number,
     isDashing: boolean,
@@ -625,7 +641,7 @@ const SPARKLE_FRAG = /* glsl */ `
     if (vOpacity < 0.01) discard;
     float ndotv = clamp(abs(dot(normalize(vNormalView + vec3(1e-5)), normalize(vViewDir + vec3(1e-5)))), 0.0, 1.0);
     // Crisp crystalline diamond sparkle core + bright HDR center glint
-    vec3 col = mix(vColor * 1.15, vec3(1.85, 1.95, 2.05), pow(ndotv, 2.2) * 0.65);
+    vec3 col = mix(vColor * 1.15, vec3(1.85, 1.95, 2.05), pow(max(1e-4, ndotv), 2.2) * 0.65);
     gl_FragColor = vec4(col, clamp(vOpacity, 0.0, 0.95));
   }
 `;

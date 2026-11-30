@@ -15,9 +15,10 @@ export interface BotWLightingUniforms {
   uFogFar: { value: number };
   uTime: { value: number };
   uWindDir: { value: THREE.Vector2 };
+  uWindScroll: { value: THREE.Vector2 };
   uBloodMoon: { value: number };
   uPlayerPos: { value: THREE.Vector3 };
-  /** 3 dynamic combat flash lights: xyz = world pos, w = radius (>=0.5) or invRadiusSq (<0.5). */
+  /** 3 dynamic combat flash lights: xyz = world pos, w = radius. */
   uFlashLightPos: { value: THREE.Vector4[] };
   /** 3 dynamic combat flash lights: rgb = linear color, w = intensity. */
   uFlashLightCol: { value: THREE.Vector4[] };
@@ -34,6 +35,7 @@ export function createBotWLightingUniforms(): BotWLightingUniforms {
     uFogFar: { value: 210 },
     uTime: { value: 0 },
     uWindDir: { value: new THREE.Vector2(0.84, 0.54).normalize() },
+    uWindScroll: { value: new THREE.Vector2(0, 0) },
     uBloodMoon: { value: 0 },
     uPlayerPos: { value: new THREE.Vector3(0, 0, 0) },
     uFlashLightPos: {
@@ -103,8 +105,8 @@ export const BOTW_NOISE_GLSL = /* glsl */ `
  * Uses a fast 3-tap warped 2-octave cumulus (40% less fragment ALU across all grass & terrain pixels).
  */
 export const BOTW_CLOUD_SHADOW_GLSL = /* glsl */ `
-  float sampleBotwCloudSun(vec2 worldXZ, vec2 windDir, float t) {
-    vec2 drift = worldXZ * 0.0185 + windDir * (t * 0.165);
+  float sampleBotwCloudSun(vec2 worldXZ, vec2 windScroll) {
+    vec2 drift = worldXZ * 0.0185 + windScroll * 0.165;
     float w = botwVNoise(drift * 0.85 + vec2(4.2, -1.7)) - 0.5;
     vec2 q = drift + vec2(w * 0.65, -w * 0.52);
     float c1 = botwVNoise(q);
@@ -144,7 +146,7 @@ export const BOTW_SPRING_WIND_GLSL = /* glsl */ `
 
 /**
  * Fast inline 3-slot point flash-light evaluator synced from VfxLightPool via WorldManager.
- * Supports w = radius (>= 0.5) or w = invRadiusSq (< 0.5). Cleanly clamped to avoid blowout.
+ * Expects lp.w = light radius (clamped >= 0.5). Cleanly clamped to avoid blowout.
  */
 export const BOTW_FLASH_LIGHTS_GLSL = /* glsl */ `
   uniform vec4 uFlashLightPos[3];
@@ -161,7 +163,8 @@ export const BOTW_FLASH_LIGHTS_GLSL = /* glsl */ `
       if (lc.w > 0.001 && lp.w > 0.00001) {
         vec3 toL = lp.xyz - worldPos;
         float d2 = dot(toL, toL);
-        float invR2 = (lp.w < 0.5) ? lp.w : (1.0 / (lp.w * lp.w));
+        float invR = 1.0 / max(lp.w, 0.5);
+        float invR2 = invR * invR;
         float atten = clamp(1.0 - d2 * invR2, 0.0, 1.0);
         atten *= atten;
         float invD = inversesqrt(max(d2, 0.0001));
@@ -183,8 +186,6 @@ let cachedDirtTex: THREE.CanvasTexture | null = null;
 let cachedFoliageTex: THREE.CanvasTexture | null = null;
 let cachedStoneTex: THREE.CanvasTexture | null = null;
 let cachedBarkTex: THREE.CanvasTexture | null = null;
-let cachedShrineRuneTex: THREE.CanvasTexture | null = null;
-let cachedShrineRuneEmissiveTex: THREE.CanvasTexture | null = null;
 let cachedToonGradient: THREE.DataTexture | null = null;
 
 function createCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -512,230 +513,6 @@ export function getBarkTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Helper drawing the authentic BotW Travel Gate concentric Sheikah mandala & glyph ring
- * (ref-006) onto a 2D canvas context so base albedo and HDR emissive mask stay pixel-aligned.
- */
-function drawSheikahTravelGateGlyphs(
-  ctx: CanvasRenderingContext2D,
-  size: number,
-  strokeCol: string,
-  coreCol: string,
-  glowBlur: number,
-): void {
-  const cx = size * 0.5;
-  const cy = size * 0.5;
-
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.shadowColor = strokeCol;
-  ctx.shadowBlur = glowBlur;
-  ctx.strokeStyle = strokeCol;
-  ctx.fillStyle = coreCol;
-
-  // Outer twin framing circles (matches ref-006 crisp glowing rim)
-  ctx.lineWidth = 7.5;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 232, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.lineWidth = 4.2;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 214, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Inner glyph ring boundary
-  ctx.lineWidth = 5.0;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 174, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Dense ancient Sheikah script band between r=178 and r=210 (32 geometric runes)
-  ctx.lineWidth = 3.6;
-  const glyphCount = 32;
-  for (let i = 0; i < glyphCount; i++) {
-    const a = (i / glyphCount) * Math.PI * 2;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(a);
-
-    const variant = i % 4;
-    ctx.beginPath();
-    if (variant === 0) {
-      // Hooked Sheikah pillar glyph
-      ctx.moveTo(182, -7);
-      ctx.lineTo(205, -7);
-      ctx.lineTo(205, 5);
-      ctx.lineTo(192, 5);
-      ctx.moveTo(182, 3);
-      ctx.lineTo(182, 8);
-    } else if (variant === 1) {
-      // Concentric eye-dot bracket
-      ctx.moveTo(183, -6);
-      ctx.lineTo(183, 6);
-      ctx.lineTo(204, 6);
-      ctx.moveTo(194, -6);
-      ctx.lineTo(204, -6);
-      ctx.lineTo(204, -1);
-    } else if (variant === 2) {
-      // Spiral key glyph
-      ctx.moveTo(182, 0);
-      ctx.lineTo(196, 0);
-      ctx.lineTo(196, -7);
-      ctx.lineTo(206, -7);
-      ctx.lineTo(206, 7);
-      ctx.lineTo(188, 7);
-    } else {
-      // Twin chevron rune
-      ctx.moveTo(183, -7);
-      ctx.lineTo(195, 0);
-      ctx.lineTo(183, 7);
-      ctx.moveTo(205, -6);
-      ctx.lineTo(205, 6);
-    }
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Four interlocking BotW Travel Gate spiral scroll lobes inside r=164
-  ctx.lineWidth = 10.5;
-  for (let k = 0; k < 4; k++) {
-    const baseA = (k / 4) * Math.PI * 2 + Math.PI * 0.25;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(baseA);
-
-    // Sweeping outer scroll arc
-    ctx.beginPath();
-    ctx.arc(0, 0, 148, -0.58, 0.58);
-    ctx.stroke();
-
-    // Inner coiled Sheikah swirl lobe
-    ctx.beginPath();
-    ctx.arc(92, -30, 32, -Math.PI * 0.65, Math.PI * 0.85);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(92, 30, 26, -Math.PI * 0.85, Math.PI * 0.65);
-    ctx.stroke();
-
-    // Connecting bridge from central ring to lobe
-    ctx.lineWidth = 8.5;
-    ctx.beginPath();
-    ctx.moveTo(56, 0);
-    ctx.quadraticCurveTo(96, -12, 134, 0);
-    ctx.stroke();
-
-    // Glowing terminal constellation dots
-    ctx.beginPath();
-    ctx.arc(124, -46, 7.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(124, 46, 6.0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.lineWidth = 10.5;
-    ctx.restore();
-  }
-
-  // Central ring & iconic Sheikah Eye core
-  ctx.lineWidth = 7.5;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 56, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.lineWidth = 5.5;
-  ctx.beginPath();
-  ctx.ellipse(cx, cy, 36, 21, 0, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(cx, cy, 13, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Crisp bright inner core highlight lines (white-cyan core like ref-006)
-  ctx.shadowBlur = glowBlur * 0.35;
-  ctx.strokeStyle = coreCol;
-  ctx.lineWidth = 2.8;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 232, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(cx, cy, 174, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(cx, cy, 56, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.restore();
-}
-
-/**
- * Ancient Sheikah concentric rune texture for the central Shrine Dais (albedo).
- * Dark teal carved Sheikah stone (#2a4b59 family) paired with crisp glyph channels.
- */
-export function getShrineRuneTexture(): THREE.CanvasTexture {
-  if (cachedShrineRuneTex) return cachedShrineRuneTex;
-  const size = 512;
-  const [canvas, ctx] = createCanvas(size);
-  const cx = size * 0.5;
-  const cy = size * 0.5;
-
-  // Dark teal Sheikah stone background (#223c48–#2a4b59) for strong cyan rune contrast
-  ctx.fillStyle = '#24414e';
-  ctx.fillRect(0, 0, size, size);
-
-  // Subtle carved radial masonry slabs & weathering rings
-  ctx.strokeStyle = 'rgba(10, 22, 29, 0.72)';
-  ctx.lineWidth = 3;
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * Math.PI * 2;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(a) * 58, cy + Math.sin(a) * 58);
-    ctx.lineTo(cx + Math.cos(a) * 250, cy + Math.sin(a) * 250);
-    ctx.stroke();
-  }
-
-  for (const r of [64, 118, 168, 222, 246]) {
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(10, 22, 29, 0.75)';
-    ctx.lineWidth = 5;
-    ctx.stroke();
-  }
-
-  // Painted cyan rune inlay on stone surface (HDR emission handled cleanly by emissiveMap)
-  drawSheikahTravelGateGlyphs(ctx, size, '#2ad4ff', '#8cf4ff', 8);
-
-  cachedShrineRuneTex = new THREE.CanvasTexture(canvas);
-  cachedShrineRuneTex.colorSpace = THREE.SRGBColorSpace;
-  cachedShrineRuneTex.needsUpdate = true;
-  return cachedShrineRuneTex;
-}
-
-/**
- * Selective HDR emissive mask for the central Sheikah Travel Gate (black stone = 0 bloom,
- * vivid electric cyan glyphs & mandala = selective HDR cyan bloom matching ref-006).
- */
-export function getShrineRuneEmissiveTexture(): THREE.CanvasTexture {
-  if (cachedShrineRuneEmissiveTex) return cachedShrineRuneEmissiveTex;
-  const size = 512;
-  const [canvas, ctx] = createCanvas(size);
-
-  // Pure black background keeps surrounding dark teal stone strictly below bloom threshold
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, size, size);
-
-  // Rich electric cyan channels (minimal red so bloom stays vivid #5be1ff, not silvery-white)
-  drawSheikahTravelGateGlyphs(ctx, size, '#0ad4ff', '#7cf4ff', 10);
-
-  cachedShrineRuneEmissiveTex = new THREE.CanvasTexture(canvas);
-  cachedShrineRuneEmissiveTex.colorSpace = THREE.SRGBColorSpace;
-  cachedShrineRuneEmissiveTex.needsUpdate = true;
-  return cachedShrineRuneEmissiveTex;
-}
-
-/**
  * 3-step NearestFilter toon gradient for any standard MeshToonMaterial usage.
  */
 export function getToonGradientMap(): THREE.DataTexture {
@@ -832,11 +609,16 @@ const TOON_VERT = /* glsl */ `
       worldPosition.y -= abs(sway) * 0.18;
     }
 
-    mat3 normalMat = mat3(modelMatrix);
     #ifdef USE_INSTANCING
-      normalMat = mat3(modelMatrix) * mat3(instanceMatrix);
+      mat3 instMat = mat3(instanceMatrix);
+      vec3 c0 = instMat[0];
+      vec3 c1 = instMat[1];
+      vec3 c2 = instMat[2];
+      vec3 invSq = 1.0 / max(vec3(dot(c0, c0), dot(c1, c1), dot(c2, c2)), vec3(1e-6));
+      vWorldNormal = normalize(mat3(modelMatrix) * (instMat * (normal * invSq)));
+    #else
+      vWorldNormal = normalize(mat3(modelMatrix) * normal);
     #endif
-    vWorldNormal = normalize(normalMat * normal);
     vWorldPos = worldPosition.xyz;
 
     gl_Position = projectionMatrix * viewMatrix * worldPosition;
@@ -946,7 +728,7 @@ const TOON_FRAG = /* glsl */ `
       // V-groove chisel cross-section: radial * cos(halfAngle) - depth * sin(halfAngle)
       float halfW = 0.048;
       float grooveDepth = clamp(1.0 - radial / halfW, 0.0, 1.0);
-      float bevelLip = smoothstep(halfW * 2.1, halfW * 0.9, radial) * (1.0 - grooveDepth);
+      float bevelLip = (1.0 - smoothstep(halfW * 0.9, halfW * 2.1, radial)) * (1.0 - grooveDepth);
       return vec2(grooveDepth, bevelLip);
     }
   #endif
@@ -963,7 +745,7 @@ const TOON_FRAG = /* glsl */ `
         if (along > 0.5 && along < heroDist + 0.6) {
           float perpDist = length(camToFrag - rayDir * along);
           float radialCut = 1.0 - smoothstep(uCutawayRadius * 0.45, uCutawayRadius, perpDist);
-          float depthFade = smoothstep(heroDist + 0.55, heroDist - 1.1, along);
+          float depthFade = 1.0 - smoothstep(heroDist - 1.1, heroDist + 0.55, along);
           float cutAlpha = radialCut * depthFade;
           if (cutAlpha > 0.02 && cutAlpha > bayer4x4(gl_FragCoord.xy) * 0.94) {
             discard;
@@ -995,8 +777,8 @@ const TOON_FRAG = /* glsl */ `
       float warpY = (botwVNoise(vWorldPos.xz * 0.28) - 0.5) * 0.42;
       float yBed = vWorldPos.y + warpY;
       float strataBand = botwFbm3(vec2(yBed * 1.35, (vWorldPos.x - vWorldPos.z) * 0.22));
-      float bedSeam = smoothstep(0.09, 0.0, abs(fract(yBed * 0.92) - 0.5));
-      float vertJoint = smoothstep(0.055, 0.0, abs(fract((vWorldPos.x * 0.48 + vWorldPos.z * 0.37) + floor(yBed * 0.92) * 0.41) - 0.5));
+      float bedSeam = 1.0 - smoothstep(0.0, 0.09, abs(fract(yBed * 0.92) - 0.5));
+      float vertJoint = 1.0 - smoothstep(0.0, 0.055, abs(fract((vWorldPos.x * 0.48 + vWorldPos.z * 0.37) + floor(yBed * 0.92) * 0.41) - 0.5));
       float crack = max(bedSeam * 0.72, vertJoint * 0.55) * (1.0 - smoothstep(0.65, 0.92, N.y)) * detailFade;
 
       vec3 warmBed = mix(albedo * 0.84, albedo * 1.12, smoothstep(0.25, 0.78, strataBand));
@@ -1098,7 +880,7 @@ const TOON_FRAG = /* glsl */ `
     col += albedo * hemiLift * skyUp * surfaceAo;
 
     // Sun-aligned Fresnel rim light (warm sunlit edge in day, scarlet rim in Blood Moon)
-    float fresnel = pow(max(1.0 - max(dot(N, V), 0.0), 0.0), max(uRimPower, 0.5));
+    float fresnel = pow(max(1e-4, 1.0 - max(dot(N, V), 0.0)), max(uRimPower, 0.5));
     float sunAlign = smoothstep(-0.22, 0.65, NdotL) * 0.72 + 0.28;
     float rimMult = mix(1.0, 1.25, uBloodMoon);
     col += uRimColor * fresnel * sunAlign * uRimStrength * rimMult * surfaceAo;
@@ -1116,7 +898,8 @@ const TOON_FRAG = /* glsl */ `
     col = min(col + albedo * flashGlow + flashGlow * 0.16, vec3(0.98));
 
     // Sky-coupled aerial perspective distance haze
-    float sunHaze = pow(max(dot(-V, L), 0.0), 3.0) * (1.0 - uBloodMoon);
+    float sunHazeBase = max(dot(-V, L), 0.0);
+    float sunHaze = (sunHazeBase * sunHazeBase * sunHazeBase) * (1.0 - uBloodMoon);
     vec3 fogTint = mix(uFogColor, mix(uFogColor, uSunColor, 0.35), sunHaze * 0.42);
     float fogFactor = smoothstep(uFogNear, uFogFar, dist);
     col = mix(col, min(fogTint, vec3(0.90)), fogFactor * 0.92);
@@ -1178,6 +961,7 @@ export function createBotWToonMaterial(
       uFogFar: lighting.uFogFar,
       uTime: lighting.uTime,
       uWindDir: lighting.uWindDir,
+      uWindScroll: lighting.uWindScroll,
       uBloodMoon: lighting.uBloodMoon,
       uPlayerPos: lighting.uPlayerPos,
       uFlashLightPos: lighting.uFlashLightPos,
@@ -1242,6 +1026,7 @@ const TERRAIN_FRAG = /* glsl */ `
   uniform float uFogFar;
   uniform float uTime;
   uniform vec2 uWindDir;
+  uniform vec2 uWindScroll;
   uniform float uBloodMoon;
 
   varying vec3 vWorldPos;
@@ -1250,15 +1035,15 @@ const TERRAIN_FRAG = /* glsl */ `
   varying vec2 vWorldUv;
   varying vec3 vTerrainMask;
 
-  // Lightweight 2x2 Voronoi gravel clasts adapted from terrain/lib/03_bedded_canyon.glsl (L134-139)
+  // Clip-free 3x3 Voronoi gravel clasts adapted from terrain/lib/03_bedded_canyon.glsl (L134-139)
   float sampleGravelClasts(vec2 q, float fade) {
     if (fade <= 0.01) return 0.0;
     vec2 g = floor(q);
     vec2 f = fract(q);
     float dMin = 4.0;
     float cId = 0.0;
-    for (int y = 0; y <= 1; y++) {
-      for (int x = 0; x <= 1; x++) {
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
         vec2 o = vec2(float(x), float(y));
         vec2 r = o + 0.16 + 0.68 * botwHash22(g + o) - f;
         float d = dot(r, r);
@@ -1296,6 +1081,9 @@ const TERRAIN_FRAG = /* glsl */ `
 
     vec3 brushNear = texture2D(uGrassTex, vWorldUv * 1.45 + domainWarp * 0.16).rgb;
     vec3 brushFar = texture2D(uGrassTex, mat2(0.8, -0.6, 0.6, 0.8) * vWorldUv * 0.36 + vec2(0.37, 0.19)).rgb;
+    // Hoist detail texture fetches out of non-uniform branches so mipmap derivatives stay well-defined
+    vec3 dirtDet = texture2D(uDirtTex, wp * 0.22 + domainWarp * 0.12).rgb;
+    vec3 stoneDet = texture2D(uStoneTex, wp * 0.24).rgb;
 
     // Rich painterly yellow-green meadow blending seamlessly with GrassSystem roots
     float meadowMix = clamp(vTerrainMask.z * 0.55 + paintMacro * 0.45, 0.0, 1.0);
@@ -1327,7 +1115,6 @@ const TERRAIN_FRAG = /* glsl */ `
       float erodedPath = rawPath + pathNoise * 0.32 + fineEdge * 0.11;
       trailMask = smoothstep(0.30, 0.56, erodedPath) * smoothstep(0.04, 0.18, rawPath);
 
-      vec3 dirtDet = texture2D(uDirtTex, wp * 0.22 + domainWarp * 0.12).rgb;
       vec3 ochreCore = mix(vec3(0.32, 0.205, 0.085), vec3(0.47, 0.315, 0.135), paintMacro);
       vec3 dirtBase = mix(ochreCore, vVColor * 1.04, 0.28) * mix(vec3(1.0), dirtDet * 1.10, 0.65);
       float clast = sampleGravelClasts(wp * 1.55, clastFade * trailMask);
@@ -1344,7 +1131,6 @@ const TERRAIN_FRAG = /* glsl */ `
     // Central weathered dark-teal Sheikah plaza skirt
     float plazaMask = smoothstep(0.18, 0.72, vTerrainMask.y + fineEdge * 0.14);
     if (plazaMask > 0.005) {
-      vec3 stoneDet = texture2D(uStoneTex, wp * 0.24).rgb;
       vec3 plazaCol = vec3(0.095, 0.155, 0.182) * mix(vec3(0.88), stoneDet * 1.12, 0.62);
       baseCol = mix(baseCol, plazaCol, plazaMask * 0.92);
     }
@@ -1391,7 +1177,7 @@ const TERRAIN_FRAG = /* glsl */ `
     }
 
     // 5. Smooth drifting cumulus cloud shadows (identical to GrassSystem!) + spring-wind shimmer
-    float cloudSun = sampleBotwCloudSun(wp, uWindDir, uTime);
+    float cloudSun = sampleBotwCloudSun(wp, uWindScroll);
     vec2 windSample = evalBotwSpringWind(wp, uWindDir, uTime, 0.5);
     float windCrest = windSample.y * (1.0 - trailMask * 0.85) * (1.0 - cliffMask) * (1.0 - plazaMask);
 
@@ -1409,7 +1195,7 @@ const TERRAIN_FRAG = /* glsl */ `
     vec3 col = mix(shadowTone, litTone, litStep);
 
     // Subtle warm hill-crest Fresnel highlight
-    float rim = pow(max(1.0 - max(dot(N, V), 0.0), 0.0), 3.6) * smoothstep(0.15, 0.8, NdotL);
+    float rim = pow(max(1e-4, 1.0 - max(dot(N, V), 0.0)), 3.6) * smoothstep(0.15, 0.8, NdotL);
     col += uRimColor * rim * 0.065 * cloudSun * (1.0 - uBloodMoon * 0.65);
 
     // 6. Rich Blood Moon terrain: dark charcoal-plum shadows -> deep crimson-earth (NOT flat purple-magenta)
@@ -1432,7 +1218,8 @@ const TERRAIN_FRAG = /* glsl */ `
     col = min(col + baseCol * flashGlow * 1.15 + flashGlow * 0.22, vec3(0.98));
 
     // Sky-coupled aerial perspective haze into horizon
-    float sunHaze = pow(max(dot(-V, L), 0.0), 3.0) * (1.0 - uBloodMoon);
+    float sunHazeBase = max(dot(-V, L), 0.0);
+    float sunHaze = (sunHazeBase * sunHazeBase * sunHazeBase) * (1.0 - uBloodMoon);
     vec3 fogTint = mix(uFogColor, mix(uFogColor, uSunColor, 0.35), sunHaze * 0.42);
     float fogFactor = smoothstep(uFogNear, uFogFar, dist);
     col = mix(col, min(fogTint, vec3(0.90)), fogFactor * 0.94);
@@ -1461,6 +1248,7 @@ export function createBotWTerrainMaterial(lighting: BotWLightingUniforms): THREE
       uFogFar: lighting.uFogFar,
       uTime: lighting.uTime,
       uWindDir: lighting.uWindDir,
+      uWindScroll: lighting.uWindScroll,
       uBloodMoon: lighting.uBloodMoon,
       uFlashLightPos: lighting.uFlashLightPos,
       uFlashLightCol: lighting.uFlashLightCol,
@@ -1510,9 +1298,13 @@ const FOLIAGE_VERT = /* glsl */ `
     worldPosition.z += dispXZ.y;
     worldPosition.y -= length(dispXZ) * 0.16;
 
-    // Analytical Jacobian normal tilt along wind shear
-    mat3 normalMat = mat3(modelMatrix) * mat3(instanceMatrix);
-    vec3 wn = normalize(normalMat * normal);
+    // Analytical Jacobian normal tilt along wind shear (non-uniform instance scale safe)
+    mat3 instMat = mat3(instanceMatrix);
+    vec3 c0 = instMat[0];
+    vec3 c1 = instMat[1];
+    vec3 c2 = instMat[2];
+    vec3 invSq = 1.0 / max(vec3(dot(c0, c0), dot(c1, c1), dot(c2, c2)), vec3(1e-6));
+    vec3 wn = normalize(mat3(modelMatrix) * (instMat * (normal * invSq)));
     vec2 shear = uWindDir * (bendAmt * 0.35);
     wn.y -= dot(wn.xz, shear);
     vWorldNormal = normalize(wn);
@@ -1536,8 +1328,7 @@ const FOLIAGE_FRAG = /* glsl */ `
   uniform vec3 uFogColor;
   uniform float uFogNear;
   uniform float uFogFar;
-  uniform float uTime;
-  uniform vec2 uWindDir;
+  uniform vec2 uWindScroll;
   uniform float uBloodMoon;
   uniform vec3 uPlayerPos;
   uniform float uCutawayRadius;
@@ -1573,7 +1364,7 @@ const FOLIAGE_FRAG = /* glsl */ `
       if (along > 0.5 && along < heroDist + 0.6) {
         float perpDist = length(camToFrag - rayDir * along);
         float radialCut = 1.0 - smoothstep(uCutawayRadius * 0.45, uCutawayRadius, perpDist);
-        float depthFade = smoothstep(heroDist + 0.55, heroDist - 1.1, along);
+        float depthFade = 1.0 - smoothstep(heroDist - 1.1, heroDist + 0.55, along);
         float cutAlpha = radialCut * depthFade;
         if (cutAlpha > 0.02 && cutAlpha > fBayer4x4(gl_FragCoord.xy) * 0.94) {
           discard;
@@ -1599,7 +1390,7 @@ const FOLIAGE_FRAG = /* glsl */ `
     vec3 albedo = uBaseColor * mix(vVColor, painterTint, 0.36) * leafTone;
 
     // Shared drifting cumulus cloud shadows
-    float cloudSun = sampleBotwCloudSun(vWorldPos.xz, uWindDir, uTime);
+    float cloudSun = sampleBotwCloudSun(vWorldPos.xz, uWindScroll);
 
     // 3-band BotW cel canopy lighting with cool blue-green underside bounce
     float NdotL = dot(N, L);
@@ -1615,14 +1406,14 @@ const FOLIAGE_FRAG = /* glsl */ `
 
     // Chlorophyll Beer-Lambert backlit edge translucency (leaves/lib/10_grass_blade.glsl)
     float edgeThin = clamp(1.0 - smoothstep(0.42, 0.96, leafSample.a), 0.0, 1.0);
-    float backDot = pow(max(0.0, dot(V, -L)), 2.8);
+    float backDot = pow(max(1e-4, dot(V, -L)), 2.8);
     float backWrap = max(dot(-N, L), 0.0) * 0.55 + backDot * 0.55;
     float leafThick = mix(0.075, 0.022, max(edgeThin, vCrownHeight * 0.6));
     vec3 chloroTrans = exp(-vec3(15.0, 6.5, 42.0) * leafThick);
     col += albedo * chloroTrans * uSunColor * (0.28 * backWrap + 0.16 * edgeThin * cloudSun) * cloudSun * (1.0 - uBloodMoon * 0.85);
 
     // Soft sunlit crown rim catchlight
-    float fresnel = pow(max(1.0 - max(dot(N, V), 0.0), 0.0), 2.8);
+    float fresnel = pow(max(1e-4, 1.0 - max(dot(N, V), 0.0)), 2.8);
     col += uRimColor * fresnel * (0.22 + 0.12 * vCrownHeight) * cloudSun * (1.0 - uBloodMoon * 0.75);
 
     if (uBloodMoon > 0.001) {
@@ -1636,7 +1427,8 @@ const FOLIAGE_FRAG = /* glsl */ `
     col = min(col + albedo * flashGlow + flashGlow * 0.14, vec3(0.98));
 
     // Sky-coupled aerial perspective haze
-    float sunHaze = pow(max(dot(-V, L), 0.0), 3.0) * (1.0 - uBloodMoon);
+    float sunHazeBase = max(dot(-V, L), 0.0);
+    float sunHaze = (sunHazeBase * sunHazeBase * sunHazeBase) * (1.0 - uBloodMoon);
     vec3 fogTint = mix(uFogColor, mix(uFogColor, uSunColor, 0.35), sunHaze * 0.42);
     float fogFactor = smoothstep(uFogNear, uFogFar, dist);
     col = mix(col, min(fogTint, vec3(0.90)), fogFactor * 0.92);
@@ -1668,6 +1460,7 @@ export function createBotWFoliageMaterial(
       uFogFar: lighting.uFogFar,
       uTime: lighting.uTime,
       uWindDir: lighting.uWindDir,
+      uWindScroll: lighting.uWindScroll,
       uWindSway: { value: 0.24 },
       uBloodMoon: lighting.uBloodMoon,
       uPlayerPos: lighting.uPlayerPos,

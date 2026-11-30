@@ -83,8 +83,13 @@ const GRASS_VERT = /* glsl */ `
     worldPos.y -= length(dispXZ) * 0.24;
 
     // Analytical Jacobian normal deformation (windDeformNormal from common/wind.glsl)
-    mat3 normalMat = mat3(modelMatrix) * mat3(instanceMatrix);
-    vec3 wn = normalize(normalMat * normal);
+    // Correct for non-uniform instance scale via inverse squared column lengths
+    mat3 instMat = mat3(instanceMatrix);
+    vec3 c0 = instMat[0];
+    vec3 c1 = instMat[1];
+    vec3 c2 = instMat[2];
+    vec3 invSq = 1.0 / max(vec3(dot(c0, c0), dot(c1, c1), dot(c2, c2)), vec3(1e-6));
+    vec3 wn = normalize(mat3(modelMatrix) * (instMat * (normal * invSq)));
     wn.y -= dot(wn.xz, shearXZ * 0.62);
     // Bias grass normal softly skyward so top-down meadows stay velvety & painterly
     wn = normalize(mix(wn, vec3(0.0, 1.0, 0.0), 0.28));
@@ -107,8 +112,7 @@ const GRASS_FRAG = /* glsl */ `
   uniform vec3 uFogColor;
   uniform float uFogNear;
   uniform float uFogFar;
-  uniform float uTime;
-  uniform vec2 uWindDir;
+  uniform vec2 uWindScroll;
   uniform float uBloodMoon;
 
   varying float vHeightT;
@@ -138,7 +142,7 @@ const GRASS_FRAG = /* glsl */ `
     albedo = mix(albedo, tipCol, smoothstep(0.42, 1.0, vHeightT));
 
     // Shared drifting cumulus cloud shadows (identical to Terrain so grass & ground match!)
-    float cloudSun = sampleBotwCloudSun(vWorldPos.xz, uWindDir, uTime);
+    float cloudSun = sampleBotwCloudSun(vWorldPos.xz, uWindScroll);
 
     // Directional BotW sun shading with soft painterly wrap
     float NdotL = dot(N, L);
@@ -161,7 +165,8 @@ const GRASS_FRAG = /* glsl */ `
     float bladeThick = mix(0.088, 0.020, vHeightT);
     float pathLen = bladeThick / max(abs(dot(N, L)), 0.36);
     vec3 chloroTrans = exp(-sigma * pathLen);
-    float backWrap = max(dot(-N, L), 0.0) * 0.65 + 0.35 * pow(max(dot(V, -L), 0.0), 3.0);
+    float backBase = max(dot(V, -L), 0.0);
+    float backWrap = max(dot(-N, L), 0.0) * 0.65 + 0.35 * (backBase * backBase * backBase);
     float sssAmt = (0.36 * backWrap + 0.24 * waveHighlight) * cloudSun * (1.0 - uBloodMoon * 0.88);
     col += albedo * chloroTrans * uSunColor * sssAmt;
 
@@ -184,7 +189,8 @@ const GRASS_FRAG = /* glsl */ `
     col = min(col + albedo * flashGlow * 1.2 + flashGlow * 0.20, vec3(0.98));
 
     // Sky-coupled aerial-perspective fog
-    float sunHaze = pow(max(dot(-V, L), 0.0), 3.0) * (1.0 - uBloodMoon);
+    float sunHazeBase = max(dot(-V, L), 0.0);
+    float sunHaze = (sunHazeBase * sunHazeBase * sunHazeBase) * (1.0 - uBloodMoon);
     vec3 fogTint = mix(uFogColor, mix(uFogColor, uSunColor, 0.35), sunHaze * 0.42);
     float fogFactor = smoothstep(uFogNear, uFogFar, dist);
     col = mix(col, min(fogTint, vec3(0.90)), fogFactor * 0.94);
@@ -252,8 +258,7 @@ const FLOWER_FRAG = /* glsl */ `
   uniform vec3 uFogColor;
   uniform float uFogNear;
   uniform float uFogFar;
-  uniform float uTime;
-  uniform vec2 uWindDir;
+  uniform vec2 uWindScroll;
   uniform float uBloodMoon;
 
   varying vec3 vColor;
@@ -261,7 +266,7 @@ const FLOWER_FRAG = /* glsl */ `
   varying vec3 vWorldPos;
 
   void main() {
-    float cloudSun = sampleBotwCloudSun(vWorldPos.xz, uWindDir, uTime);
+    float cloudSun = sampleBotwCloudSun(vWorldPos.xz, uWindScroll);
     vec3 stemCol = vec3(0.16, 0.185, 0.044);
     vec3 petalCol = vColor * mix(vec3(1.0), uSunColor, 0.32) * 0.84;
     vec3 col = mix(stemCol, petalCol, smoothstep(0.45, 0.72, vTip));
@@ -279,7 +284,8 @@ const FLOWER_FRAG = /* glsl */ `
     float dist = length(toCam);
     vec3 V = toCam / max(dist, 0.0001);
     vec3 L = normalize(uSunDir + vec3(0.0, 0.00001, 0.0));
-    float sunHaze = pow(max(dot(-V, L), 0.0), 3.0) * (1.0 - uBloodMoon);
+    float sunHazeBase = max(dot(-V, L), 0.0);
+    float sunHaze = (sunHazeBase * sunHazeBase * sunHazeBase) * (1.0 - uBloodMoon);
     vec3 fogTint = mix(uFogColor, mix(uFogColor, uSunColor, 0.35), sunHaze * 0.42);
     float fogFactor = smoothstep(uFogNear, uFogFar, dist);
     col = mix(col, min(fogTint, vec3(0.90)), fogFactor * 0.94);
@@ -416,6 +422,8 @@ export class GrassSystem {
   private readonly grassMat: THREE.ShaderMaterial;
   private readonly flowerMat: THREE.ShaderMaterial;
   private readonly uPlayerPos = { value: new THREE.Vector3(0, 0, 0) };
+  private fullGrassCount = 0;
+  private fullFlowerCount = 0;
 
   constructor(
     scene: THREE.Scene,
@@ -434,6 +442,7 @@ export class GrassSystem {
       uniforms: {
         uTime: lighting.uTime,
         uWindDir: lighting.uWindDir,
+        uWindScroll: lighting.uWindScroll,
         uPlayerPos: this.uPlayerPos,
         uPushRadius: { value: 2.9 },
         uSunDir: lighting.uSunDir,
@@ -463,6 +472,7 @@ export class GrassSystem {
       uniforms: {
         uTime: lighting.uTime,
         uWindDir: lighting.uWindDir,
+        uWindScroll: lighting.uWindScroll,
         uPlayerPos: this.uPlayerPos,
         uPushRadius: { value: 2.5 },
         uSunDir: lighting.uSunDir,
@@ -596,6 +606,7 @@ export class GrassSystem {
 
       placed++;
     }
+    this.fullGrassCount = placed;
     this.grassMesh.count = placed;
 
     // Soft, muted meadow wildflowers (no cyan/coral dots that compete with XP gems or enemies)
@@ -640,7 +651,17 @@ export class GrassSystem {
 
       fPlaced++;
     }
+    this.fullFlowerCount = fPlaced;
     this.flowerMesh.count = fPlaced;
+  }
+
+  setLowQuality(enabled: boolean): void {
+    this.grassMesh.count = enabled
+      ? Math.max(1, Math.floor(this.fullGrassCount * 0.55))
+      : this.fullGrassCount;
+    this.flowerMesh.count = enabled
+      ? Math.max(1, Math.floor(this.fullFlowerCount * 0.55))
+      : this.fullFlowerCount;
   }
 
   update(playerPos: THREE.Vector3): void {
@@ -648,8 +669,10 @@ export class GrassSystem {
   }
 
   dispose(): void {
+    this.grassMesh.dispose();
     this.grassMesh.geometry.dispose();
     this.grassMat.dispose();
+    this.flowerMesh.dispose();
     this.flowerMesh.geometry.dispose();
     this.flowerMat.dispose();
     this.scene.remove(this.group);

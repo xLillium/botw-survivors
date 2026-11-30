@@ -227,12 +227,21 @@ export class WorldManager implements IWorldManager {
 
   setLowQuality(enabled: boolean): void {
     this.skyAndLighting.setLowQuality(enabled);
+    this.grass.setLowQuality(enabled);
+  }
+
+  setPixelRatio(dpr: number): void {
+    this.particles.setPixelRatio(dpr);
+  }
+
+  reset(): void {
+    this.particles.reset();
   }
 
   /**
    * Syncs up to 3 dynamic combat flash point lights (e.g. from VfxLightPool) into
    * Terrain, Grass, Wildflowers, Foliage Canopies, and Hyrule Props with zero allocations.
-   * Each position Vector4 holds (x, y, z, radius or invRadiusSq); each color holds (r, g, b, intensity).
+   * Each position Vector4 holds (x, y, z, radius); each color holds (r, g, b, intensity).
    */
   setFlashLights(positions: readonly THREE.Vector4[], colors: readonly THREE.Vector4[]): void {
     const dstPos = this.lighting.uFlashLightPos.value;
@@ -269,6 +278,7 @@ export class WorldManager implements IWorldManager {
   }
 
   update(dt: number, elapsed: number, focusPos: THREE.Vector3): void {
+    const safeDt = Math.min(dt, 0.05);
     this.lighting.uTime.value = elapsed;
     this.lighting.uPlayerPos.value.copy(focusPos);
 
@@ -276,6 +286,7 @@ export class WorldManager implements IWorldManager {
     const windAngle = 0.56 + Math.sin(elapsed * 0.24) * 0.22 + Math.cos(elapsed * 0.11) * 0.1;
     this.windDir.set(Math.cos(windAngle), Math.sin(windAngle));
     this.lighting.uWindDir.value.copy(this.windDir);
+    this.lighting.uWindScroll.value.addScaledVector(this.windDir, safeDt);
 
     this.skyAndLighting.update(dt, focusPos);
 

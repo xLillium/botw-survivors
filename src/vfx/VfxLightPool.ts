@@ -123,8 +123,9 @@ export class VfxLightPool {
         this.shaderLightCol[i].set(0, 0, 0, 0);
         continue;
       }
-      // Fast snap-up in first 12% then asymmetric quadratic cool-down
-      const env = t < 0.12 ? t / 0.12 : Math.pow(1 - (t - 0.12) / 0.88, 1.85);
+      // Fast snap-up in first 12% (from initial 0.4x peak) then asymmetric quadratic cool-down
+      const env =
+        t < 0.12 ? 0.4 + 0.6 * (t / 0.12) : Math.pow(1 - (t - 0.12) / 0.88, 1.85);
       const intensity = s.peakIntensity * Math.max(0, env);
       s.light.intensity = intensity;
       this.shaderLightPos[i].set(

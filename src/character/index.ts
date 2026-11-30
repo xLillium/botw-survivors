@@ -107,8 +107,9 @@ export class HeroController implements IHeroController {
 
   public forceState(state: HeroAnimState | null): void {
     this.animator.forceState(state);
-    if (state === 'idle' || state === 'run' || state === 'sprint') {
+    if (state === null || state === 'idle' || state === 'run' || state === 'sprint') {
       this.swordTrail.clear();
+      this.dashAfterimages.clear();
     }
   }
 
@@ -153,7 +154,10 @@ export class HeroController implements IHeroController {
    * Feeds up to 3 active combat flash lights (bombs, lightning, level-up) from VfxLightPool
    * directly into hero cel shaders with zero per-frame allocations.
    */
-  public setFlashLights(positions: THREE.Vector4[], colors: THREE.Vector4[]): void {
+  public setFlashLights(
+    positions: readonly THREE.Vector4[],
+    colors: readonly THREE.Vector4[]
+  ): void {
     const posBuf = this.palette.shared.uFlashLightPos.value;
     const colBuf = this.palette.shared.uFlashLightCol.value;
     const activeLen = Math.min(positions.length, colors.length);
@@ -200,6 +204,7 @@ export class HeroController implements IHeroController {
     if (this.worldVel.lengthSq() > 400) {
       this.worldVel.set(0, 0, 0);
       this.swordTrail.clear();
+      this.dashAfterimages.clear();
     }
     this.prevPos.copy(this.pos);
 
@@ -258,13 +263,29 @@ export class HeroController implements IHeroController {
     this.scene.remove(this.root);
     this.scene.remove(this.swordTrail.mesh);
 
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+
     const disposeObject = (obj: THREE.Object3D) => {
       obj.traverse((child) => {
+        if (child instanceof THREE.InstancedMesh) {
+          child.dispose();
+        }
         if (child instanceof THREE.Mesh) {
-          child.geometry.dispose();
+          if (!disposedGeos.has(child.geometry)) {
+            disposedGeos.add(child.geometry);
+            child.geometry.dispose();
+          }
           if (Array.isArray(child.material)) {
-            child.material.forEach((m) => m.dispose());
-          } else {
+            for (let i = 0; i < child.material.length; i++) {
+              const m = child.material[i];
+              if (!disposedMats.has(m)) {
+                disposedMats.add(m);
+                m.dispose();
+              }
+            }
+          } else if (!disposedMats.has(child.material)) {
+            disposedMats.add(child.material);
             child.material.dispose();
           }
         }
@@ -273,5 +294,13 @@ export class HeroController implements IHeroController {
 
     disposeObject(this.root);
     disposeObject(this.swordTrail.mesh);
+
+    // Also dispose baked-only source materials from this.palette (e.g. hairTie, tunic, trousers)
+    for (const val of Object.values(this.palette)) {
+      if (val instanceof THREE.Material && !disposedMats.has(val)) {
+        disposedMats.add(val);
+        val.dispose();
+      }
+    }
   }
 }

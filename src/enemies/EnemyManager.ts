@@ -462,6 +462,7 @@ export class EnemyManager implements IEnemyManager {
   private laserBeamGeo: THREE.CylinderGeometry;
   private bloodMoonIntensity = 0;
   private lastElapsed = 0;
+  private isUpdating = false;
 
   constructor(
     scene: THREE.Scene,
@@ -865,10 +866,10 @@ export class EnemyManager implements IEnemyManager {
     this.instancesView.push(inst);
     this.aliveCount += 1;
 
-    // Immediately push newly spawned instanced enemy so even spawns while paused render on frame 0
-    if (bucketId !== null) {
+    // Immediately push & commit only the spawned bucket when spawning outside update() (paused/title/debug)
+    if (bucketId !== null && !this.isUpdating) {
       this.pushInstancedRecord(record, this.lastElapsed);
-      this.instanced.endFrame();
+      this.instanced.commitSpawned(bucketId, isElite);
     }
 
     return inst;
@@ -1102,6 +1103,8 @@ export class EnemyManager implements IEnemyManager {
     let maxHinoxFlash = 0;
     let maxGuardianFlash = 0;
 
+    this.isUpdating = true;
+    try {
     this.instanced.beginFrame();
 
     // 1. Rebuild spatial hash grid for O(N) enemy separation using pooled bucket arrays
@@ -1170,6 +1173,16 @@ export class EnemyManager implements IEnemyManager {
         rec.squashY = sy;
         rec.squashXZ = sxz;
 
+        if (rec.deathTimer >= rec.deathDuration) {
+          TMP_VEC.set(e.pos.x, e.pos.y + Math.max(0.55, e.radius * 0.9), e.pos.z);
+          this.spawnDeathPuff(TMP_VEC, rec.deathColor, e.isBoss ? 2.4 : e.isElite ? 1.35 : 1.0, e.kind);
+          if (e.kind === 'chuchuBlue' || e.kind === 'chuchuFire' || e.kind === 'chuchuElectric') {
+            this.spawnChuchuJellySplat(e.pos, e.kind, e.isElite ? 1.22 : 1.0);
+          }
+          this.removeRecordAt(i);
+          continue;
+        }
+
         if (rec.rig) {
           if (p >= 0.42) {
             rec.rig.bodyGroup.position.y = rec.deathLiftY;
@@ -1182,16 +1195,6 @@ export class EnemyManager implements IEnemyManager {
           } else {
             this.setHitFlash(rec.rig, true);
           }
-        }
-
-        if (rec.deathTimer >= rec.deathDuration) {
-          TMP_VEC.set(e.pos.x, e.pos.y + Math.max(0.55, e.radius * 0.9), e.pos.z);
-          this.spawnDeathPuff(TMP_VEC, rec.deathColor, e.isBoss ? 2.4 : e.isElite ? 1.35 : 1.0, e.kind);
-          if (e.kind === 'chuchuBlue' || e.kind === 'chuchuFire' || e.kind === 'chuchuElectric') {
-            this.spawnChuchuJellySplat(e.pos, e.kind, e.isElite ? 1.22 : 1.0);
-          }
-          this.removeRecordAt(i);
-          continue;
         }
 
         if (rec.bucketId !== null) {
@@ -1402,6 +1405,9 @@ export class EnemyManager implements IEnemyManager {
 
     // 5. Upload dirty instanced buffers & commit exact active instance counts (0 GPU work for unused slots)
     this.instanced.endFrame();
+    } finally {
+      this.isUpdating = false;
+    }
   }
 
   private pushInstancedRecord(rec: EnemyRecord, elapsed: number): void {
@@ -1886,6 +1892,20 @@ export class EnemyManager implements IEnemyManager {
           if (laserSlot) {
             laserSlot.beamMesh.visible = true;
             laserSlot.reticleMesh.visible = true;
+            TMP_EYE.set(rec.instance.pos.x, rec.instance.pos.y + 2.45, rec.instance.pos.z);
+            this.positionLaserVisuals(
+              rec,
+              TMP_EYE,
+              rec.laserTarget,
+              0.105,
+              0.88,
+              COLOR_BEAM_TRACK_HDR,
+              0.0,
+              elapsed,
+            );
+          }
+          if (rec.rig?.guardianGlowMat) {
+            rec.rig.guardianGlowMat.color.copy(COLOR_BEAM_TRACK_HDR);
           }
           return 0.25;
         }
@@ -1947,7 +1967,8 @@ export class EnemyManager implements IEnemyManager {
     if (rec.guardianState === 'pulse_recover') {
       rec.guardianTimer += dt;
       if (rec.rig?.guardianGlowMat) {
-        rec.rig.guardianGlowMat.color.copy(COLOR_CYAN_HDR);
+        TMP_COLOR.copy(COLOR_CYAN_HDR).lerp(COLOR_CRIMSON_HDR, this.bloodMoonIntensity * 0.72);
+        rec.rig.guardianGlowMat.color.copy(TMP_COLOR);
       }
       if (rec.guardianTimer >= 0.55) {
         rec.guardianState = 'idle';
@@ -2598,7 +2619,7 @@ export class EnemyManager implements IEnemyManager {
     this.clearAll();
     for (let i = 0; i < this.bossDiscPool.length; i++) {
       const slot = this.bossDiscPool[i];
-      this.scene.remove(slot.mesh);
+      this.vfxGroup.remove(slot.mesh);
       slot.disc.geometry.dispose();
       slot.mat.dispose();
     }
@@ -2606,7 +2627,7 @@ export class EnemyManager implements IEnemyManager {
 
     for (let i = 0; i < this.bossLanePool.length; i++) {
       const slot = this.bossLanePool[i];
-      this.scene.remove(slot.mesh);
+      this.vfxGroup.remove(slot.mesh);
       slot.lane.geometry.dispose();
       slot.mat.dispose();
     }
@@ -2614,8 +2635,8 @@ export class EnemyManager implements IEnemyManager {
 
     for (let i = 0; i < this.bossLaserPool.length; i++) {
       const slot = this.bossLaserPool[i];
-      this.scene.remove(slot.beamMesh);
-      this.scene.remove(slot.reticleMesh);
+      this.vfxGroup.remove(slot.beamMesh);
+      this.vfxGroup.remove(slot.reticleMesh);
       slot.beamMat.dispose();
       slot.reticleDisc.geometry.dispose();
       slot.reticleMat.dispose();
@@ -2624,7 +2645,7 @@ export class EnemyManager implements IEnemyManager {
 
     for (let i = 0; i < this.shockwavePool.length; i++) {
       const sw = this.shockwavePool[i];
-      this.scene.remove(sw.mesh);
+      this.vfxGroup.remove(sw.mesh);
       sw.disc.geometry.dispose();
       sw.mat.dispose();
     }

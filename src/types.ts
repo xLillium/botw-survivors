@@ -552,7 +552,7 @@ export interface IHeroController {
     ambientColor: THREE.Color,
     rimColor?: THREE.Color,
   ): void;
-  setFlashLights?(positions: THREE.Vector4[], colors: THREE.Vector4[]): void;
+  setFlashLights?(positions: readonly THREE.Vector4[], colors: readonly THREE.Vector4[]): void;
   setWeaponVisual(weaponId: WeaponId, evolved: boolean): void;
   getHandWorldPosition(target: THREE.Vector3): THREE.Vector3;
   setFootstepCallback?(cb: (worldPos: THREE.Vector3) => void): void;
@@ -574,6 +574,8 @@ export interface IWorldManager {
   setBiomePhase(phase: BiomePhase, instant?: boolean): void;
   setBloodMoonIntensity(intensity: number): void;
   setLowQuality?(enabled: boolean): void;
+  setPixelRatio?(dpr: number): void;
+  reset?(): void;
   getWindDirection(): THREE.Vector2;
   getSunDirection(): THREE.Vector3;
   getLightingSnapshot?(): WorldLightingSnapshot;

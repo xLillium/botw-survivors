@@ -238,7 +238,7 @@ const SKY_FRAG = /* glsl */ `
 
     // Lush BotW 3-stop Rayleigh sky gradient (kept cleanly sub-bloom <= 0.92 luminance)
     vec3 skyCol = mix(uHorizon, uMidSky, smoothstep(-0.02, 0.25, h));
-    skyCol = mix(skyCol, uZenith, pow(clamp(smoothstep(0.16, 0.85, h), 0.0, 1.0), 0.78));
+    skyCol = mix(skyCol, uZenith, pow(max(1e-4, clamp(smoothstep(0.16, 0.85, h), 0.0, 1.0)), 0.78));
 
     vec3 sunD = normalize(uSunDir + vec3(0.0, 0.00001, 0.0));
     float sunDot = dot(dir, sunD);
@@ -252,12 +252,12 @@ const SKY_FRAG = /* glsl */ `
 
     // Soft sunlit golden horizon haze on the sun side (ref-001 vista warmth)
     float horizGlow = exp(-abs(h) * 7.5) * 0.15;
-    float sunHorizVeil = exp(-abs(h) * 5.2) * pow(sunDotPos, 2.2) * 0.26 * sunDay;
+    float sunHorizVeil = exp(-abs(h) * 5.2) * pow(max(1e-4, sunDotPos), 2.2) * 0.26 * sunDay;
     skyCol += uHorizon * horizGlow + uSunColor * sunHorizVeil;
 
     // Blood Moon smoldering crimson-ember horizon belt
     if (uBloodMoon > 0.01) {
-      float emberBelt = exp(-abs(h - 0.03) * 8.5) * (0.45 + 0.55 * pow(moonDotPos, 1.8));
+      float emberBelt = exp(-abs(h - 0.03) * 8.5) * (0.45 + 0.55 * pow(max(1e-4, moonDotPos), 1.8));
       skyCol += vec3(0.46, 0.06, 0.04) * emberBelt * uBloodMoon;
     }
 
@@ -274,7 +274,7 @@ const SKY_FRAG = /* glsl */ `
       float cirrusAlpha = smoothstep(0.54, 0.80, cNoise) * cirrusFade * 0.42;
       float cirrusHG = phaseHG(sunDot, 0.52);
       vec3 cirrusDay = mix(uCloudLit * 0.96, uSunColor, clamp(cirrusHG * 0.55, 0.0, 0.45));
-      vec3 cirrusBM = mix(vec3(0.24, 0.05, 0.06), vec3(0.72, 0.16, 0.10), pow(moonDotPos, 2.0));
+      vec3 cirrusBM = mix(vec3(0.24, 0.05, 0.06), vec3(0.72, 0.16, 0.10), moonDotPos * moonDotPos);
       vec3 cirrusCol = mix(cirrusDay, cirrusBM, uBloodMoon);
       skyCol = mix(skyCol, cirrusCol, cirrusAlpha);
 
@@ -339,7 +339,8 @@ const SKY_FRAG = /* glsl */ `
     skyCol = clamp(skyCol, vec3(0.0), vec3(0.92));
 
     // Sun disc + soft HDR sunlit bloom (ref-001/03)
-    float sunHalo = pow(sunDotPos, 8.0) * 0.24 + pow(sunDotPos, 38.0) * 0.46;
+    float safeSunDot = max(1e-4, sunDotPos);
+    float sunHalo = pow(safeSunDot, 8.0) * 0.24 + pow(safeSunDot, 38.0) * 0.46;
     float sunDisc = smoothstep(0.9945, 0.9985, sunDotPos);
     skyCol += uSunColor * (sunHalo + sunDisc * 2.2) * sunDay;
 
@@ -379,7 +380,7 @@ const SKY_FRAG = /* glsl */ `
         float crater = fbm4(mUv * 3.6 + vec2(2.1, 1.4));
         float lavaVeins = smoothstep(0.36, 0.72, crater);
         vec3 moonCol = mix(vec3(1.75, 0.11, 0.07), vec3(4.5, 1.48, 0.24), lavaVeins);
-        float limb = smoothstep(1.0, 0.26, length(mUv));
+        float limb = 1.0 - smoothstep(0.26, 1.0, length(mUv));
         moonCol *= 0.84 + 0.36 * limb;
         skyCol = mix(skyCol, moonCol, disc * bmVis);
       }
@@ -396,7 +397,7 @@ const SKY_FRAG = /* glsl */ `
 
     // Lower hemisphere smoothly melts into horizon fog
     if (h < 0.0) {
-      skyCol = mix(skyCol, min(uHorizon * 0.88, vec3(0.88)), smoothstep(0.0, -0.15, h));
+      skyCol = mix(skyCol, min(uHorizon * 0.88, vec3(0.88)), 1.0 - smoothstep(-0.15, 0.0, h));
     }
 
     // NaN/Inf-safe HDR clamp
@@ -473,7 +474,7 @@ const MOUNTAIN_FRAG = /* glsl */ `
     vec3 Vdir = toFrag / max(dist, 0.0001);
 
     float sunDay = 1.0 - smoothstep(0.18, 0.82, uBloodMoon);
-    float sunAlign = pow(max(dot(Vdir, L), 0.0), 2.8) * sunDay;
+    float sunAlign = pow(max(1e-4, dot(Vdir, L)), 2.8) * sunDay;
     float detailFade = 1.0 - smoothstep(140.0, 265.0, dist);
 
     // 1. World-space bedded limestone strata (adapted from terrain/lib/03_bedded_canyon.glsl)
@@ -885,6 +886,17 @@ export class SkyAndLighting {
     this.syncUniformsAndLights(new THREE.Vector3(0, 0, 0));
   }
 
+  private blendColor(
+    cur: THREE.Color,
+    a: THREE.Color,
+    b: THREE.Color,
+    bmWeight: number,
+    rate: number,
+  ): void {
+    this.tmpColor.copy(a).lerp(b, bmWeight);
+    cur.lerp(this.tmpColor, rate);
+  }
+
   update(dt: number, focusPos: THREE.Vector3): void {
     const basePreset = this.showcaseMode ? BIOME_PRESETS.morning : BIOME_PRESETS[this.targetBiome];
     const bmPreset = BIOME_PRESETS.bloodmoon;
@@ -894,25 +906,20 @@ export class SkyAndLighting {
 
     const rate = 1 - Math.exp(-Math.min(dt, 0.1) * 1.85);
 
-    const blendColor = (cur: THREE.Color, a: THREE.Color, b: THREE.Color) => {
-      this.tmpColor.copy(a).lerp(b, bmWeight);
-      cur.lerp(this.tmpColor, rate);
-    };
-
-    blendColor(this.curZenith, basePreset.zenith, bmPreset.zenith);
-    blendColor(this.curMidSky, basePreset.midSky, bmPreset.midSky);
-    blendColor(this.curHorizon, basePreset.horizon, bmPreset.horizon);
-    blendColor(this.curCloudLit, basePreset.cloudLit, bmPreset.cloudLit);
-    blendColor(this.curCloudShadow, basePreset.cloudShadow, bmPreset.cloudShadow);
-    blendColor(this.curSunColor, basePreset.sunColor, bmPreset.sunColor);
-    blendColor(this.curShadowColor, basePreset.shadowColor, bmPreset.shadowColor);
-    blendColor(this.curRimColor, basePreset.rimColor, bmPreset.rimColor);
-    blendColor(this.curFogColor, basePreset.fogColor, bmPreset.fogColor);
-    blendColor(this.curHemiSky, basePreset.hemiSky, bmPreset.hemiSky);
-    blendColor(this.curHemiGround, basePreset.hemiGround, bmPreset.hemiGround);
-    blendColor(this.curFillColor, basePreset.fillColor, bmPreset.fillColor);
-    blendColor(this.curMountainNear, basePreset.mountainNear, bmPreset.mountainNear);
-    blendColor(this.curMountainFar, basePreset.mountainFar, bmPreset.mountainFar);
+    this.blendColor(this.curZenith, basePreset.zenith, bmPreset.zenith, bmWeight, rate);
+    this.blendColor(this.curMidSky, basePreset.midSky, bmPreset.midSky, bmWeight, rate);
+    this.blendColor(this.curHorizon, basePreset.horizon, bmPreset.horizon, bmWeight, rate);
+    this.blendColor(this.curCloudLit, basePreset.cloudLit, bmPreset.cloudLit, bmWeight, rate);
+    this.blendColor(this.curCloudShadow, basePreset.cloudShadow, bmPreset.cloudShadow, bmWeight, rate);
+    this.blendColor(this.curSunColor, basePreset.sunColor, bmPreset.sunColor, bmWeight, rate);
+    this.blendColor(this.curShadowColor, basePreset.shadowColor, bmPreset.shadowColor, bmWeight, rate);
+    this.blendColor(this.curRimColor, basePreset.rimColor, bmPreset.rimColor, bmWeight, rate);
+    this.blendColor(this.curFogColor, basePreset.fogColor, bmPreset.fogColor, bmWeight, rate);
+    this.blendColor(this.curHemiSky, basePreset.hemiSky, bmPreset.hemiSky, bmWeight, rate);
+    this.blendColor(this.curHemiGround, basePreset.hemiGround, bmPreset.hemiGround, bmWeight, rate);
+    this.blendColor(this.curFillColor, basePreset.fillColor, bmPreset.fillColor, bmWeight, rate);
+    this.blendColor(this.curMountainNear, basePreset.mountainNear, bmPreset.mountainNear, bmWeight, rate);
+    this.blendColor(this.curMountainFar, basePreset.mountainFar, bmPreset.mountainFar, bmWeight, rate);
 
     const desiredSunDir = this.showcaseMode
       ? this.showcaseSunDir

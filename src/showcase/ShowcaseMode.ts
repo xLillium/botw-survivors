@@ -104,8 +104,8 @@ export class ShowcaseMode {
     this.angleDeg = 26;
     this.customDistance = null;
 
-    this.world.setBiomePhase('morning', true);
     this.world.setBloodMoonIntensity(0);
+    this.world.setBiomePhase('morning', true);
     this.world.setShowcaseLighting(true);
 
     const gy = this.world.getGroundHeight(0, 0);

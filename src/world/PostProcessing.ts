@@ -3,6 +3,7 @@ import {
   BlendFunction,
   BloomEffect,
   Effect,
+  EffectAttribute,
   EffectComposer,
   EffectPass,
   RenderPass,
@@ -182,7 +183,8 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
       // Sun-coupled Mie forward scatter: warm sunlit golden haze toward sun, cool blue-grey veil away
       vec3 sunD = normalize(uSunDir + vec3(0.0, 0.00001, 0.0));
       float sunDay = 1.0 - smoothstep(0.18, 0.82, uBloodMoon);
-      float sunAlign = pow(max(dot(rayDir, sunD), 0.0), 3.0) * sunDay;
+      float s = max(dot(rayDir, sunD), 0.0);
+      float sunAlign = s * s * s * sunDay;
 
       vec3 warmMie = mix(uHorizonColor, uSunColor, 0.32);
       vec3 dayHaze = mix(uHazeColor, warmMie, clamp(0.18 + sunAlign * 0.65, 0.0, 0.82));
@@ -308,7 +310,7 @@ float speedLines(float ang, float r, float seed) {
   float l1 = angularNoise(ang, 140.0, 2.0 + seed);
   float l2 = angularNoise(ang, 280.0, 8.0 + seed);
   float base = clamp(l1 * 0.5 + l2 * 0.65, 0.0, 1.0);
-  return pow(max(0.0001, base), 3.0) * smoothstep(0.14, 0.42, r);
+  return base * base * base * smoothstep(0.14, 0.42, r);
 }
 
 void main() {
@@ -515,6 +517,15 @@ function isNonDepthWriteMaterial(material: THREE.Material | THREE.Material[]): b
   return material.depthWrite === false || material.type === 'ShadowMaterial';
 }
 
+class ColorOnlySMAAEffect extends SMAAEffect {
+  constructor(options?: ConstructorParameters<typeof SMAAEffect>[0]) {
+    super(options);
+    // Color-mode SMAA does not sample depth; clearing EffectAttribute.DEPTH avoids
+    // EffectComposer allocating unused FloatType DepthTextures and per-frame depth blits.
+    this.setAttributes(EffectAttribute.CONVOLUTION);
+  }
+}
+
 export class PostProcessingPipeline {
   public readonly depthUniforms: DepthSharedUniforms;
 
@@ -531,8 +542,6 @@ export class PostProcessingPipeline {
   private smaaPass: EffectPass | null = null;
   private bloomEffect: BloomEffect | null = null;
   private gradeEffect: BotWGradeEffect | null = null;
-  private smaaEffect: SMAAEffect | null = null;
-  private toneMappingEffect: ToneMappingEffect | null = null;
 
   private beforeDepthPass: (() => void) | null = null;
   private afterDepthPass: (() => void) | null = null;
@@ -755,7 +764,6 @@ export class PostProcessingPipeline {
       this.composer.removePass(this.smaaPass);
       this.smaaPass.dispose();
       this.smaaPass = null;
-      this.smaaEffect = null;
     }
     if (this.effectPass !== null) {
       this.composer.removePass(this.effectPass);
@@ -763,7 +771,6 @@ export class PostProcessingPipeline {
       this.effectPass = null;
       this.bloomEffect = null;
       this.gradeEffect = null;
-      this.toneMappingEffect = null;
     }
 
     const isLow = this.lowQuality;
@@ -798,7 +805,6 @@ export class PostProcessingPipeline {
 
     this.bloomEffect = bloom;
     this.gradeEffect = grade;
-    this.toneMappingEffect = toneMapping;
     this.effectPass = effectPass;
 
     this.composer.addPass(effectPass);
@@ -809,11 +815,10 @@ export class PostProcessingPipeline {
 
       // Pass 3: SMAA runs STRICTLY AFTER ToneMapping in post-tonemapped LDR space,
       // and owns the final sRGB encode (renderToScreen = true permanently -> zero shader recompiles!)
-      const smaa = new SMAAEffect({
+      const smaa = new ColorOnlySMAAEffect({
         preset: SMAAPreset.MEDIUM,
       });
       const smaaPass = new EffectPass(this.camera, smaa);
-      this.smaaEffect = smaa;
       this.smaaPass = smaaPass;
       this.composer.addPass(smaaPass);
     }
@@ -1086,16 +1091,33 @@ export class PostProcessingPipeline {
     // Opaque depth pre-pass (skipped on lowQuality; excludes VFX, grass, sky, distant ridges & shadow overlay)
     if (this.depthUniforms.uHasDepth.value > 0.5 && this.beforeDepthPass && this.afterDepthPass) {
       const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
+      const prevDepthTex = this.depthUniforms.tDepth.value;
+      const prevHasDepth = this.depthUniforms.uHasDepth.value;
+      let beforeCalled = false;
       this.renderer.shadowMap.autoUpdate = false;
-      this.beforeDepthPass();
-      this.hideNonDepthPassObjects();
-      this.renderer.setRenderTarget(this.depthTarget);
-      this.renderer.clear();
-      this.renderer.render(this.scene, this.camera);
-      this.renderer.setRenderTarget(null);
-      this.restoreNonDepthPassObjects();
-      this.afterDepthPass();
-      this.renderer.shadowMap.autoUpdate = prevShadowAuto;
+      this.depthUniforms.tDepth.value = null;
+      this.depthUniforms.uHasDepth.value = 0;
+      try {
+        this.beforeDepthPass();
+        beforeCalled = true;
+        this.hideNonDepthPassObjects();
+        this.renderer.setRenderTarget(this.depthTarget);
+        this.renderer.state.buffers.color.setMask(false);
+        this.renderer.state.buffers.color.setLocked(true);
+        this.renderer.clear(false, true, false);
+        this.renderer.render(this.scene, this.camera);
+      } finally {
+        this.renderer.state.buffers.color.setLocked(false);
+        this.renderer.state.buffers.color.setMask(true);
+        this.renderer.setRenderTarget(null);
+        this.restoreNonDepthPassObjects();
+        if (beforeCalled) {
+          this.afterDepthPass();
+        }
+        this.depthUniforms.tDepth.value = prevDepthTex;
+        this.depthUniforms.uHasDepth.value = prevHasDepth;
+        this.renderer.shadowMap.autoUpdate = prevShadowAuto;
+      }
     }
 
     if (this.gradeEffect !== null) {
@@ -1128,8 +1150,6 @@ export class PostProcessingPipeline {
     this.smaaPass = null;
     this.bloomEffect = null;
     this.gradeEffect = null;
-    this.smaaEffect = null;
-    this.toneMappingEffect = null;
     this.cachedSkyAtmosphere = null;
     this.depthTraverseStack.length = 0;
     this.depthHiddenObjects.length = 0;

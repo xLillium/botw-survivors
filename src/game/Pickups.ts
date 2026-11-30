@@ -90,12 +90,13 @@ const CRYSTAL_RUPEE_FRAG = /* glsl */ `
     vec3 N = normalize(vNormal + vec3(0.0, 1e-4, 0.0));
     vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
     vec3 L = normalize(vec3(0.54, 0.74, 0.40));
-    vec3 H = normalize(L + V);
+    vec3 hRaw = L + V;
+    vec3 H = hRaw * inversesqrt(max(dot(hRaw, hRaw), 1e-6));
 
     float ndl = dot(N, L);
     float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
     float ndoth = clamp(dot(N, H), 0.0, 1.0);
-    float fresnel = pow(1.0 - ndotv, 2.9);
+    float fresnel = pow(max(1.0 - ndotv, 1e-4), 2.9);
 
     // Crisp 3-band cut-crystal facet shading
     float celMid = smoothstep(-0.18, 0.08, ndl);
@@ -109,10 +110,13 @@ const CRYSTAL_RUPEE_FRAG = /* glsl */ `
     // View-dependent first-order Bragg diffraction iridescence (lambda = 2*n*d*cos(theta))
     float braggPhase = ndotv * 5.2 + ndoth * 4.6 + vLocalPos.y * 3.4;
     vec3 braggSpectrum = 0.5 + 0.5 * cos(braggPhase + vec3(0.0, 2.094, 4.188));
-    float braggMask = pow(ndoth, 12.0) * 0.68 + pow(1.0 - ndotv, 3.5) * 0.36;
+    float h2 = ndoth * ndoth;
+    float h4 = h2 * h2;
+    float h12 = h4 * h4 * h4;
+    float braggMask = h12 * 0.68 + pow(max(1.0 - ndotv, 1e-4), 3.5) * 0.36;
 
     // Razor-sharp specular facet glint + Fresnel edge sparkle
-    float specGlint = pow(ndoth, 28.0) * 0.92;
+    float specGlint = (h12 * h12 * h4) * 0.92;
     vec3 crystalBase = vColor * (facetShade + innerGlow * 0.42 + heightSpark);
     vec3 edgeSparkle = (vColor * 0.55 + vec3(0.95, 1.0, 1.05) * 0.65) * fresnel * 0.85;
     vec3 iridFlash = mix(vColor, braggSpectrum * 1.45 + vec3(0.35), 0.52) * braggMask * 0.72;
@@ -136,10 +140,13 @@ const HDR_PICKUP_FRAG = /* glsl */ `
     vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
     vec3 L = normalize(vec3(0.54, 0.74, 0.40));
     float ndl = dot(N, L);
-    float fresnel = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 3.0);
+    float invNdotV = 1.0 - clamp(abs(dot(N, V)), 0.0, 1.0);
+    float fresnel = invNdotV * invNdotV * invNdotV;
     // Crisp 2-step BotW cel facet shading + clean Fresnel rim preserving selective HDR bloom
     float cel = mix(0.70, 1.18, smoothstep(-0.08, 0.22, ndl));
-    float topGlint = pow(max(N.y * 0.65 + ndl * 0.35, 0.0), 6.0) * 0.24;
+    float topBase = max(N.y * 0.65 + ndl * 0.35, 0.0);
+    float top2 = topBase * topBase;
+    float topGlint = (top2 * top2 * top2) * 0.24;
     vec3 col = vColor * cel + (vec3(topGlint) + vec3(0.32) * fresnel) * min(vColor + vec3(0.2), vec3(1.5));
     col = clamp(col, vec3(0.0), vec3(5.0));
     gl_FragColor = vec4(col, 1.0);
@@ -1403,6 +1410,14 @@ export class PickupManager {
   public dispose(): void {
     this.clearAll();
     this.scene.remove(this.group);
+
+    this.xpMesh.dispose();
+    this.appleMesh.dispose();
+    this.magnetMesh.dispose();
+    this.potMesh.dispose();
+    this.barrelMesh.dispose();
+    this.shardMesh.dispose();
+    this.sparkleMesh.dispose();
 
     this.rupeeGeo.dispose();
     this.appleMergedGeo.dispose();

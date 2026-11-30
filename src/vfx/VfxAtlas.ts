@@ -305,7 +305,7 @@ GeodesicHexInfo evalGeodesicHex(vec3 dir) {
 
 /**
  * Infinite-resolution fwidth-antialiased procedural Sheikah/arcane rune sigil
- * and radial ground-slam fracture helpers (100% WebGL1/2 safe, float mod()).
+ * and radial ground-slam fracture helpers (WebGL2 / Three.js 0.170, float mod()).
  * Adapted from glsl-studies/vfx_palette/lib/04_arcane_ground_slam_sigil.glsl.
  */
 export const ARCANE_RUNE_SDF_GLSL = /* glsl */ `
@@ -342,7 +342,7 @@ float vfxSdEqTri2(vec2 p, float r) {
   return -length(p) * sign(p.y);
 }
 
-// 12 procedural geometric Sheikah/arcane glyphs in [-0.5, 0.5]^2 (float mod, WebGL1/2 safe)
+// 12 procedural geometric Sheikah/arcane glyphs in [-0.5, 0.5]^2 (float mod, WebGL2 / Three.js 0.170)
 float vfxSdArcaneRune(vec2 p, float idFloat) {
   float d = 1e5;
   float m = mod(floor(idFloat + 0.5), 12.0);
@@ -414,7 +414,7 @@ float vfxSdArcaneRune(vec2 p, float idFloat) {
 vec2 vfxEvalSheikahSigil(vec2 p, float timeVal) {
   float r = length(p);
   float ang = atan(p.y, p.x + 1e-5);
-  float fw = max(length(fwidth(p)) * 1.15, 0.004);
+  float fw = clamp(length(fwidth(p)) * 1.15, 0.004, 0.25);
 
   // Concentric carved rings
   float dRingOut1 = abs(r - 0.90) - 0.018;
@@ -464,7 +464,7 @@ vec2 vfxEvalSheikahSigil(vec2 p, float timeVal) {
   float crisp = 1.0 - smoothstep(-fw * 0.5, fw * 1.2, dSigil);
   float pulse = 0.88 + 0.12 * sin(timeVal * 3.8 + r * 5.0);
   float bloom = (exp(-max(dSigil, 0.0) * 18.0) * 0.58 + exp(-max(dSigil, 0.0) * 6.0) * 0.20)
-              * smoothstep(1.0, 0.84, r);
+              * (1.0 - smoothstep(0.84, 1.0, r));
 
   return vec2(crisp * pulse, bloom * pulse);
 }
@@ -494,18 +494,18 @@ vec2 vfxEvalRadialCracks(vec2 p, float openAmt) {
     float da = mod(ang - a0 + jig * smoothstep(0.10, 0.55, r) + 3.14159265, 6.2831853) - 3.14159265;
     float arcD = abs(da) * max(r, 0.08);
     float reach = maxReach * (0.78 + 0.24 * fract(sin(fi * 19.3) * 43758.5));
-    float taper = smoothstep(reach, 0.10, r);
+    float taper = 1.0 - smoothstep(0.10, max(reach, 0.12), r);
     float w = (0.036 * taper + 0.005) * mix(0.85, 1.18, openAmt);
-    float c = smoothstep(w, w * 0.18, arcD) * smoothstep(reach, reach - 0.18, r);
+    float c = (1.0 - smoothstep(w * 0.18, w, arcD)) * (1.0 - smoothstep(reach - 0.18, reach, r));
     crackMask = max(crackMask, c);
     minDist = min(minDist, arcD / max(w, 0.004));
   }
 
-  float crater = smoothstep(0.32, 0.12, r + (vfxRuneNoise2(p * 7.0) - 0.5) * 0.10);
+  float crater = 1.0 - smoothstep(0.12, 0.32, r + (vfxRuneNoise2(p * 7.0) - 0.5) * 0.10);
   crackMask = max(crackMask, crater);
 
-  float edgeGlow = smoothstep(2.2, 0.30, minDist) * smoothstep(maxReach, 0.10, r);
-  edgeGlow = max(edgeGlow, smoothstep(0.42, 0.10, r));
+  float edgeGlow = (1.0 - smoothstep(0.30, 2.2, minDist)) * (1.0 - smoothstep(0.10, max(maxReach, 0.12), r));
+  edgeGlow = max(edgeGlow, 1.0 - smoothstep(0.10, 0.42, r));
   return vec2(clamp(crackMask, 0.0, 1.0), clamp(edgeGlow, 0.0, 1.0));
 }
 `;

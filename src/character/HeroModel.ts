@@ -1192,6 +1192,7 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
     blushGeo.dispose();
   }
   const blushMesh = new THREE.Mesh(mergeAndDispose(blushParts, 'CheekBlush'), mat.cheekBlush);
+  blushMesh.name = 'CheekBlush';
   head.add(blushMesh);
 
   // Expressive Eyes (static sclera & lashes merged into 1 head mesh; each iris = 1 merged mesh)
@@ -1212,11 +1213,13 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   head.add(eyeRight.group);
 
   const staticEyesMesh = new THREE.Mesh(mergeAndDispose(headStaticEyeParts, 'HeadStaticEyes'), basicVColorMat);
+  staticEyesMesh.name = 'HeadStaticEyes';
   head.add(staticEyesMesh);
 
   // Articulated Eyebrows
   const buildBrow = (side: 1 | -1): THREE.Group => {
     const browGroup = new THREE.Group();
+    browGroup.name = side > 0 ? 'BrowLeft' : 'BrowRight';
     const curve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.024 * side, -0.002, 0),
       new THREE.Vector3(0, 0.005, 0.003),
@@ -1239,6 +1242,7 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
 
   // Expressive Mouths (switched cleanly per emotion!)
   const mouthAnchor = new THREE.Group();
+  mouthAnchor.name = 'MouthAnchor';
   mouthAnchor.position.set(0, 0.062, 0.128);
   head.add(mouthAnchor);
 
@@ -1920,10 +1924,36 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   scarfTasselGroup.add(new THREE.Mesh(mergeAndDispose(tasselParts, 'ScarfTassels'), mat.scarfAccent));
   scarfGroup.add(scarfTasselGroup);
 
-  // Skip backface outlines and tiny facial/detail overlays (castShadow === false) from the opaque depth
-  // pre-pass; solid hero body/limb/blade/scarf silhouette meshes (castShadow === true) still write depth!
+  // Skip ONLY backface outlines, facial decals/overlays, and transparent/additive glow meshes
+  // from the opaque depth pre-pass. All opaque solid hero body/clothing/equipment meshes
+  // (tunic flaps, pauldron, boots, hands, ears, hair, hilt, neck) still write depth!
+  const facialOverlayRoots: THREE.Object3D[] = [
+    blushMesh,
+    staticEyesMesh,
+    eyeLeft.group,
+    eyeRight.group,
+    browLeft,
+    browRight,
+    mouthAnchor,
+  ];
+  for (let i = 0; i < facialOverlayRoots.length; i++) {
+    facialOverlayRoots[i].traverse((child) => {
+      child.userData.skipDepthPrepass = true;
+    });
+  }
+
   root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh && !obj.castShadow) {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.userData.skipDepthPrepass === true) return;
+    const isOutline = obj.name.endsWith('_outline');
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    const skipByMat = mats.some(
+      (m) =>
+        m.side === THREE.BackSide ||
+        m.transparent === true ||
+        m.blending === THREE.AdditiveBlending
+    );
+    if (isOutline || skipByMat) {
       obj.userData.skipDepthPrepass = true;
     }
   });

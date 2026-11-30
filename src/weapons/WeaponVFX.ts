@@ -95,30 +95,29 @@ const INSTANCED_VERT_COLOR_VERT = /* glsl */ `
   attribute vec4 aVertColor;
   varying vec4 vColor;
   varying vec3 vWorldNormal;
-  varying vec3 vViewPos;
+  varying vec3 vWorldPos;
   void main() {
     vColor = aVertColor;
     vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
     vWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal + vec3(0.0, 1e-4, 0.0));
-    vec4 mvPos = viewMatrix * wp;
-    vViewPos = -mvPos.xyz;
-    gl_Position = projectionMatrix * mvPos;
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
 const INSTANCED_VERT_COLOR_FRAG = /* glsl */ `
   varying vec4 vColor;
   varying vec3 vWorldNormal;
-  varying vec3 vViewPos;
+  varying vec3 vWorldPos;
   void main() {
     float a = clamp(vColor.a, 0.0, 1.0);
     if (a < 0.01) discard;
     vec3 N = normalize(vWorldNormal + vec3(0.0, 1e-4, 0.0));
-    vec3 V = normalize(vViewPos + vec3(1e-5));
+    vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
     vec3 L = normalize(vec3(0.46, 0.80, 0.38));
     float ndl = dot(N, L);
     float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
-    float fresnel = pow(1.0 - ndotv, 2.4);
+    float fresnel = pow(max(1e-4, 1.0 - ndotv), 2.4);
 
     float maxC = max(vColor.r, max(vColor.g, vColor.b));
     vec3 col;
@@ -136,7 +135,7 @@ const INSTANCED_VERT_COLOR_FRAG = /* glsl */ `
       vec3 rimHue = vColor.r > vColor.b ? vec3(1.15, 0.72, 0.32) : vec3(0.28, 1.15, 1.45);
       col += rimHue * fresnel * 0.58;
       // Subtle top bevel highlight
-      col += vec3(0.18, 0.24, 0.28) * pow(max(N.y, 0.0), 4.0);
+      col += vec3(0.18, 0.24, 0.28) * pow(max(1e-4, N.y), 4.0);
     }
     gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.5)), a);
   }
@@ -148,15 +147,14 @@ const BOMB_ORB_VERT = /* glsl */ `
   varying vec4 vColor;
   varying vec3 vLocalPos;
   varying vec3 vWorldNormal;
-  varying vec3 vViewPos;
+  varying vec3 vWorldPos;
   void main() {
     vColor = aVertColor;
     vLocalPos = position;
     vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
     vWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal + vec3(0.0, 1e-4, 0.0));
-    vec4 mvPos = viewMatrix * wp;
-    vViewPos = -mvPos.xyz;
-    gl_Position = projectionMatrix * mvPos;
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
@@ -166,18 +164,18 @@ const BOMB_ORB_FRAG = /* glsl */ `
   varying vec4 vColor;
   varying vec3 vLocalPos;
   varying vec3 vWorldNormal;
-  varying vec3 vViewPos;
+  varying vec3 vWorldPos;
 
   void main() {
     float a = clamp(vColor.a, 0.0, 1.0);
     if (a < 0.01) discard;
 
     vec3 N = normalize(vWorldNormal + vec3(0.0, 1e-4, 0.0));
-    vec3 V = normalize(vViewPos + vec3(1e-5));
+    vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
     vec3 L = normalize(vec3(0.46, 0.80, 0.38));
     float ndl = dot(N, L);
     float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
-    float fresnel = pow(1.0 - ndotv, 2.3);
+    float fresnel = pow(max(1e-4, 1.0 - ndotv), 2.3);
 
     float maxC = max(vColor.r, max(vColor.g, vColor.b));
     if (maxC > 1.05) {
@@ -193,7 +191,7 @@ const BOMB_ORB_FRAG = /* glsl */ `
     vec3 baseCol = mix(vColor.rgb * vec3(0.60, 0.68, 0.85), vColor.rgb * vec3(1.30, 1.24, 1.18), cel);
 
     GeodesicHexInfo geo = evalGeodesicHex(normalize(vLocalPos + vec3(1e-5)));
-    float veinLine = smoothstep(0.072, 0.016, geo.edgeDist);
+    float veinLine = 1.0 - smoothstep(0.016, 0.072, geo.edgeDist);
     float veinNode = exp(-geo.nodeDist * 15.0);
     float pulse = 0.72 + 0.28 * sin(uTime * 10.5 + geo.cellHash * 6.28318);
 
@@ -244,7 +242,7 @@ const FIREBALL_CORE_FRAG = /* glsl */ `
     vec3 N = normalize(vNormalView + vec3(1e-5));
     vec3 V = normalize(vViewPos + vec3(1e-5));
     float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
-    float fresnel = pow(1.0 - ndotv, 1.8);
+    float fresnel = pow(max(1e-4, 1.0 - ndotv), 1.8);
 
     // Spherical-projected turbulent combustion coordinates (zero pole smear)
     vec3 lp = normalize(vLocalPos + vec3(1e-5));
@@ -343,8 +341,9 @@ const INSTANCED_SMOKE_FRAG = /* glsl */ `
     vec3 litCol = vColorAlpha.rgb * vec3(1.12, 1.08, 1.02);
     vec3 celCol = mix(shadowCol, litCol, litStep);
 
-    // Hot orange/cyan combustion puffs get incandescent inner core glow
-    float heat = clamp((vColorAlpha.r + vColorAlpha.g + vColorAlpha.b) - 1.15, 0.0, 1.0);
+    // Hot HDR combustion puffs (max channel > 1.0) get incandescent inner core glow; plain matte dust stays matte
+    float maxCh = max(vColorAlpha.r, max(vColorAlpha.g, vColorAlpha.b));
+    float heat = clamp((maxCh - 1.0) * 1.8, 0.0, 1.0);
     float coreMask = smoothstep(0.42, 0.85, shape) * heat;
     celCol += vColorAlpha.rgb * coreMask * 0.85;
 
@@ -390,18 +389,18 @@ const ETERNAL_DOME_FRAG = /* glsl */ `
     vec3 V = normalize(vViewPos + vec3(1e-5));
     vec3 N = normalize(vNormalView + vec3(1e-5));
     float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
-    float fresnel = pow(1.0 - ndotv, 2.6);
-    float rimTight = pow(1.0 - ndotv, 4.8);
+    float fresnel = pow(max(1e-4, 1.0 - ndotv), 2.6);
+    float rimTight = pow(max(1e-4, 1.0 - ndotv), 4.8);
 
     // Polar-free 5-fold Coxeter GP(2,0) geodesic hex lattice (crisp from top-down camera!)
     GeodesicHexInfo geo = evalGeodesicHex(normalize(vLocalPos + vec3(1e-5)));
-    float lineSharp = smoothstep(0.048, 0.012, geo.edgeDist);
+    float lineSharp = 1.0 - smoothstep(0.012, 0.048, geo.edgeDist);
     float lineHalo = exp(-geo.edgeDist * 16.0);
     float nodeCore = exp(-geo.nodeDist * 22.0);
 
     // Per-cell quantized shockwave ripple sweeping upward across the shield
     float waveFront = -0.85 + fract(uTime * 0.95 + vAge * 1.15) * 2.0;
-    float cellShock = smoothstep(0.28, 0.0, abs(geo.cellCenter.y - waveFront));
+    float cellShock = 1.0 - smoothstep(0.0, 0.28, abs(geo.cellCenter.y - waveFront));
 
     float depthDiff = getSceneDepthDiff();
     float groundSeam = 1.0 - smoothstep(0.0, 0.78, depthDiff);
@@ -441,29 +440,33 @@ const ORBITER_SDF_FRAG = /* glsl */ `
 
   void main() {
     vec2 p = vUv * 2.0 - 1.0;
+    // Evaluate fwidth(p) in uniform control flow BEFORE any spatial discard
+    float fw = max(length(fwidth(p)) * 1.15, 0.006);
     float r = length(p);
     float dHex = sdPolygon(p, 0.78, 6.0);
-    if (dHex > 0.06) discard;
+    if (dHex > 0.11 || r > 0.99) discard;
 
-    float fw = max(length(fwidth(p)) * 1.15, 0.006);
     float dInnerHex = sdPolygon(p, 0.52, 6.0);
     float outerRim = 1.0 - smoothstep(-fw, fw * 1.4, abs(dHex) - 0.022);
     float innerRim = 1.0 - smoothstep(-fw, fw * 1.4, abs(dInnerHex) - 0.014);
     float ring1 = 1.0 - smoothstep(-fw, fw * 1.4, abs(r - 0.33) - 0.012);
     float halo = exp(-abs(dHex) * 18.0) * 0.45 + exp(-abs(dInnerHex) * 20.0) * 0.32;
-    float coreDot = smoothstep(0.14, 0.04, r);
+    float coreDot = 1.0 - smoothstep(0.04, 0.14, r);
 
-    // Glowing 6-way hex corner nodes
+    // Glowing 6-way hex corner nodes aligned exactly to sdPolygon(p, 0.78, 6.0) vertices:
+    // flat edges sit at k*60 deg (inradius 0.78), vertices sit at (k+0.5)*60 deg (circumradius 0.78 / cos(30 deg) = 0.9007)
     float ang = atan(p.y, p.x + 1e-5);
-    float snapA = floor(0.5 + ang / 1.0471975) * 1.0471975;
-    vec2 corner = vec2(cos(snapA), sin(snapA)) * 0.86;
+    float snapA = (floor(ang / 1.04719755) + 0.5) * 1.04719755;
+    vec2 corner = vec2(cos(snapA), sin(snapA)) * 0.9007;
     float cornerNode = exp(-length(p - corner) * 18.0);
 
     float pulse = 0.86 + 0.14 * sin(uTime * 5.2 + p.y * 4.0);
     float lineEnergy = clamp(outerRim * 1.1 + innerRim * 0.85 + ring1 * 0.8 + cornerNode * 1.2 + halo + coreDot * 0.9, 0.0, 1.8);
     vec3 fillCol = vec3(0.04, 0.14, 0.20) * 0.26;
     vec3 col = fillCol + vColorAlpha.rgb * (lineEnergy * pulse);
-    float alpha = clamp((0.16 + lineEnergy * 0.58) * smoothstep(0.04, -0.02, dHex) * vColorAlpha.a, 0.0, 0.88);
+    float hexMask = 1.0 - smoothstep(-0.02, 0.05, dHex);
+    float edgeEnvelope = max(hexMask, cornerNode * (1.0 - smoothstep(0.88, 0.99, r)));
+    float alpha = clamp((0.16 * hexMask + lineEnergy * 0.58 * edgeEnvelope) * vColorAlpha.a, 0.0, 0.88);
     if (alpha < 0.01) discard;
     gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.4)), alpha);
   }
@@ -509,8 +512,8 @@ const PLASMA_BOLT_FRAG = /* glsl */ `
     float crackle = 0.72 + 0.28 * (wave1 * 0.6 + wave2 * 0.4);
     float arcVein = smoothstep(0.55, 0.96, abs(sin(vUv.y * 16.0 - uTime * 28.0 + wave1 * 0.85)));
 
-    float coreMask = pow(axial, mix(1.35, 2.4, uIsGlow));
-    float sheathMask = pow(axial, mix(0.65, 1.25, uIsGlow));
+    float coreMask = pow(max(1e-4, axial), mix(1.35, 2.4, uIsGlow));
+    float sheathMask = pow(max(1e-4, axial), mix(0.65, 1.25, uIsGlow));
 
     vec3 hotCore = mix(vec3(3.10, 3.00, 2.75), vec3(1.55, 1.50, 1.40), uIsGlow);
     vec3 col = mix(vColorAlpha.rgb * (0.92 + 0.32 * crackle), hotCore, coreMask * mix(0.72, 0.34, uIsGlow));
@@ -527,14 +530,13 @@ const CEL_COLOR_ALPHA_VERT = /* glsl */ `
   attribute vec4 aColorAlpha;
   varying vec4 vColorAlpha;
   varying vec3 vWorldNormal;
-  varying vec3 vViewPos;
+  varying vec3 vWorldPos;
   void main() {
     vColorAlpha = aColorAlpha;
     vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
     vWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal + vec3(0.0, 1e-4, 0.0));
-    vec4 mvPos = viewMatrix * wp;
-    vViewPos = -mvPos.xyz;
-    gl_Position = projectionMatrix * mvPos;
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
@@ -542,15 +544,15 @@ const CEL_COLOR_ALPHA_FRAG = /* glsl */ `
   uniform float uMaxHdr;
   varying vec4 vColorAlpha;
   varying vec3 vWorldNormal;
-  varying vec3 vViewPos;
+  varying vec3 vWorldPos;
   void main() {
     float a = clamp(vColorAlpha.a, 0.0, 1.0);
     if (a < 0.01) discard;
     vec3 N = normalize(vWorldNormal + vec3(0.0, 1e-4, 0.0));
-    vec3 V = normalize(vViewPos + vec3(1e-5));
+    vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
     vec3 L = normalize(vec3(0.46, 0.80, 0.38));
     float ndl = dot(N, L);
-    float fresnel = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 2.4);
+    float fresnel = pow(max(1e-4, 1.0 - clamp(abs(dot(N, V)), 0.0, 1.0)), 2.4);
     float cel = mix(0.68, 1.20, smoothstep(-0.12, 0.22, ndl));
     vec3 col = vColorAlpha.rgb * (cel + fresnel * 0.48);
     gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(uMaxHdr)), a);
@@ -612,9 +614,9 @@ const SDF_RUNE_DECAL_FRAG = /* glsl */ `
     if (baseA < 0.01) discard;
     vec2 p = vUv * 2.0 - 1.0;
     float r = length(p);
-    if (r > 0.99) discard;
-
+    // Evaluate vfxEvalSheikahSigil (uses fwidth(p)) BEFORE spatial discard for valid 2x2 quad derivatives
     vec2 sigil = vfxEvalSheikahSigil(p, uTime);
+    if (r > 0.99) discard;
     // Gentle inner center relief so Kael's blue tunic & silhouette stay #1 readable when rune decals stack!
     float centerRelief = mix(0.20, 1.0, smoothstep(0.14, 0.44, r));
     float energy = clamp((sigil.x * 1.05 + sigil.y * 0.48) * centerRelief, 0.0, 1.25);
@@ -654,11 +656,11 @@ const SCORCH_CRACK_FRAG = /* glsl */ `
     if (r > 0.99) discard;
 
     float edgeNoise = vfxBbNoise2(p * 4.5);
-    float charDisc = smoothstep(0.95, 0.34, r + (edgeNoise - 0.5) * 0.24);
+    float charDisc = 1.0 - smoothstep(0.34, 0.95, r + (edgeNoise - 0.5) * 0.24);
     if (charDisc < 0.01) discard;
 
     vec2 vor = vfxVoronoiCrack(p * 4.8);
-    float vorCrack = smoothstep(0.11, 0.015, vor.x) * smoothstep(0.88, 0.22, r);
+    float vorCrack = (1.0 - smoothstep(0.015, 0.11, vor.x)) * (1.0 - smoothstep(0.22, 0.88, r));
     vec2 radCracks = vfxEvalRadialCracks(p, 0.65);
 
     // Cooling thermal temperature driven by remaining decal opacity
@@ -865,7 +867,7 @@ const INSTANCED_VORTEX_FRAG = /* glsl */ `
 
     // Calligraphic Fresnel + ribbon edge ink border so wind pops over green meadow
     float fresnelInk = smoothstep(0.62, 0.80, 1.0 - ndv);
-    float edgeInk = smoothstep(0.26, 0.08, crossEdge) * smoothstep(0.02, 0.10, crossEdge);
+    float edgeInk = (1.0 - smoothstep(0.08, 0.26, crossEdge)) * smoothstep(0.02, 0.10, crossEdge);
     float inkMask = max(fresnelInk * 0.75, edgeInk * 0.85);
     vec3 col = mix(celCol, vec3(0.03, 0.11, 0.13), inkMask * 0.82);
     col = clamp(col, vec3(0.0), vec3(3.3));
@@ -932,98 +934,6 @@ const BATCHED_RIBBON_TRAIL_FRAG = /* glsl */ `
     gl_FragColor = vec4(col, alpha);
   }
 `;
-
-// ============================================================================
-// PROCEDURAL RUNE TEXTURE GENERATOR (Smoke/Star/Noise/Flowmap live in VfxAtlas)
-// ============================================================================
-
-/** Crisp BotW Sheikah concentric rune seal / strike reticle / scorch texture (256x256). */
-function createSheikahRuneTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const cx = size * 0.5;
-    const cy = size * 0.5;
-    ctx.clearRect(0, 0, size, size);
-
-    const grad = ctx.createRadialGradient(cx, cy, size * 0.24, cx, cy, size * 0.48);
-    grad.addColorStop(0.0, 'rgba(255,255,255,0.0)');
-    grad.addColorStop(0.68, 'rgba(255,255,255,0.12)');
-    grad.addColorStop(0.84, 'rgba(255,255,255,0.28)');
-    grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.48, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.96)';
-    ctx.lineCap = 'butt';
-
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.43, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.34, 0, Math.PI * 2);
-    ctx.stroke();
-
-    const glyphCount = 16;
-    for (let i = 0; i < glyphCount; i++) {
-      const a0 = (i / glyphCount) * Math.PI * 2 + 0.04;
-      const a1 = ((i + 0.62) / glyphCount) * Math.PI * 2;
-      ctx.lineWidth = i % 2 === 0 ? 5.5 : 3.2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, size * 0.385, a0, a1);
-      ctx.stroke();
-
-      const am = (a0 + a1) * 0.5;
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(am) * size * 0.34, cy + Math.sin(am) * size * 0.34);
-      ctx.lineTo(cx + Math.cos(am) * size * 0.43, cy + Math.sin(am) * size * 0.43);
-      ctx.stroke();
-    }
-
-    ctx.fillStyle = 'rgba(255,255,255,0.98)';
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2;
-      ctx.save();
-      ctx.translate(cx + Math.cos(a) * size * 0.25, cy + Math.sin(a) * size * 0.25);
-      ctx.rotate(a);
-      ctx.beginPath();
-      ctx.moveTo(11, 0);
-      ctx.lineTo(0, 6);
-      ctx.lineTo(-9, 0);
-      ctx.lineTo(0, -6);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
-
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
-      const px = cx + Math.cos(a) * size * 0.16;
-      const py = cy + Math.sin(a) * size * 0.16;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.needsUpdate = true;
-  return tex;
-}
 
 // ============================================================================
 // POOLED TRANSIENT PARTICLE & EFFECT STRUCTS (Fixed capacities, 0 runtime alloc)
@@ -1306,13 +1216,13 @@ export class WeaponVFX {
 
   private readonly ownedGeos: THREE.BufferGeometry[] = [];
   private readonly ownedMats: THREE.Material[] = [];
+  private readonly ownedInstancedMeshes: THREE.InstancedMesh[] = [];
 
   // Shared procedural VFX textures (atlas textures live in VfxAtlas and are disposed by Game)
   public readonly smokePuffTex: THREE.Texture;
   public readonly starGlintTex: THREE.Texture;
   public readonly energyNoiseTex: THREE.Texture;
   public readonly flowmapTex: THREE.Texture;
-  public readonly sheikahRuneTex: THREE.CanvasTexture;
 
   // InstancedMesh pools for ALL transient VFX & active projectiles
   private readonly starMesh: THREE.InstancedMesh;
@@ -1476,19 +1386,19 @@ export class WeaponVFX {
   constructor(scene: THREE.Scene, options: WeaponVfxOptions = {}) {
     this.scene = scene;
     this.vfxRootGroup.name = 'WeaponVFXGroup';
+    this.vfxRootGroup.userData.skipDepthPrepass = true;
     this.scene.add(this.vfxRootGroup);
     this.lightPool = options.lightPool;
     this.onShockwave = options.onShockwave;
     this.onHeatHaze = options.onHeatHaze;
     this.depthUniforms = options.depthUniforms ?? createDepthSharedUniforms();
 
-    // 1. Acquire shared procedural VFX atlas ONCE + rune stencil
+    // 1. Acquire shared procedural VFX atlas ONCE
     const atlas = getSharedVfxAtlas();
     this.smokePuffTex = atlas.smokePuff;
     this.starGlintTex = atlas.starGlint;
     this.energyNoiseTex = atlas.noise;
     this.flowmapTex = atlas.flowmap;
-    this.sheikahRuneTex = createSheikahRuneTexture();
 
     // 2. Build base procedural geometries ONCE (disposed after baking merged meshes if temporary)
     const slashArcGeo = createCrescentRibbonGeometry(1.0, 0.46, Math.PI * 0.94, 26);
@@ -2331,8 +2241,10 @@ export class WeaponVFX {
     mesh.frustumCulled = false;
     mesh.castShadow = false;
     mesh.receiveShadow = false;
+    mesh.userData.skipDepthPrepass = true;
     if (renderOrder > 0) mesh.renderOrder = renderOrder;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.ownedInstancedMeshes.push(mesh);
     if (inVfxGroup) {
       this.vfxRootGroup.add(mesh);
     } else {
@@ -3040,7 +2952,11 @@ export class WeaponVFX {
         tier === 3
           ? isWarmCorePuff ? 0xff9230 : 0x2a2934
           : isWarmCorePuff ? 0x6ef4ff : 0x263547;
-      TMP_COLOR.setHex(puffHex);
+      if (isWarmCorePuff) {
+        setHdrRgb(puffHex, 1.55);
+      } else {
+        TMP_COLOR.setHex(puffHex);
+      }
 
       const sm = this.allocSmoke();
       sm.age = 0; sm.maxAge = 0.82; sm.delay = rngRange(0.0, 0.05);
@@ -4295,8 +4211,9 @@ export class WeaponVFX {
       this.scene.remove(opaqueMeshes[i]);
     }
 
-    this.sheikahRuneTex.dispose();
-
+    for (let i = 0; i < this.ownedInstancedMeshes.length; i++) {
+      this.ownedInstancedMeshes[i].dispose();
+    }
     for (let i = 0; i < this.ownedGeos.length; i++) this.ownedGeos[i].dispose();
     for (let i = 0; i < this.ownedMats.length; i++) this.ownedMats[i].dispose();
   }

@@ -675,7 +675,7 @@ varying vec3 vObjPos;
 			float specVal = pow( max( dot( nView, halfVec ), 0.0001 ), 24.0 );
 			float specCap = smoothstep( 0.66, 0.78, specVal );
 			wetSpecPin = smoothstep( 0.88, 0.96, specVal ) * uGlossStrength * ( 1.0 - bm * 0.72 );
-			float wetFresnel = pow( max( fresnel, 0.0 ), 3.8 ) * ( 1.0 - contourMask * 0.85 );
+			float wetFresnel = pow( max( fresnel, 1e-4 ), 3.8 ) * ( 1.0 - contourMask * 0.85 );
 
 			vec3 jellyCol = mix( jewelCore, beerTrans * bmLightTint * bmDamp, mix( 0.36, 0.22, bm ) ) + internalGlow;
 			jellyCol += ( mix( vec3( 1.0 ), uRimColor, 0.48 ) * specCap * 0.40 + uRimColor * wetFresnel * 0.34 ) * bmDamp;
@@ -700,7 +700,7 @@ varying vec3 vObjPos;
 		float bodyMax = max( outgoingLight.r, max( outgoingLight.g, outgoingLight.b ) );
 		if ( bodyMax > 0.80 ) {
 			float excess = bodyMax - 0.80;
-			float compressed = 0.80 + ( excess / ( 1.0 + excess * 8.0 ) ) * 0.12;
+			float compressed = 0.80 + ( excess * 0.12 ) / ( 0.12 + excess );
 			outgoingLight *= compressed / max( bodyMax, 1e-4 );
 		}
 		outgoingLight = min( outgoingLight, vec3( 0.92 ) );
@@ -717,10 +717,10 @@ varying vec3 vObjPos;
 		// Tasteful Blood Moon crimson-scarlet silhouette rim (strictly on rim, NEVER pink blobs; crisp boost on Chuchus & Stal-Knights)
 		if ( bm > 0.001 ) {
 			float rimBoost = 1.0 + 0.42 * max( bonePreserve, clamp( uGlossStrength, 0.0, 1.0 ) );
-			float bmRimPow = pow( max( fresnel, 0.0 ), 3.0 );
+			float bmRimPow = fresnel * fresnel * fresnel;
 			float backBias = 0.48 + 0.52 * smoothstep( -0.25, 0.65, dot( nView, keyDirView ) );
 			float bmRim = smoothstep( 0.24, 0.80, bmRimPow ) * ( 0.36 + 0.64 * upperMask ) * backBias;
-			float bmCrest = pow( max( fresnel, 0.0 ), 5.2 ) * upperMask;
+			float bmCrest = pow( max( fresnel, 1e-4 ), 5.2 ) * upperMask;
 			outgoingLight += ( vec3( 1.65, 0.032, 0.052 ) * bmRim + vec3( 0.78, 0.02, 0.03 ) * bmCrest ) * rimBoost * bm;
 		}
 
@@ -729,7 +729,7 @@ varying vec3 vObjPos;
 		if ( fl > 0.001 ) {
 			float flLit = smoothstep( -0.20, 0.55, dot( nView, keyDirView ) );
 			vec3 warmCore = mix( vec3( 0.68, 0.56, 0.46 ), vec3( 0.92, 0.86, 0.74 ), flLit );
-			float flRim = pow( max( fresnel, 0.0 ), 2.2 ) * ( 1.0 - contourMask * 0.85 );
+			float flRim = pow( max( fresnel, 1e-4 ), 2.2 ) * ( 1.0 - contourMask * 0.85 );
 			vec3 flashCol = outgoingLight * 0.36 + warmCore * 0.50 + vec3( 0.95, 0.88, 0.72 ) * flRim * 0.40;
 			flashCol = mix( flashCol, activeOutline * 0.85, contourMask * 0.88 );
 			flashCol = min( flashCol, vec3( 0.92 ) );
@@ -1182,7 +1182,7 @@ uniform vec3 uSunColor;
         '#include <emissivemap_fragment>',
         /* glsl */ `
 #include <emissivemap_fragment>
-totalEmissiveRadiance += diffuseColor.rgb * 0.28;
+totalEmissiveRadiance += diffuseColor.rgb * 0.28 * ( 1.0 - clamp( uBloodMoon, 0.0, 1.0 ) * 0.72 );
 `,
       )
       .replace(
@@ -1221,16 +1221,22 @@ totalEmissiveRadiance += diffuseColor.rgb * 0.28;
 		vec3 halfVec = halfLen > 1e-4 ? halfRaw / halfLen : vView;
 		float specVal = pow( max( dot( nView, halfVec ), 0.0001 ), 20.0 );
 		float specCap = smoothstep( 0.64, 0.76, specVal );
-		float specPin = smoothstep( 0.86, 0.95, specVal ) * ( 1.0 - bm * 0.5 );
+		float bmDamp = mix( 1.0, 0.34, bm );
+		float specPin = smoothstep( 0.86, 0.95, specVal ) * ( 1.0 - bm * 0.72 );
 		float contour = ( 1.0 - smoothstep( 0.10, 0.22, ndotv ) ) * 0.65;
 
-		outgoingLight = mix( outgoingLight, beerTrans * mix( vec3( 0.9 ), uSunColor, 0.45 ) * ( 0.68 + 0.42 * fwdScatter + 0.35 * fresnel ), 0.65 );
-		outgoingLight += mix( vec3( 1.0 ), uSunColor, 0.4 ) * specCap * 0.48 * ( 1.0 - bm * 0.45 );
+		vec3 dayLightTint = mix( vec3( 0.9 ), uSunColor, 0.45 );
+		vec3 bmLightTint = mix( dayLightTint, vec3( 0.88, 0.28, 0.24 ), bm * 0.72 );
+		vec3 baseDrop = mix( outgoingLight, outgoingLight * vec3( 0.44, 0.24, 0.34 ) + vec3( 0.036, 0.009, 0.018 ), bm * 0.84 );
+		vec3 jellyScatter = beerTrans * bmLightTint * ( 0.68 + 0.42 * fwdScatter + 0.35 * fresnel ) * bmDamp;
+		outgoingLight = mix( baseDrop, jellyScatter, 0.65 );
+		outgoingLight += mix( vec3( 1.0 ), uSunColor, 0.4 ) * specCap * 0.48 * bmDamp;
 		outgoingLight = min( outgoingLight, vec3( 0.92 ) );
-		outgoingLight = mix( outgoingLight, vec3( 0.04, 0.08, 0.10 ), contour );
+		vec3 activeContour = mix( vec3( 0.04, 0.08, 0.10 ), vec3( 0.040, 0.008, 0.020 ), bm );
+		outgoingLight = mix( outgoingLight, activeContour, contour );
 		outgoingLight += mix( vec3( 1.0 ), uSunColor, 0.35 ) * specPin * 0.42;
 		if ( bm > 0.001 ) {
-			float bmRim = smoothstep( 0.28, 0.84, pow( max( fresnel, 0.0 ), 3.2 ) );
+			float bmRim = smoothstep( 0.28, 0.84, pow( max( fresnel, 1e-4 ), 3.2 ) );
 			outgoingLight += vec3( 1.35, 0.035, 0.055 ) * bmRim * bm;
 		}
 		outgoingLight = clamp( outgoingLight, vec3( 0.0 ), vec3( 3.5 ) );
@@ -1476,7 +1482,7 @@ export class InstancedEnemyRenderer {
           vec3 L = normalize(uSunDir + vec3(1e-5));
           float ndl = dot(N, L);
           float ndotv = clamp(dot(N, V), 0.0, 1.0);
-          float fresnel = pow(1.0 - ndotv, 2.2);
+          float fresnel = pow(max(1e-4, 1.0 - ndotv), 2.2);
           float cel = smoothstep(-0.12, 0.24, ndl);
           float swirl = 0.5 + 0.5 * sin(vLocalPos.y * 14.0 - uTime * 7.5 + vLocalPos.x * 9.0);
           vec3 deepCore = vec3(0.42, 0.06, 0.04);
@@ -1731,6 +1737,41 @@ export class InstancedEnemyRenderer {
     this.tmpScale.set(0.58, 0.58, 0.58);
     this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
     this.wizzOrbHaloMesh.setMatrixAt(idx, this.tmpMat);
+  }
+
+  /**
+   * Commit counts & dirty flags ONLY for the single bucket + shadow (+ optional elite ring)
+   * touched by an out-of-loop spawn (paused/title/debug) without disturbing other buckets or VFX pools.
+   */
+  public commitSpawned(bucketId: InstancedEnemyBucketId, includeEliteRing: boolean): void {
+    const b = this.buckets[bucketId];
+    b.bodyMesh.count = b.count;
+    b.eyesMesh.count = b.count;
+    const hasAny = b.count > 0;
+    b.bodyMesh.visible = hasAny;
+    b.eyesMesh.visible = hasAny;
+    if (hasAny) {
+      b.bodyMesh.instanceMatrix.needsUpdate = true;
+      b.eyesMesh.instanceMatrix.needsUpdate = true;
+      b.bodyFlashAttr.needsUpdate = true;
+      b.eyesFlashAttr.needsUpdate = true;
+      b.bodyAnimAttr.needsUpdate = true;
+      b.eyesAnimAttr.needsUpdate = true;
+    }
+
+    this.shadowMesh.count = this.shadowCount;
+    this.shadowMesh.visible = this.shadowCount > 0;
+    if (this.shadowCount > 0) {
+      this.shadowMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    if (includeEliteRing) {
+      this.eliteRingMesh.count = this.eliteRingCount;
+      this.eliteRingMesh.visible = this.eliteRingCount > 0;
+      if (this.eliteRingCount > 0) {
+        this.eliteRingMesh.instanceMatrix.needsUpdate = true;
+      }
+    }
   }
 
   /** Finalize counts & upload dirty GPU buffers for the current frame. */
