@@ -660,7 +660,7 @@ const CLIP_SPECS = [
       return base;
     },
     events: [],
-    burst: { startSec: 4.3, fileName: 'burst_turn.png' },
+    burst: { startSec: 4.45, fileName: 'burst_turn.png' },
   },
   {
     name: '03_attacks',
@@ -755,7 +755,7 @@ const CLIP_SPECS = [
       return ['KeyA'];
     },
     events: [],
-    burst: { startSec: 2.4, fileName: 'burst_windup.png' },
+    burst: { startSec: 4.15, fileName: 'burst_windup.png' },
   },
 ];
 
