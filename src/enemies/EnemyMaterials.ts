@@ -396,16 +396,22 @@ varying vec3 vWorldNorm;
 			diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * 0.52, mortar * 0.65 );
 			diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.18, 0.29, 0.24 ), dust * 0.32 );
 		} else if ( uSurfaceStyle < 3.5 ) {
-			// 3: Hinox Matte Painterly Mottled Giant Hide (ref-012, zero plastic shine)
-			vec2 hideUv = vec2( cylAng * 1.85, vObjPos.y * 2.1 ) + vObjPos.xz * 0.65;
-			float warp = enemyFbm3( hideUv * 1.4 );
-			float mottle = enemyFbm3( hideUv * 2.8 + vec2( warp * 1.3, -warp * 0.9 ) );
-			float pores = enemyFbm3( hideUv * 9.0 );
-			float crease = smoothstep( 0.42, 0.72, abs( sin( vObjPos.y * 7.5 + mottle * 3.2 ) ) );
-			vec3 warmMottle = diffuseColor.rgb * vec3( 1.16, 1.08, 0.94 );
-			vec3 darkFold = diffuseColor.rgb * vec3( 0.66, 0.60, 0.64 );
+			// 3: Hinox Matte Painterly Mottled Giant Hide (ref-012, seamless 3D triplanar — zero atan seam!)
+			vec3 an = abs( normalize( vObjNorm + vec3( 1e-5 ) ) );
+			vec3 tw = an * an;
+			tw /= max( tw.x + tw.y + tw.z, 1e-4 );
+			vec2 uvXY = vObjPos.xy * 1.9;
+			vec2 uvZY = vObjPos.zy * 1.9;
+			vec2 uvXZ = vObjPos.xz * 1.9;
+			float warp = enemyFbm3( uvXY * 1.2 ) * tw.z + enemyFbm3( uvZY * 1.2 ) * tw.x + enemyFbm3( uvXZ * 1.2 ) * tw.y;
+			vec2 wOff = vec2( warp * 1.15, -warp * 0.85 );
+			float mottle = enemyFbm3( uvXY * 2.2 + wOff ) * tw.z + enemyFbm3( uvZY * 2.2 + wOff ) * tw.x + enemyFbm3( uvXZ * 2.2 + wOff ) * tw.y;
+			float pores = enemyNoise2( uvXY * 7.5 ) * tw.z + enemyNoise2( uvZY * 7.5 ) * tw.x + enemyNoise2( uvXZ * 7.5 ) * tw.y;
+			float crease = smoothstep( 0.42, 0.72, abs( sin( vObjPos.y * 7.5 + mottle * 3.0 ) ) );
+			vec3 warmMottle = diffuseColor.rgb * vec3( 1.14, 1.07, 0.94 );
+			vec3 darkFold = diffuseColor.rgb * vec3( 0.68, 0.62, 0.65 );
 			vec3 hideCol = mix( darkFold, warmMottle, smoothstep( 0.28, 0.76, mottle ) );
-			hideCol *= 0.90 + 0.14 * pores - 0.08 * ( 1.0 - crease );
+			hideCol *= 0.90 + 0.12 * pores - 0.07 * ( 1.0 - crease );
 			diffuseColor.rgb = hideCol;
 		} else if ( uSurfaceStyle < 4.5 ) {
 			// 4: Hinox Weathered Tree-Trunk Bark & Moss Club
@@ -480,11 +486,11 @@ varying vec3 vWorldNorm;
 		vec3 sunRimTint = mix( uRimColor, uRimColor * uSunColor, 0.45 );
 		outgoingLight += sunRimTint * rimBand * uRimStrength * matteScale * ( 1.0 - bm * 0.72 );
 
-		// Analytical Beer-Lambert Gelatinous Chuchu Shader (adapted from materials/lib/04_jelly.glsl)
+		// Analytical Beer-Lambert Gelatinous Chuchu Shader (adapted from materials/lib/04_jelly.glsl, ref-016)
 		float wetSpecPin = 0.0;
 		if ( uGlossStrength > 0.001 ) {
-			// Optical chord thickness through teardrop dome from view angle & height facing
-			float chord = mix( 0.18, 1.06, pow( max( ndotv, 0.0001 ), 0.85 ) ) * mix( 1.18, 0.42, upFacing );
+			// Optically thick jewel core at center (high ndotv), luminous thin translucent rim at grazing edges
+			float chord = mix( 0.16, 1.38, pow( max( ndotv, 0.0001 ), 0.80 ) ) * mix( 1.12, 0.82, upFacing );
 			vec3 beerTrans = exp( -chord * uJellyAbsorb );
 
 			// Backlit Henyey-Greenstein forward scatter glow (g = 0.52)
@@ -492,46 +498,51 @@ varying vec3 vWorldNorm;
 			float gHG = 0.52;
 			float kHG = max( 1.0 + gHG * gHG - 2.0 * gHG * cosT, 0.02 );
 			float hgPhase = ( 1.0 - gHG * gHG ) / ( 12.56637 * kHG * sqrt( kHG ) );
-			float fwdScatter = clamp( hgPhase * 2.2, 0.0, 1.30 );
+			float fwdScatter = clamp( hgPhase * 1.85, 0.0, 1.10 );
 
 			// Subtle animated internal caustic shimmer inside the translucent gel
 			float cW1 = sin( vObjPos.x * 11.0 + vObjPos.y * 8.5 - uTime * 2.6 + sin( vObjPos.z * 9.0 + uTime * 1.7 ) );
 			float cW2 = cos( vObjPos.z * 11.5 - vObjPos.y * 9.2 + uTime * 2.1 + cos( vObjPos.x * 8.2 - uTime * 1.4 ) );
-			float caustic = smoothstep( 0.46, 0.96, ( cW1 * cW2 ) * 0.5 + 0.5 ) * ndotv * ( 1.0 - bm * 0.55 );
+			float caustic = smoothstep( 0.50, 0.96, ( cW1 * cW2 ) * 0.5 + 0.5 ) * ndotv;
 
-			// Deep jewel-toned interior core + luminous thin translucent rim
-			vec3 jewelCore = mix( uJellyCoreColor * 0.48, diffuseColor.rgb * 0.72 + uJellyCoreColor * 0.36, litFactor );
-			float rimThin = smoothstep( 0.24, 0.80, fresnel ) * ( 1.0 - contourMask * 0.85 );
+			// Deep jewel-toned interior core + luminous thin translucent rim, damped cleanly under Blood Moon
+			float bmDamp = mix( 1.0, 0.34, bm );
+			vec3 jewelCoreDay = mix( uJellyCoreColor * 0.56, diffuseColor.rgb * 0.54 + uJellyCoreColor * 0.42, litFactor );
+			vec3 jewelCoreBM = jewelCoreDay * vec3( 0.44, 0.24, 0.34 ) + vec3( 0.036, 0.009, 0.018 );
+			vec3 jewelCore = mix( jewelCoreDay, jewelCoreBM, bm * 0.84 );
+
+			float rimThin = smoothstep( 0.28, 0.84, fresnel ) * ( 1.0 - contourMask * 0.85 );
 			vec3 sunTint = mix( vec3( 1.0 ), uSunColor, 0.55 );
-			vec3 internalGlow = beerTrans * sunTint * ( 0.26 + 0.46 * fwdScatter + 0.44 * rimThin + 0.26 * caustic );
+			vec3 bmLightTint = mix( sunTint, vec3( 0.88, 0.28, 0.24 ), bm * 0.72 );
+			vec3 internalGlow = beerTrans * bmLightTint * ( 0.16 + 0.34 * fwdScatter + 0.46 * rimThin + 0.18 * caustic ) * bmDamp;
 
 			// Crisp wet dielectric Fresnel + two-step wet specular cap
 			vec3 halfRaw = keyDirView + vView;
 			float halfLen = length( halfRaw );
 			vec3 halfVec = halfLen > 1e-4 ? halfRaw / halfLen : vView;
-			float specVal = pow( max( dot( nView, halfVec ), 0.0001 ), 22.0 );
-			float specCap = smoothstep( 0.62, 0.74, specVal );
-			wetSpecPin = smoothstep( 0.86, 0.95, specVal ) * uGlossStrength * ( 1.0 - bm * 0.50 );
-			float wetFresnel = pow( max( fresnel, 0.0 ), 4.0 ) * ( 1.0 - contourMask * 0.85 );
+			float specVal = pow( max( dot( nView, halfVec ), 0.0001 ), 24.0 );
+			float specCap = smoothstep( 0.66, 0.78, specVal );
+			wetSpecPin = smoothstep( 0.88, 0.96, specVal ) * uGlossStrength * ( 1.0 - bm * 0.72 );
+			float wetFresnel = pow( max( fresnel, 0.0 ), 3.8 ) * ( 1.0 - contourMask * 0.85 );
 
-			vec3 jellyCol = mix( jewelCore, beerTrans * sunTint, 0.44 ) + internalGlow * ( 1.0 - bm * 0.55 );
-			jellyCol += ( mix( vec3( 1.0 ), uRimColor, 0.38 ) * specCap * 0.46 + uRimColor * wetFresnel * 0.36 ) * ( 1.0 - bm * 0.50 );
+			vec3 jellyCol = mix( jewelCore, beerTrans * bmLightTint * bmDamp, mix( 0.36, 0.22, bm ) ) + internalGlow;
+			jellyCol += ( mix( vec3( 1.0 ), uRimColor, 0.48 ) * specCap * 0.40 + uRimColor * wetFresnel * 0.34 ) * bmDamp;
 			outgoingLight = mix( outgoingLight, jellyCol, clamp( uGlossStrength, 0.0, 1.0 ) );
 		}
 
 		// Blood Moon shadow shift: deep cool plum (#2b0d1f, never pure black) + weathered ivory-ash Stal-Knight shading
 		if ( bm > 0.001 ) {
-			vec3 plumShadow = vec3( 0.044, 0.012, 0.030 );
+			vec3 plumShadow = vec3( 0.040, 0.011, 0.026 );
 			if ( uBonePreserve > 0.01 ) {
-				// Weathered ivory-ash bone under Blood Moon (ref-015: never flat white sticker, never bubble-gum pink)
-				vec3 ashLit = vec3( 0.44, 0.39, 0.35 ) * mix( 0.34, 0.88, litFactor );
-				vec3 ashShadow = vec3( 0.075, 0.034, 0.048 );
-				vec3 weatheredBone = mix( ashLit, ashShadow, shadowMask * 0.78 );
-				outgoingLight = mix( outgoingLight, weatheredBone, bm * uBonePreserve * 0.88 );
+				// Weathered dark ivory-ash bone under Blood Moon (ref-015: never bright white sticker, never pink)
+				vec3 ashLit = vec3( 0.32, 0.27, 0.26 ) * mix( 0.28, 0.82, litFactor );
+				vec3 ashShadow = vec3( 0.055, 0.022, 0.034 );
+				vec3 weatheredBone = mix( ashLit, ashShadow, shadowMask * 0.80 );
+				outgoingLight = mix( outgoingLight, weatheredBone, bm * uBonePreserve * 0.90 );
 			}
-			vec3 bmShadowed = max( outgoingLight * vec3( 0.54, 0.34, 0.48 ), plumShadow );
-			outgoingLight = mix( outgoingLight, bmShadowed, bm * shadowMask * 0.82 );
-			outgoingLight = max( outgoingLight, plumShadow * ( 0.55 * bm ) );
+			vec3 bmShadowed = max( outgoingLight * vec3( 0.50, 0.30, 0.42 ), plumShadow );
+			outgoingLight = mix( outgoingLight, bmShadowed, bm * shadowMask * 0.84 );
+			outgoingLight = max( outgoingLight, plumShadow * ( 0.52 * bm ) );
 		}
 
 		// Keep all non-emissive shaded enemy albedo clamped <= 0.92 linear so Bloom never triggers on bodies
@@ -549,7 +560,7 @@ varying vec3 vWorldNorm;
 
 		// Pinpoint wet Chuchu highlight gleam (only tiny wet highlight touches bloom)
 		if ( wetSpecPin > 0.001 ) {
-			outgoingLight += mix( vec3( 1.0 ), uSunColor, 0.35 ) * wetSpecPin * 0.45;
+			outgoingLight += mix( vec3( 1.0 ), uSunColor, 0.35 ) * wetSpecPin * 0.42;
 		}
 
 		// Guardian carved Sheikah / Blood Moon Malice glowing circuit seams
@@ -558,13 +569,14 @@ varying vec3 vWorldNorm;
 			outgoingLight += seamCol * enemyCircuitSeam * ( 1.0 - contourMask * 0.7 );
 		}
 
-		// Tasteful Blood Moon crimson-scarlet silhouette rim (pow(1-ndotv, 3.2), strictly on rim, NEVER pink body wash!)
+		// Tasteful Blood Moon crimson-scarlet silhouette rim (strictly on rim, NEVER pink body wash; crisp boost on Chuchus & Stal-Knights)
 		if ( bm > 0.001 ) {
-			float bmRimPow = pow( max( fresnel, 0.0 ), 3.2 );
-			float backBias = 0.45 + 0.55 * smoothstep( -0.25, 0.65, dot( nView, keyDirView ) );
-			float bmRim = smoothstep( 0.26, 0.84, bmRimPow ) * ( 0.32 + 0.68 * upperMask ) * backBias;
-			float bmCrest = pow( max( fresnel, 0.0 ), 5.5 ) * upperMask;
-			outgoingLight += ( vec3( 1.55, 0.035, 0.055 ) * bmRim + vec3( 0.72, 0.02, 0.03 ) * bmCrest ) * bm;
+			float rimBoost = 1.0 + 0.42 * max( uBonePreserve, clamp( uGlossStrength, 0.0, 1.0 ) );
+			float bmRimPow = pow( max( fresnel, 0.0 ), 3.0 );
+			float backBias = 0.48 + 0.52 * smoothstep( -0.25, 0.65, dot( nView, keyDirView ) );
+			float bmRim = smoothstep( 0.24, 0.80, bmRimPow ) * ( 0.36 + 0.64 * upperMask ) * backBias;
+			float bmCrest = pow( max( fresnel, 0.0 ), 5.2 ) * upperMask;
+			outgoingLight += ( vec3( 1.65, 0.032, 0.052 ) * bmRim + vec3( 0.78, 0.02, 0.03 ) * bmCrest ) * rimBoost * bm;
 		}
 
 		// Punchy boss hit-flash retaining ~35% of base silhouette shading (zero white marshmallow blobs!)
@@ -1635,64 +1647,64 @@ export function createSharedEnemyResources(): SharedEnemyResources {
 
   const mats = {
     // Chuchus — analytical Beer-Lambert gelatinous BotW jelly (ref-016)
-    chuchuBlueBody: toon(0x1f929b, {
-      emissive: 0x07363e,
-      emissiveIntensity: 0.24,
+    chuchuBlueBody: toon(0x14828c, {
+      emissive: 0x052830,
+      emissiveIntensity: 0.18,
       transparent: true,
-      opacity: 0.91,
-      outlineColor: 0x09242c,
-      outlineStrength: 0.82,
+      opacity: 0.92,
+      outlineColor: 0x071e26,
+      outlineStrength: 0.84,
       outlineWidth: 0.34,
-      rimColor: 0x7ef8ff,
-      rimStrength: 0.48,
+      rimColor: 0x26d4cb,
+      rimStrength: 0.46,
       glossStrength: 0.96,
-      jellyAbsorb: [2.85, 0.72, 0.16],
-      jellyCoreColor: 0x0b4c72,
+      jellyAbsorb: [4.6, 0.84, 0.68],
+      jellyCoreColor: 0x073c4f,
       chuchuWobble: true,
     }),
     chuchuBlueCore: new THREE.MeshBasicMaterial({
-      color: 0x56dce6,
+      color: 0x1ca4ad,
       transparent: true,
-      opacity: 0.5,
+      opacity: 0.46,
     }),
 
-    chuchuFireBody: toon(0xe64317, {
-      emissive: 0x7a1a00,
-      emissiveIntensity: 0.34,
+    chuchuFireBody: toon(0xc42010, {
+      emissive: 0x5c1004,
+      emissiveIntensity: 0.24,
       transparent: true,
       opacity: 0.92,
-      outlineColor: 0x2a0c06,
-      outlineStrength: 0.82,
+      outlineColor: 0x240806,
+      outlineStrength: 0.84,
       outlineWidth: 0.34,
-      rimColor: 0xffcc68,
-      rimStrength: 0.48,
+      rimColor: 0xffb438,
+      rimStrength: 0.46,
       glossStrength: 0.94,
-      jellyAbsorb: [0.18, 2.25, 4.90],
-      jellyCoreColor: 0x9e1808,
+      jellyAbsorb: [0.32, 3.25, 6.20],
+      jellyCoreColor: 0x660a08,
       chuchuWobble: true,
     }),
     chuchuFireCore: new THREE.MeshBasicMaterial({
-      color: 0xffe066,
+      color: 0xffa838,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.62,
     }),
     chuchuFireEmber: new THREE.MeshBasicMaterial({
       color: 0xffb703,
     }),
 
-    chuchuElecBody: toon(0xf2cf24, {
-      emissive: 0x685200,
-      emissiveIntensity: 0.30,
+    chuchuElecBody: toon(0xdcb418, {
+      emissive: 0x543c00,
+      emissiveIntensity: 0.24,
       transparent: true,
       opacity: 0.92,
-      outlineColor: 0x261f08,
+      outlineColor: 0x241c06,
       outlineStrength: 0.84,
       outlineWidth: 0.34,
-      rimColor: 0xfff8a6,
-      rimStrength: 0.50,
+      rimColor: 0xfff072,
+      rimStrength: 0.48,
       glossStrength: 0.94,
-      jellyAbsorb: [0.22, 0.52, 4.30],
-      jellyCoreColor: 0x9c6a04,
+      jellyAbsorb: [0.34, 0.92, 5.40],
+      jellyCoreColor: 0x764704,
       chuchuWobble: true,
     }),
     chuchuElecCore: new THREE.MeshBasicMaterial({

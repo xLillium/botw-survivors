@@ -1920,6 +1920,14 @@ export function buildHeroModel(mat: HeroPaletteMaterials): HeroRig {
   scarfTasselGroup.add(new THREE.Mesh(mergeAndDispose(tasselParts, 'ScarfTassels'), mat.scarfAccent));
   scarfGroup.add(scarfTasselGroup);
 
+  // Skip backface outlines and tiny facial/detail overlays (castShadow === false) from the opaque depth
+  // pre-pass; solid hero body/limb/blade/scarf silhouette meshes (castShadow === true) still write depth!
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && !obj.castShadow) {
+      obj.userData.skipDepthPrepass = true;
+    }
+  });
+
   return {
     root,
     bodyPivot,

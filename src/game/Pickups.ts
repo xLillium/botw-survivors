@@ -582,6 +582,7 @@ export class PickupManager {
     this.xpMesh.frustumCulled = false;
     this.xpMesh.count = 0;
     this.xpMesh.visible = false;
+    this.xpMesh.userData.skipDepthPrepass = true;
     this.xpMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.xpMesh);
 
@@ -591,6 +592,7 @@ export class PickupManager {
     this.appleMesh.frustumCulled = false;
     this.appleMesh.count = 0;
     this.appleMesh.visible = false;
+    this.appleMesh.userData.skipDepthPrepass = true;
     this.appleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.appleMesh);
 
@@ -600,6 +602,7 @@ export class PickupManager {
     this.magnetMesh.frustumCulled = false;
     this.magnetMesh.count = 0;
     this.magnetMesh.visible = false;
+    this.magnetMesh.userData.skipDepthPrepass = true;
     this.magnetMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.magnetMesh);
 
@@ -630,6 +633,7 @@ export class PickupManager {
     this.shardMesh.frustumCulled = false;
     this.shardMesh.count = 0;
     this.shardMesh.visible = false;
+    this.shardMesh.userData.skipDepthPrepass = true;
     this.shardMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < MAX_SHARDS; i++) {
       this.shardMesh.setColorAt(i, COLOR_SHARD_CLAY);

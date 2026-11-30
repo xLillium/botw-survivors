@@ -104,14 +104,15 @@ const ASH_VERT = /* glsl */ `
 
     vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
     gl_Position = projectionMatrix * mvPos;
-    float baseSize = clamp((aScale * 310.0) / max(-mvPos.z, 1.0), 6.5, 19.0) * uPixelRatio;
+    // Larger iconic BotW rising black ash flakes (1.6x) clearly readable over Blood Moon ground & sky (ref-013/15)
+    float baseSize = clamp((aScale * 490.0) / max(-mvPos.z, 1.0), 10.5, 30.0) * uPixelRatio;
     gl_PointSize = bmRamp > 0.001 ? baseSize : 0.0;
 
     float h = worldPos.y - uFocusPos.y;
-    float hFade = smoothstep(0.0, 1.1, h) * (1.0 - smoothstep(9.5, 12.6, h));
-    float edgeFade = 1.0 - smoothstep(10.5, 14.0, length(rel.xz));
+    float hFade = smoothstep(0.0, 0.85, h) * (1.0 - smoothstep(9.5, 12.6, h));
+    float edgeFade = 1.0 - smoothstep(11.0, 14.0, length(rel.xz));
     // Keep immediate hero silhouette uncluttered while filling the crimson air around combat
-    float heroClear = mix(0.28, 1.0, smoothstep(1.2, 3.0, length(rel.xz)));
+    float heroClear = mix(0.36, 1.0, smoothstep(1.0, 2.4, length(rel.xz)));
     vAlpha = hFade * edgeFade * heroClear * bmRamp;
     vRot = aPhase * 3.1 + uTime * (1.5 + fract(aPhase * 2.3) * 1.9);
     vShapeSeed = fract(aPhase * 4.71);
@@ -129,19 +130,21 @@ const ASH_FRAG = /* glsl */ `
     float c = cos(vRot);
     float s = sin(vRot);
     vec2 rp = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
-    // Torn fluttering papery obsidian ash flake silhouette (unmistakable over crimson fog)
-    float aspect = mix(1.25, 1.90, vShapeSeed);
-    vec2 q = vec2(rp.x * aspect, rp.y + sin(rp.x * 5.0 + vShapeSeed * 6.283) * 0.06);
+    // Torn fluttering papery charred-obsidian ash flake silhouette
+    float aspect = mix(1.22, 1.88, vShapeSeed);
+    vec2 q = vec2(rp.x * aspect, rp.y + sin(rp.x * 5.4 + vShapeSeed * 6.283) * 0.065);
     float ang = atan(q.y, q.x + 0.0001);
-    float dist = max(abs(q.x) * 0.80 + abs(q.y) * 0.56, length(q));
-    float jagged = 0.44 + 0.075 * sin(ang * 3.0 + vShapeSeed * 6.283) + 0.035 * cos(ang * 5.0 - vShapeSeed * 4.1);
+    float dist = max(abs(q.x) * 0.78 + abs(q.y) * 0.54, length(q));
+    float jagged = 0.45 + 0.08 * sin(ang * 3.0 + vShapeSeed * 6.283) + 0.038 * cos(ang * 5.0 - vShapeSeed * 4.1);
     if (dist > jagged) discard;
 
-    float edge = 1.0 - smoothstep(jagged * 0.66, jagged, dist);
-    float rimGlow = smoothstep(jagged * 0.58, jagged * 0.94, dist) * step(0.76, vShapeSeed);
-    // Crisp obsidian #080308 charcoal fleck with rare subtle crimson-ember edge glint
-    vec3 ashCol = mix(vec3(0.008, 0.002, 0.008), vec3(0.75, 0.10, 0.08), rimGlow * 0.65);
-    gl_FragColor = vec4(ashCol, clamp(edge * vAlpha * 0.94, 0.0, 0.94));
+    float edge = 1.0 - smoothstep(jagged * 0.74, jagged, dist);
+    // Razor-thin dark-crimson backlight edge so black ash flakes read unmistakably over dark crimson ground & sky!
+    float backlightRim = smoothstep(jagged * 0.64, jagged * 0.94, dist);
+    float emberSpark = smoothstep(jagged * 0.70, jagged * 0.96, dist) * step(0.84, vShapeSeed);
+    vec3 ashCol = mix(vec3(0.005, 0.002, 0.006), vec3(0.32, 0.04, 0.05), backlightRim * 0.90);
+    ashCol = mix(ashCol, vec3(0.92, 0.14, 0.08), emberSpark * 0.68);
+    gl_FragColor = vec4(ashCol, clamp(edge * vAlpha * 0.96, 0.0, 0.96));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -294,23 +297,25 @@ const LEVELUP_BEAM_FRAG = /* glsl */ `
     float strand2 = exp(-h2 * h2 * 16.0) * smoothstep(0.05, 0.38, ndotv);
 
     float flow = 0.84 + 0.16 * sin(vUv.y * 22.0 - uTime * 11.0);
+    // Gently relieve lower hero-body overlap so Kael stays cleanly readable inside the blessing column
+    float heroClear = mix(0.28, 1.0, smoothstep(0.06, 0.24, vUv.y));
     float vFade = smoothstep(0.0, 0.12, vUv.y) * (1.0 - smoothstep(0.48, 1.0, vUv.y));
     float env = sin(clamp(uProgress, 0.0, 1.0) * 3.14159265);
     float depthSoft = smoothstep(0.0, 0.90, getSceneDepthDiff());
 
-    vec3 colCyan = vec3(0.14, 1.65, 2.45);
-    vec3 colGold = vec3(2.45, 1.95, 0.62);
-    vec3 colWhite = vec3(3.10, 3.00, 2.65);
+    vec3 colCyan = vec3(0.12, 1.05, 1.55);
+    vec3 colGold = vec3(1.55, 1.24, 0.42);
+    vec3 colWhite = vec3(1.85, 1.80, 1.60);
 
-    vec3 beamCol = colWhite * (core * 0.85 + strand1 * strand2 * 1.45)
-                 + colCyan  * (inner * 0.62 + sheath * 0.28 + strand1 * 1.55)
-                 + colGold  * (strand2 * 1.65 + inner * smoothstep(0.15, 0.72, vUv.y) * 0.55);
-    beamCol *= flow;
+    vec3 beamCol = colWhite * (core * 0.45 + strand1 * strand2 * 0.85)
+                 + colCyan  * (inner * 0.44 + sheath * 0.22 + strand1 * 1.15)
+                 + colGold  * (strand2 * 1.20 + inner * smoothstep(0.15, 0.72, vUv.y) * 0.40);
+    beamCol *= flow * heroClear;
 
-    float alpha = (sheath * 0.24 + inner * 0.26 + strand1 * 0.42 + strand2 * 0.40) * vFade * env * depthSoft;
+    float alpha = (sheath * 0.18 + inner * 0.20 + strand1 * 0.34 + strand2 * 0.32) * vFade * env * depthSoft * heroClear;
     if (alpha < 0.01) discard;
 
-    gl_FragColor = vec4(clamp(beamCol, vec3(0.0), vec3(3.8)), clamp(alpha, 0.0, 0.78));
+    gl_FragColor = vec4(clamp(beamCol, vec3(0.0), vec3(1.65)), clamp(alpha, 0.0, 0.50));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -338,16 +343,18 @@ const LEVELUP_RING_FRAG = /* glsl */ `
     if (r > 0.99) discard;
 
     float env = sin(clamp(uProgress, 0.0, 1.0) * 3.14159265);
+    // Clear inner center window around hero's feet so stacked rune rings frame Kael cleanly
+    float centerRelief = smoothstep(0.20, 0.48, r);
     vec2 sigil = vfxEvalSheikahSigil(p, uTime * (1.0 - 2.0 * uTintFlip));
-    float hex = glowLine(sdPolygon(p, 0.56, 6.0), 34.0);
+    float hex = glowLine(sdPolygon(p, 0.62, 6.0), 34.0);
 
-    float intensity = clamp(sigil.x * 1.25 + sigil.y * 0.65 + hex * 0.45, 0.0, 1.5) * env;
+    float intensity = clamp((sigil.x * 0.95 + sigil.y * 0.45 + hex * 0.35) * centerRelief, 0.0, 1.2) * env;
     if (intensity < 0.015) discard;
 
-    vec3 cCyan = vec3(0.18, 1.75, 2.65);
-    vec3 cGold = vec3(2.65, 2.15, 0.68);
-    vec3 col = mix(cCyan, cGold, uTintFlip) * intensity;
-    gl_FragColor = vec4(col, clamp(intensity * 0.88, 0.0, 0.92));
+    vec3 cCyan = vec3(0.14, 1.15, 1.65);
+    vec3 cGold = vec3(1.65, 1.32, 0.44);
+    vec3 col = clamp(mix(cCyan, cGold, uTintFlip) * intensity, vec3(0.0), vec3(1.45));
+    gl_FragColor = vec4(col, clamp(intensity * 0.66, 0.0, 0.66));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }

@@ -512,11 +512,11 @@ const PLASMA_BOLT_FRAG = /* glsl */ `
     float coreMask = pow(axial, mix(1.35, 2.4, uIsGlow));
     float sheathMask = pow(axial, mix(0.65, 1.25, uIsGlow));
 
-    vec3 hotCore = vec3(3.35, 3.25, 2.95);
-    vec3 col = mix(vColorAlpha.rgb * (0.95 + 0.35 * crackle), hotCore, coreMask * mix(0.75, 0.42, uIsGlow));
-    col += hotCore * arcVein * coreMask * 0.55;
+    vec3 hotCore = mix(vec3(3.10, 3.00, 2.75), vec3(1.55, 1.50, 1.40), uIsGlow);
+    vec3 col = mix(vColorAlpha.rgb * (0.92 + 0.32 * crackle), hotCore, coreMask * mix(0.72, 0.34, uIsGlow));
+    col += hotCore * arcVein * coreMask * mix(0.50, 0.22, uIsGlow);
 
-    float alpha = clamp(sheathMask * crackle * baseA, 0.0, 1.0);
+    float alpha = clamp(sheathMask * crackle * baseA, 0.0, mix(1.0, 0.72, uIsGlow));
     if (alpha < 0.01) discard;
     gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(uMaxHdr)), alpha);
   }
@@ -615,12 +615,14 @@ const SDF_RUNE_DECAL_FRAG = /* glsl */ `
     if (r > 0.99) discard;
 
     vec2 sigil = vfxEvalSheikahSigil(p, uTime);
-    float energy = clamp(sigil.x * 1.15 + sigil.y * 0.62, 0.0, 1.5);
-    float alpha = clamp(energy * baseA, 0.0, 0.92);
+    // Gentle inner center relief so Kael's blue tunic & silhouette stay #1 readable when rune decals stack!
+    float centerRelief = mix(0.20, 1.0, smoothstep(0.14, 0.44, r));
+    float energy = clamp((sigil.x * 1.05 + sigil.y * 0.48) * centerRelief, 0.0, 1.25);
+    float alpha = clamp(energy * baseA, 0.0, 0.66);
     if (alpha < 0.01) discard;
 
-    vec3 hotTint = vColorAlpha.rgb + vec3(0.45, 0.55, 0.65) * sigil.x;
-    vec3 col = mix(vColorAlpha.rgb, hotTint, sigil.x) * (0.75 + 0.55 * sigil.x);
+    vec3 hotTint = vColorAlpha.rgb + vec3(0.28, 0.36, 0.42) * sigil.x;
+    vec3 col = mix(vColorAlpha.rgb, hotTint, sigil.x) * (0.68 + 0.38 * sigil.x);
     gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(uMaxHdr)), alpha);
   }
 `;
@@ -1539,7 +1541,7 @@ export class WeaponVFX {
         new THREE.ShaderMaterial({
           uniforms: {
             uMap: { value: this.starGlintTex },
-            uMaxHdr: { value: 3.5 },
+            uMaxHdr: { value: 2.15 },
           },
           vertexShader: INSTANCED_BILLBOARD_VERT,
           fragmentShader: INSTANCED_BILLBOARD_FRAG,
@@ -1636,7 +1638,7 @@ export class WeaponVFX {
         new THREE.ShaderMaterial({
           uniforms: {
             uTime: this.timeUniform,
-            uMaxHdr: { value: 3.5 },
+            uMaxHdr: { value: 1.55 },
             uIsGlow: { value: 1.0 },
           },
           vertexShader: PLASMA_BOLT_VERT,
@@ -1661,7 +1663,7 @@ export class WeaponVFX {
         new THREE.ShaderMaterial({
           uniforms: {
             uTime: this.timeUniform,
-            uMaxHdr: { value: 3.5 },
+            uMaxHdr: { value: 1.38 },
           },
           vertexShader: SDF_RUNE_DECAL_VERT,
           fragmentShader: SDF_RUNE_DECAL_FRAG,
@@ -3291,17 +3293,17 @@ export class WeaponVFX {
       pillar.flickerFreq = 0; pillar.flickerThresh = -2; pillar.flickerLow = 1;
     }
 
-    // Ground impact star-flare
-    const fc = setHdrRgb(tier === 3 ? 0xffe86b : 0xfff4b0, 2.9);
+    // Ground impact star-flare (restrained HDR + radius so stacked lightning never white-outs the hero)
+    const fc = setHdrRgb(tier === 3 ? 0xffe86b : 0xfff4b0, 1.85);
     const flare = this.allocStar();
-    flare.age = 0; flare.maxAge = maxAge * 0.5;
+    flare.age = 0; flare.maxAge = maxAge * 0.45;
     flare.x = targetPos.x; flare.y = targetPos.y + 0.55; flare.z = targetPos.z;
     flare.vx = 0; flare.vy = 0; flare.vz = 0; flare.dragY = 0;
     flare.r = fc.r; flare.g = fc.g; flare.b = fc.b;
-    flare.baseOpacity = 1.0;
-    const fBase = radius * (tier === 3 ? 1.6 : 1.18);
-    flare.scaleX0 = fBase * 0.7; flare.scaleY0 = fBase * 0.7;
-    flare.scaleX1 = fBase * 1.3; flare.scaleY1 = fBase * 1.3;
+    flare.baseOpacity = 0.78;
+    const fBase = radius * (tier === 3 ? 0.96 : 0.78);
+    flare.scaleX0 = fBase * 0.65; flare.scaleY0 = fBase * 0.65;
+    flare.scaleX1 = fBase * 1.12; flare.scaleY1 = fBase * 1.12;
     flare.rot = 0; flare.rotSpeed = 3.0;
     flare.mode = 4;
 

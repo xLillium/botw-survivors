@@ -1089,6 +1089,7 @@ export class HyruleProps {
     const mossGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.65, 0));
     const mossMesh = new THREE.InstancedMesh(mossGeo, mossDrapMat, count);
     mossMesh.name = 'InstancedArchwayMoss';
+    mossMesh.userData.skipDepthPrepass = true;
     for (let i = 0; i < count; i++) {
       mossMesh.setMatrixAt(i, this.mossMatrices[i]);
     }

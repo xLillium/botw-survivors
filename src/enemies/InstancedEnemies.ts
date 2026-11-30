@@ -82,15 +82,15 @@ const BUCKET_CONFIGS: Record<InstancedEnemyBucketId, BucketConfig> = {
     capacity: 240,
     animKind: 0,
     transparent: true,
-    opacity: 0.91,
-    outlineColor: 0x09242c,
-    outlineStrength: 0.82,
+    opacity: 0.92,
+    outlineColor: 0x071e26,
+    outlineStrength: 0.84,
     outlineWidth: 0.34,
-    rimColor: 0x7ef8ff,
-    rimStrength: 0.48,
+    rimColor: 0x26d4cb,
+    rimStrength: 0.46,
     glossStrength: 0.96,
-    jellyAbsorb: [2.85, 0.72, 0.16],
-    jellyCoreColor: 0x0b4c72,
+    jellyAbsorb: [4.6, 0.84, 0.68],
+    jellyCoreColor: 0x073c4f,
     useChuchuEyeMap: true,
     bloodMoonEyeColor: [2.8, 0.44, 0.22],
   },
@@ -101,14 +101,14 @@ const BUCKET_CONFIGS: Record<InstancedEnemyBucketId, BucketConfig> = {
     animKind: 0,
     transparent: true,
     opacity: 0.92,
-    outlineColor: 0x2a0c06,
-    outlineStrength: 0.82,
+    outlineColor: 0x240806,
+    outlineStrength: 0.84,
     outlineWidth: 0.34,
-    rimColor: 0xffcc68,
-    rimStrength: 0.48,
+    rimColor: 0xffb438,
+    rimStrength: 0.46,
     glossStrength: 0.94,
-    jellyAbsorb: [0.18, 2.25, 4.90],
-    jellyCoreColor: 0x9e1808,
+    jellyAbsorb: [0.32, 3.25, 6.20],
+    jellyCoreColor: 0x660a08,
     useChuchuEyeMap: true,
     bloodMoonEyeColor: [2.9, 0.46, 0.18],
   },
@@ -119,14 +119,14 @@ const BUCKET_CONFIGS: Record<InstancedEnemyBucketId, BucketConfig> = {
     animKind: 0,
     transparent: true,
     opacity: 0.92,
-    outlineColor: 0x261f08,
+    outlineColor: 0x241c06,
     outlineStrength: 0.84,
     outlineWidth: 0.34,
-    rimColor: 0xfff8a6,
-    rimStrength: 0.50,
+    rimColor: 0xfff072,
+    rimStrength: 0.48,
     glossStrength: 0.94,
-    jellyAbsorb: [0.22, 0.52, 4.30],
-    jellyCoreColor: 0x9c6a04,
+    jellyAbsorb: [0.34, 0.92, 5.40],
+    jellyCoreColor: 0x764704,
     useChuchuEyeMap: true,
     bloodMoonEyeColor: [2.9, 0.50, 0.18],
   },
@@ -637,12 +637,12 @@ varying vec3 vObjPos;
 		vec3 sunRimTint = mix( uRimColor, uRimColor * uSunColor, 0.45 );
 		outgoingLight += sunRimTint * rimBand * uRimStrength * ( 1.0 - bm * 0.72 );
 
-		// Analytical Beer-Lambert Gelatinous Chuchu Dome Shader (materials/lib/04_jelly.glsl)
+		// Analytical Beer-Lambert Gelatinous Chuchu Dome Shader (materials/lib/04_jelly.glsl, ref-016)
 		// Guarded so Fire/Elec Chuchu orbiting embers/sparks and eyebrows keep their crisp bright accents!
 		float wetSpecPin = 0.0;
 		if ( uGlossStrength > 0.001 && vPartInfo.x < 5.5 && vPartInfo.z < 0.45 ) {
-			// Optical chord thickness through teardrop dome from view angle & height facing
-			float chord = mix( 0.18, 1.06, pow( max( ndotv, 0.0001 ), 0.85 ) ) * mix( 1.18, 0.42, upFacing );
+			// Optically thick jewel core at center (high ndotv), luminous thin translucent rim at grazing edges
+			float chord = mix( 0.16, 1.38, pow( max( ndotv, 0.0001 ), 0.80 ) ) * mix( 1.12, 0.82, upFacing );
 			vec3 beerTrans = exp( -chord * uJellyAbsorb );
 
 			// Backlit Henyey-Greenstein forward scatter glow (g = 0.52)
@@ -650,45 +650,50 @@ varying vec3 vObjPos;
 			float gHG = 0.52;
 			float kHG = max( 1.0 + gHG * gHG - 2.0 * gHG * cosT, 0.02 );
 			float hgPhase = ( 1.0 - gHG * gHG ) / ( 12.56637 * kHG * sqrt( kHG ) );
-			float fwdScatter = clamp( hgPhase * 2.2, 0.0, 1.30 );
+			float fwdScatter = clamp( hgPhase * 1.85, 0.0, 1.10 );
 
 			// Subtle animated internal caustic shimmer inside translucent gel
 			float cW1 = sin( vObjPos.x * 11.0 + vObjPos.y * 8.5 - uTime * 2.6 + sin( vObjPos.z * 9.0 + uTime * 1.7 ) );
 			float cW2 = cos( vObjPos.z * 11.5 - vObjPos.y * 9.2 + uTime * 2.1 + cos( vObjPos.x * 8.2 - uTime * 1.4 ) );
-			float caustic = smoothstep( 0.46, 0.96, ( cW1 * cW2 ) * 0.5 + 0.5 ) * ndotv * ( 1.0 - bm * 0.55 );
+			float caustic = smoothstep( 0.50, 0.96, ( cW1 * cW2 ) * 0.5 + 0.5 ) * ndotv;
 
-			// Deep jewel-toned interior core + luminous translucent thin jelly rim
-			vec3 jewelCore = mix( uJellyCoreColor * 0.48, diffuseColor.rgb * 0.72 + uJellyCoreColor * 0.36, litFactor );
-			float rimThin = smoothstep( 0.24, 0.80, fresnel ) * ( 1.0 - contourMask * 0.85 );
+			// Deep jewel-toned interior core + luminous thin translucent rim, damped cleanly under Blood Moon
+			float bmDamp = mix( 1.0, 0.34, bm );
+			vec3 jewelCoreDay = mix( uJellyCoreColor * 0.56, diffuseColor.rgb * 0.54 + uJellyCoreColor * 0.42, litFactor );
+			vec3 jewelCoreBM = jewelCoreDay * vec3( 0.44, 0.24, 0.34 ) + vec3( 0.036, 0.009, 0.018 );
+			vec3 jewelCore = mix( jewelCoreDay, jewelCoreBM, bm * 0.84 );
+
+			float rimThin = smoothstep( 0.28, 0.84, fresnel ) * ( 1.0 - contourMask * 0.85 );
 			vec3 sunTint = mix( vec3( 1.0 ), uSunColor, 0.55 );
-			vec3 internalGlow = beerTrans * sunTint * ( 0.26 + 0.46 * fwdScatter + 0.44 * rimThin + 0.26 * caustic );
+			vec3 bmLightTint = mix( sunTint, vec3( 0.88, 0.28, 0.24 ), bm * 0.72 );
+			vec3 internalGlow = beerTrans * bmLightTint * ( 0.16 + 0.34 * fwdScatter + 0.46 * rimThin + 0.18 * caustic ) * bmDamp;
 
 			// Wet dielectric Fresnel + crisp two-step wet specular cap
 			vec3 halfRaw = keyDirView + vView;
 			float halfLen = length( halfRaw );
 			vec3 halfVec = halfLen > 1e-4 ? halfRaw / halfLen : vView;
-			float specVal = pow( max( dot( nView, halfVec ), 0.0001 ), 22.0 );
-			float specCap = smoothstep( 0.62, 0.74, specVal );
-			wetSpecPin = smoothstep( 0.86, 0.95, specVal ) * uGlossStrength * ( 1.0 - bm * 0.50 );
-			float wetFresnel = pow( max( fresnel, 0.0 ), 4.0 ) * ( 1.0 - contourMask * 0.85 );
+			float specVal = pow( max( dot( nView, halfVec ), 0.0001 ), 24.0 );
+			float specCap = smoothstep( 0.66, 0.78, specVal );
+			wetSpecPin = smoothstep( 0.88, 0.96, specVal ) * uGlossStrength * ( 1.0 - bm * 0.72 );
+			float wetFresnel = pow( max( fresnel, 0.0 ), 3.8 ) * ( 1.0 - contourMask * 0.85 );
 
-			vec3 jellyCol = mix( jewelCore, beerTrans * sunTint, 0.44 ) + internalGlow * ( 1.0 - bm * 0.55 );
-			jellyCol += ( mix( vec3( 1.0 ), uRimColor, 0.38 ) * specCap * 0.46 + uRimColor * wetFresnel * 0.36 ) * ( 1.0 - bm * 0.50 );
+			vec3 jellyCol = mix( jewelCore, beerTrans * bmLightTint * bmDamp, mix( 0.36, 0.22, bm ) ) + internalGlow;
+			jellyCol += ( mix( vec3( 1.0 ), uRimColor, 0.48 ) * specCap * 0.40 + uRimColor * wetFresnel * 0.34 ) * bmDamp;
 			outgoingLight = mix( outgoingLight, jellyCol, clamp( uGlossStrength, 0.0, 1.0 ) );
 		}
 
 		// Blood Moon shadow shift: deep cool plum (#2b0d1f, never pure black) + weathered ivory-ash Stal-Knights (ref-015)
 		if ( bm > 0.001 ) {
-			vec3 plumShadow = vec3( 0.044, 0.012, 0.030 );
+			vec3 plumShadow = vec3( 0.040, 0.011, 0.026 );
 			if ( bonePreserve > 0.01 ) {
-				vec3 ashLit = vec3( 0.44, 0.39, 0.35 ) * mix( 0.34, 0.88, litFactor );
-				vec3 ashShadow = vec3( 0.075, 0.034, 0.048 );
-				vec3 weatheredBone = mix( ashLit, ashShadow, shadowMask * 0.78 );
-				outgoingLight = mix( outgoingLight, weatheredBone, bm * bonePreserve * 0.88 );
+				vec3 ashLit = vec3( 0.32, 0.27, 0.26 ) * mix( 0.28, 0.82, litFactor );
+				vec3 ashShadow = vec3( 0.055, 0.022, 0.034 );
+				vec3 weatheredBone = mix( ashLit, ashShadow, shadowMask * 0.80 );
+				outgoingLight = mix( outgoingLight, weatheredBone, bm * bonePreserve * 0.90 );
 			}
-			vec3 bmShadowed = max( outgoingLight * vec3( 0.54, 0.34, 0.48 ), plumShadow );
-			outgoingLight = mix( outgoingLight, bmShadowed, bm * shadowMask * 0.82 );
-			outgoingLight = max( outgoingLight, plumShadow * ( 0.55 * bm ) );
+			vec3 bmShadowed = max( outgoingLight * vec3( 0.50, 0.30, 0.42 ), plumShadow );
+			outgoingLight = mix( outgoingLight, bmShadowed, bm * shadowMask * 0.84 );
+			outgoingLight = max( outgoingLight, plumShadow * ( 0.52 * bm ) );
 		}
 
 		// Keep all non-emissive shaded enemy bodies strictly <= 0.92 linear so Bloom never washes them out
@@ -706,16 +711,17 @@ varying vec3 vObjPos;
 
 		// Pinpoint wet Chuchu highlight gleam
 		if ( wetSpecPin > 0.001 ) {
-			outgoingLight += mix( vec3( 1.0 ), uSunColor, 0.35 ) * wetSpecPin * 0.45;
+			outgoingLight += mix( vec3( 1.0 ), uSunColor, 0.35 ) * wetSpecPin * 0.42;
 		}
 
-		// Tasteful Blood Moon crimson-scarlet silhouette rim (pow(1-ndotv, 3.2), strictly on rim, NEVER pink blobs!)
+		// Tasteful Blood Moon crimson-scarlet silhouette rim (strictly on rim, NEVER pink blobs; crisp boost on Chuchus & Stal-Knights)
 		if ( bm > 0.001 ) {
-			float bmRimPow = pow( max( fresnel, 0.0 ), 3.2 );
-			float backBias = 0.45 + 0.55 * smoothstep( -0.25, 0.65, dot( nView, keyDirView ) );
-			float bmRim = smoothstep( 0.26, 0.84, bmRimPow ) * ( 0.32 + 0.68 * upperMask ) * backBias;
-			float bmCrest = pow( max( fresnel, 0.0 ), 5.5 ) * upperMask;
-			outgoingLight += ( vec3( 1.55, 0.035, 0.055 ) * bmRim + vec3( 0.72, 0.02, 0.03 ) * bmCrest ) * bm;
+			float rimBoost = 1.0 + 0.42 * max( bonePreserve, clamp( uGlossStrength, 0.0, 1.0 ) );
+			float bmRimPow = pow( max( fresnel, 0.0 ), 3.0 );
+			float backBias = 0.48 + 0.52 * smoothstep( -0.25, 0.65, dot( nView, keyDirView ) );
+			float bmRim = smoothstep( 0.24, 0.80, bmRimPow ) * ( 0.36 + 0.64 * upperMask ) * backBias;
+			float bmCrest = pow( max( fresnel, 0.0 ), 5.2 ) * upperMask;
+			outgoingLight += ( vec3( 1.65, 0.032, 0.052 ) * bmRim + vec3( 0.78, 0.02, 0.03 ) * bmCrest ) * rimBoost * bm;
 		}
 
 		// Punchy warm-white core + bright rim hit-flash retaining ~35% of base silhouette shading (no white marshmallow blobs!)
@@ -1273,10 +1279,10 @@ export class InstancedEnemyRenderer {
   private jellyCount = 0;
 
   private readonly wizzOrbCoreGeo: THREE.OctahedronGeometry;
-  private readonly wizzOrbCoreMat: THREE.MeshBasicMaterial;
+  private readonly wizzOrbCoreMat: THREE.ShaderMaterial;
   private readonly wizzOrbCoreMesh: THREE.InstancedMesh;
   private readonly wizzOrbHaloGeo: THREE.RingGeometry;
-  private readonly wizzOrbHaloMat: THREE.MeshBasicMaterial;
+  private readonly wizzOrbHaloMat: THREE.ShaderMaterial;
   private readonly wizzOrbHaloMesh: THREE.InstancedMesh;
   private wizzOrbCount = 0;
 
@@ -1335,9 +1341,11 @@ export class InstancedEnemyRenderer {
 
       const eyesMesh = new THREE.InstancedMesh(proto.eyesGeo, eyesMat, cfg.capacity);
       eyesMesh.count = 0;
+      eyesMesh.visible = false;
       eyesMesh.frustumCulled = false;
       eyesMesh.castShadow = false;
       eyesMesh.receiveShadow = false;
+      eyesMesh.userData.skipDepthPrepass = true;
       eyesMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       if (cfg.transparent) {
         eyesMesh.renderOrder = 3;
@@ -1422,9 +1430,11 @@ export class InstancedEnemyRenderer {
     this.jellyMat = createInstancedJellyMaterial(res);
     this.jellyMesh = new THREE.InstancedMesh(this.jellyGeo, this.jellyMat, JELLY_DROP_CAP);
     this.jellyMesh.count = 0;
+    this.jellyMesh.visible = false;
     this.jellyMesh.frustumCulled = false;
     this.jellyMesh.castShadow = false;
     this.jellyMesh.receiveShadow = false;
+    this.jellyMesh.userData.skipDepthPrepass = true;
     this.jellyMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     // Initialize instanceColor buffer once so Three.js binds USE_INSTANCING_COLOR
     for (let i = 0; i < JELLY_DROP_CAP; i++) {
@@ -1435,10 +1445,51 @@ export class InstancedEnemyRenderer {
     }
     scene.add(this.jellyMesh);
 
-    // 6. Shared Wizzrobe orb core + halo InstancedMeshes
-    this.wizzOrbCoreGeo = new THREE.OctahedronGeometry(0.32, 1);
-    this.wizzOrbCoreMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(1.9, 0.55, 0.08),
+    // 6. Shared Wizzrobe cel-shaded Fresnel arcane fire orb + feathered halo InstancedMeshes
+    this.wizzOrbCoreGeo = new THREE.OctahedronGeometry(0.32, 2);
+    this.wizzOrbCoreMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: res.timeUniform,
+        uSunDir: res.sunDirUniform,
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vWorldNormal;
+        varying vec3 vViewDir;
+        varying vec3 vLocalPos;
+        void main() {
+          vLocalPos = position;
+          vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal + vec3(1e-5));
+          vViewDir = normalize(cameraPosition - wp.xyz + vec3(1e-5));
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform vec3 uSunDir;
+        varying vec3 vWorldNormal;
+        varying vec3 vViewDir;
+        varying vec3 vLocalPos;
+        void main() {
+          vec3 N = normalize(vWorldNormal + vec3(1e-5));
+          vec3 V = normalize(vViewDir + vec3(1e-5));
+          vec3 L = normalize(uSunDir + vec3(1e-5));
+          float ndl = dot(N, L);
+          float ndotv = clamp(dot(N, V), 0.0, 1.0);
+          float fresnel = pow(1.0 - ndotv, 2.2);
+          float cel = smoothstep(-0.12, 0.24, ndl);
+          float swirl = 0.5 + 0.5 * sin(vLocalPos.y * 14.0 - uTime * 7.5 + vLocalPos.x * 9.0);
+          vec3 deepCore = vec3(0.42, 0.06, 0.04);
+          vec3 midFlame = vec3(1.18, 0.28, 0.06);
+          vec3 hotRim = vec3(2.35, 1.32, 0.24);
+          vec3 col = mix(deepCore, midFlame, 0.35 + 0.65 * cel);
+          col = mix(col, hotRim, clamp(fresnel * 0.85 + swirl * 0.25 * cel, 0.0, 1.0));
+          // Crisp dark ink edge contour so arcane orb pops against grass & Travel Gate
+          float ink = 1.0 - smoothstep(0.08, 0.22, ndotv);
+          col = mix(col, vec3(0.14, 0.02, 0.03), ink * 0.55);
+          gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(2.6)), 1.0);
+        }
+      `,
       toneMapped: false,
     });
     this.wizzOrbCoreMesh = new THREE.InstancedMesh(
@@ -1447,17 +1498,42 @@ export class InstancedEnemyRenderer {
       WIZZ_ORB_CAP,
     );
     this.wizzOrbCoreMesh.count = 0;
+    this.wizzOrbCoreMesh.visible = false;
     this.wizzOrbCoreMesh.frustumCulled = false;
+    this.wizzOrbCoreMesh.userData.skipDepthPrepass = true;
     this.wizzOrbCoreMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(this.wizzOrbCoreMesh);
 
-    this.wizzOrbHaloGeo = new THREE.RingGeometry(0.82, 1.0, 20);
-    this.wizzOrbHaloMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(1.45, 0.72, 0.12),
+    this.wizzOrbHaloGeo = new THREE.RingGeometry(0.76, 1.0, 24);
+    this.wizzOrbHaloMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: res.timeUniform,
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vLocalXY;
+        void main() {
+          vLocalXY = position.xy;
+          gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        varying vec2 vLocalXY;
+        void main() {
+          float r = length(vLocalXY);
+          float band = sin(clamp((r - 0.76) / 0.24, 0.0, 1.0) * 3.14159265);
+          float ang = atan(vLocalXY.y, vLocalXY.x + 1e-5);
+          float spark = 0.68 + 0.32 * sin(ang * 4.0 - uTime * 8.0);
+          float a = clamp(band * band * spark * 0.78, 0.0, 0.85);
+          if (a < 0.01) discard;
+          vec3 col = mix(vec3(1.45, 0.42, 0.06), vec3(2.35, 1.55, 0.32), band);
+          gl_FragColor = vec4(col, a);
+        }
+      `,
       transparent: true,
-      opacity: 0.62,
       side: THREE.DoubleSide,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
       toneMapped: false,
     });
     this.wizzOrbHaloMesh = new THREE.InstancedMesh(
@@ -1466,7 +1542,9 @@ export class InstancedEnemyRenderer {
       WIZZ_ORB_CAP,
     );
     this.wizzOrbHaloMesh.count = 0;
+    this.wizzOrbHaloMesh.visible = false;
     this.wizzOrbHaloMesh.frustumCulled = false;
+    this.wizzOrbHaloMesh.userData.skipDepthPrepass = true;
     this.wizzOrbHaloMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(this.wizzOrbHaloMesh);
   }
@@ -1661,7 +1739,10 @@ export class InstancedEnemyRenderer {
       const b = this.buckets[ALL_INSTANCED_BUCKETS[i]];
       b.bodyMesh.count = b.count;
       b.eyesMesh.count = b.count;
-      if (b.count > 0) {
+      const hasAny = b.count > 0;
+      b.bodyMesh.visible = hasAny;
+      b.eyesMesh.visible = hasAny;
+      if (hasAny) {
         b.bodyMesh.instanceMatrix.needsUpdate = true;
         b.eyesMesh.instanceMatrix.needsUpdate = true;
         b.bodyFlashAttr.needsUpdate = true;
@@ -1672,28 +1753,33 @@ export class InstancedEnemyRenderer {
     }
 
     this.shadowMesh.count = this.shadowCount;
+    this.shadowMesh.visible = this.shadowCount > 0;
     if (this.shadowCount > 0) {
       this.shadowMesh.instanceMatrix.needsUpdate = true;
     }
 
     this.eliteRingMesh.count = this.eliteRingCount;
+    this.eliteRingMesh.visible = this.eliteRingCount > 0;
     if (this.eliteRingCount > 0) {
       this.eliteRingMesh.instanceMatrix.needsUpdate = true;
     }
 
     this.deathRingMesh.count = this.deathRingCount;
+    this.deathRingMesh.visible = this.deathRingCount > 0;
     if (this.deathRingCount > 0) {
       this.deathRingMesh.instanceMatrix.needsUpdate = true;
       this.deathRingTintAttr.needsUpdate = true;
     }
 
     this.deathPuffMesh.count = this.deathPuffCount;
+    this.deathPuffMesh.visible = this.deathPuffCount > 0;
     if (this.deathPuffCount > 0) {
       this.deathPuffMesh.instanceMatrix.needsUpdate = true;
       this.deathPuffTintAttr.needsUpdate = true;
     }
 
     this.jellyMesh.count = this.jellyCount;
+    this.jellyMesh.visible = this.jellyCount > 0;
     if (this.jellyCount > 0) {
       this.jellyMesh.instanceMatrix.needsUpdate = true;
       if (this.jellyMesh.instanceColor) {
@@ -1703,7 +1789,10 @@ export class InstancedEnemyRenderer {
 
     this.wizzOrbCoreMesh.count = this.wizzOrbCount;
     this.wizzOrbHaloMesh.count = this.wizzOrbCount;
-    if (this.wizzOrbCount > 0) {
+    const hasOrb = this.wizzOrbCount > 0;
+    this.wizzOrbCoreMesh.visible = hasOrb;
+    this.wizzOrbHaloMesh.visible = hasOrb;
+    if (hasOrb) {
       this.wizzOrbCoreMesh.instanceMatrix.needsUpdate = true;
       this.wizzOrbHaloMesh.instanceMatrix.needsUpdate = true;
     }

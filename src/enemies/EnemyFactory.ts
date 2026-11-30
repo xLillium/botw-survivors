@@ -189,6 +189,9 @@ function addMesh(
   m.scale.set(scale[0], scale[1], scale[2]);
   m.rotation.set(rot[0], rot[1], rot[2]);
   m.castShadow = castShadow;
+  if (!castShadow) {
+    m.userData.skipDepthPrepass = true;
+  }
   parent.add(m);
   if (flashMeshes) {
     flashMeshes.push({ mesh: m, baseMaterial: mat });
@@ -244,6 +247,9 @@ function addMergedMesh(
   ownedGeometries.push(merged);
   const m = new THREE.Mesh(merged, mat);
   m.castShadow = castShadow;
+  if (!castShadow) {
+    m.userData.skipDepthPrepass = true;
+  }
   parent.add(m);
   if (flashMeshes) {
     flashMeshes.push({ mesh: m, baseMaterial: mat });
@@ -756,7 +762,7 @@ function buildHinox(rig: EnemyRig, res: SharedEnemyResources): void {
     res.mats.hinoxHorn,
     ownedGeometries,
     undefined,
-    true,
+    false,
   );
   // HUGE Single Vivid Gold-Violet Cyclops Eye (rotated -PI/2 around Y so texture center faces +Z)
   addMesh(
@@ -768,7 +774,7 @@ function buildHinox(rig: EnemyRig, res: SharedEnemyResources): void {
     [0, -Math.PI / 2, 0],
   );
   // Big lower jaw
-  addMesh(head, res.geos.unitBox, res.mats.hinoxBelly, [0, -0.34, 0.4], [0.56, 0.22, 0.32], [0, 0, 0], flashMeshes, true);
+  addMesh(head, res.geos.unitBox, res.mats.hinoxBelly, [0, -0.34, 0.4], [0.56, 0.22, 0.32], [0, 0, 0], flashMeshes, false);
 
   // Massive muscular left arm (merged bicep + fist)
   const leftArm = new THREE.Group();
