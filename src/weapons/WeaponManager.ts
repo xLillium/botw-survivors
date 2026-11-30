@@ -637,9 +637,9 @@ export class WeaponManager implements IWeaponManager {
     const tier = getWeaponTier(rt.level, rt.evolved);
 
     if (isSpin) {
-      callbacks.onHeroAction('spinAttack', 0.44);
+      callbacks.onHeroAction('spinAttack', 0.68);
     } else {
-      callbacks.onHeroAction(reverseSweep ? 'slash2' : 'slash1', 0.32);
+      callbacks.onHeroAction(reverseSweep ? 'slash2' : 'slash1', 0.44);
     }
     this.vfx.spawnSwordAnticipation(player.pos, player.facingAngle, tier, isSpin);
 
@@ -653,7 +653,7 @@ export class WeaponManager implements IWeaponManager {
     if (!slot) return;
 
     slot.active = true;
-    slot.delay = 0.06;
+    slot.delay = isSpin ? 0.19 : 0.115;
     slot.isSpin = isSpin;
     slot.reverseSweep = reverseSweep;
     slot.level = rt.level;

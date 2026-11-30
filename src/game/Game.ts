@@ -172,6 +172,7 @@ export class Game {
   private rafId = 0;
   private hitStopTimer = 0;
   private hitStopCooldown = 0;
+  private deathSequenceTimer = 0;
   private xpChainCount = 0;
   private xpChainTimer = 0;
   private dashTimer = 0;
@@ -475,7 +476,12 @@ export class Game {
 
     this.enemyCallbacks = {
       onPlayerHit: (damage, sourcePos, sourceKind) => {
-        if (this.debugInvulnerable || this.player.invulnTimer > 0 || this.player.isDashing) {
+        if (
+          this.deathSequenceTimer > 0 ||
+          this.debugInvulnerable ||
+          this.player.invulnTimer > 0 ||
+          this.player.isDashing
+        ) {
           return;
         }
         this.player.hp = Math.max(0, this.player.hp - damage);
@@ -483,10 +489,10 @@ export class Game {
         this.hurtFlash = 1.0;
 
         // Crisp knockback push from heavy boss attacks (Hinox slam/charge, Guardian shockwave)
+        const kx = this.player.pos.x - sourcePos.x;
+        const kz = this.player.pos.z - sourcePos.z;
+        const kLen = Math.hypot(kx, kz);
         if (sourceKind === 'hinox' || sourceKind === 'guardian') {
-          const kx = this.player.pos.x - sourcePos.x;
-          const kz = this.player.pos.z - sourcePos.z;
-          const kLen = Math.hypot(kx, kz);
           const pushSpeed = sourceKind === 'hinox' ? 14.5 : 11.5;
           if (kLen > 0.05) {
             this.player.vel.x = (kx / kLen) * pushSpeed;
@@ -494,7 +500,19 @@ export class Game {
           }
         }
 
-        this.hero.triggerAction('hurt', 0.38);
+        // Rotate incoming hit vector (sourcePos -> player.pos) into hero-local X/Z via -facingAngle
+        const wx = kLen > 1e-5 ? kx / kLen : 0;
+        const wz = kLen > 1e-5 ? kz / kLen : -1;
+        const cosF = Math.cos(-this.player.facingAngle);
+        const sinF = Math.sin(-this.player.facingAngle);
+        const localX = wx * cosF + wz * sinF;
+        const localZ = -wx * sinF + wz * cosF;
+        if (this.hero.triggerDirectionalHurt) {
+          this.hero.triggerDirectionalHurt(localX, localZ, 0.42);
+        } else {
+          this.hero.triggerAction('hurt', 0.38);
+        }
+
         this.cameraController.addShake(0.68);
         this.ui.triggerScreenFlash('#ff3b5c', 0.28, 0.25);
         this.audio.playSfx('heroHurt');
@@ -508,7 +526,7 @@ export class Game {
         this.emitDamageNumber(this.scratchDmgEvt);
 
         if (this.player.hp <= 0) {
-          this.finishRun(false);
+          this.beginDeathSequence();
         }
       },
       onEnemyDeath: (enemy) => this.handleEnemyKilled(enemy),
@@ -772,7 +790,23 @@ export class Game {
     return purchased;
   }
 
+  private beginDeathSequence(): void {
+    if (this.deathSequenceTimer > 0 || this.phase !== 'playing') {
+      return;
+    }
+    this.deathSequenceTimer = 1.45;
+    this.hitStopTimer = 0;
+    this.hero.setHitStopActive?.(false);
+    this.player.isDashing = false;
+    this.player.vel.set(0, 0, 0);
+    this.input.clearTransient();
+    this.input.clearTouchInput();
+    this.cameraController.setDeathZoom(true);
+    this.hero.triggerAction('death', 1.55);
+  }
+
   private finishRun(victory: boolean): void {
+    this.deathSequenceTimer = 0;
     this.closeOverlays();
     this.ui.hideLevelUp();
     this.ui.hideChest();
@@ -786,7 +820,9 @@ export class Game {
       this.audio.playSfx('victory');
       this.audio.setPhaseMusic('victory', 'morning');
     } else {
-      this.hero.triggerAction('death', 1.55);
+      if (this.hero.getCurrentState() !== 'death') {
+        this.hero.triggerAction('death', 1.55);
+      }
       this.audio.playSfx('gameover');
       this.audio.setPhaseMusic('gameover', this.world.getBiomePhase());
     }
@@ -822,6 +858,7 @@ export class Game {
     this.runTimeSec = 0;
     this.hitStopTimer = 0;
     this.hitStopCooldown = 0;
+    this.deathSequenceTimer = 0;
     this.xpChainCount = 0;
     this.xpChainTimer = 0;
     this.activeBossMeta = null;
@@ -882,6 +919,7 @@ export class Game {
     this.runTimeSec = 0;
     this.hitStopTimer = 0;
     this.hitStopCooldown = 0;
+    this.deathSequenceTimer = 0;
     this.xpChainCount = 0;
     this.xpChainTimer = 0;
     this.dashTimer = 0;
@@ -943,6 +981,7 @@ export class Game {
     this.closeOverlays();
 
     this.phase = 'showcase';
+    this.deathSequenceTimer = 0;
     this.bloodMoonIntensity = 0;
     this.enemies.setBloodMoonIntensity?.(0);
     this.hero.setBloodMoonIntensity?.(0);
@@ -1447,34 +1486,60 @@ export class Game {
         }
       }
 
-      // Micro hit-stop freeze for impactful crits & kills (3-5 frames)
-      if (this.hitStopTimer > 0) {
-        this.hitStopTimer = Math.max(0, this.hitStopTimer - rawDt);
-        this.hero.setHitStopActive?.(true);
+      // Death sequence beat: 1.45s dramatic collapse before GameOver modal
+      if (this.deathSequenceTimer > 0) {
+        this.deathSequenceTimer = Math.max(0, this.deathSequenceTimer - rawDt);
+        this.hero.setHitStopActive?.(false);
+        this.hurtFlash = Math.max(0, this.hurtFlash - rawDt * 2.2);
+        this.hero.setHurtFlash(this.hurtFlash);
+        this.hero.setMovement(0, 0, false);
+
+        const deathWorldDt = rawDt * 0.15;
+        this.enemies.update(
+          deathWorldDt,
+          this.elapsedTotal,
+          this.player.pos,
+          PLAYER_RADIUS,
+          this.enemyCallbacks,
+        );
+        this.hero.update(rawDt, this.elapsedTotal, this.world.getWindDirection());
+        this.world.update(deathWorldDt, this.elapsedTotal, this.player.pos);
         this.cameraController.update(
           rawDt,
           this.elapsedTotal,
           'playing',
           this.player.pos,
           this.player.vel,
-          this.player.isDashing,
+          false,
           undefined,
           this.enemies.getActiveCount(),
         );
+
+        if (this.deathSequenceTimer <= 0) {
+          this.finishRun(false);
+        }
       } else {
-        this.hero.setHitStopActive?.(false);
-        this.runTimeSec += rawDt;
+        // Micro hit-stop freeze for impactful crits & kills (3-5 frames):
+        // Scale simulation delta to 0.05x while keeping secondary springs, camera shake, and VFX live.
+        const inHitStop = this.hitStopTimer > 0;
+        if (inHitStop) {
+          this.hitStopTimer = Math.max(0, this.hitStopTimer - rawDt);
+        }
+        this.hero.setHitStopActive?.(inHitStop);
+        const simDt = inHitStop ? rawDt * 0.05 : rawDt;
+
+        this.runTimeSec += simDt;
 
         // Victory check at 10:00
         if (this.runTimeSec >= VICTORY_TIME_SEC) {
           this.finishRun(true);
         } else {
-          this.updatePlayerMovement(rawDt);
+          this.updatePlayerMovement(simDt);
 
           // Wave pacing & biome progression
           if (this.wavesEnabled) {
             this.waveDirector.update(
-              rawDt,
+              simDt,
               this.runTimeSec,
               this.player.pos,
               this.enemies,
@@ -1484,7 +1549,7 @@ export class Game {
           }
 
           // Periodically record encountered enemy species in the Codex (zero-alloc, throttled)
-          this.enemySeenScanAccum += rawDt;
+          this.enemySeenScanAccum += simDt;
           if (this.enemySeenScanAccum >= 0.5) {
             this.enemySeenScanAccum = 0;
             const activeEnemies = this.enemies.getEnemies();
@@ -1512,7 +1577,7 @@ export class Game {
           // Auto-weapons update (zero-alloc hoisted callbacks)
           if (this.autoWeaponsEnabled) {
             this.weapons.update(
-              rawDt,
+              simDt,
               this.elapsedTotal,
               this.player,
               this.enemies,
@@ -1522,7 +1587,7 @@ export class Game {
 
           // Enemies update (zero-alloc hoisted callbacks)
           this.enemies.update(
-            rawDt,
+            simDt,
             this.elapsedTotal,
             this.player.pos,
             PLAYER_RADIUS,
@@ -1531,7 +1596,7 @@ export class Game {
 
           // Pickups & destructible Hyrule clay pots/barrels (zero-alloc hoisted callbacks)
           this.pickups.update(
-            rawDt,
+            simDt,
             this.elapsedTotal,
             this.player.pos,
             this.player.pickupRadius,
@@ -1539,9 +1604,10 @@ export class Game {
             this.pickupCallbacks,
           );
 
-          // Update hero rig/animator, world grass/sky/particles, and camera
+          // Update hero rig/animator (full rawDt keeps secondary springs & contact hold live during hit-stop),
+          // world grass/sky/particles (simDt), and camera (full rawDt)
           this.hero.update(rawDt, this.elapsedTotal, this.world.getWindDirection());
-          this.world.update(rawDt, this.elapsedTotal, this.player.pos);
+          this.world.update(simDt, this.elapsedTotal, this.player.pos);
           this.cameraController.update(
             rawDt,
             this.elapsedTotal,
@@ -1557,7 +1623,8 @@ export class Game {
     } else {
       // Paused, Level-Up, Chest, GameOver, Victory: keep living world subtle & camera poised
       this.hero.setHitStopActive?.(false);
-      this.hero.update(rawDt * 0.35, this.elapsedTotal, this.world.getWindDirection());
+      const heroDt = this.phase === 'gameover' || this.phase === 'victory' ? rawDt : rawDt * 0.35;
+      this.hero.update(heroDt, this.elapsedTotal, this.world.getWindDirection());
       this.world.update(rawDt * 0.25, this.elapsedTotal, this.player.pos);
       this.cameraController.update(
         rawDt,
@@ -1798,8 +1865,13 @@ export class Game {
         }
       },
       triggerHeroDeath: () => {
-        this.cameraController.setDeathZoom(true);
-        this.hero.triggerAction('death', 1.55);
+        if (this.phase === 'playing') {
+          this.player.hp = 0;
+          this.beginDeathSequence();
+        } else {
+          this.cameraController.setDeathZoom(true);
+          this.hero.triggerAction('death', 1.55);
+        }
       },
       spawnAnimSwarm: (): number => {
         if (this.phase !== 'playing') return 0;

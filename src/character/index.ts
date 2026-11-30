@@ -200,6 +200,14 @@ export class HeroController implements IHeroController {
     this.animator.setGroundHeightProvider(fn);
   }
 
+  public setHitStopActive(active: boolean): void {
+    this.animator.setHitStopActive(active);
+  }
+
+  public triggerDirectionalHurt(localDirX: number, localDirZ: number, duration?: number): void {
+    this.animator.triggerDirectionalHurt(localDirX, localDirZ, duration);
+  }
+
   public getDebugAnimState(): ReturnType<NonNullable<IHeroController['getDebugAnimState']>> {
     return this.animator.getDebugAnimState();
   }

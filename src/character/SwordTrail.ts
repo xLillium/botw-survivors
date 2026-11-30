@@ -92,12 +92,12 @@ const TRAIL_FRAG = /* glsl */ `
     float alpha = vAlpha * tailFade * edgeFade * erodeMask;
     if (alpha < 0.015) discard;
 
-    // Sawtooth white-cyan hot leading crest (tip edge)
+    // Sawtooth white-cyan hot leading crest (tip edge) kept crisp during fast 2-3 frame whips
     float jag = jaggedEdgeGraphic(vUv.x, uTime);
-    float hotThresh = clamp(0.76 - jag * 0.75, 0.50, 0.84);
-    float isHotEdge = smoothstep(hotThresh - 0.025, hotThresh + 0.020, vUv.y) * (1.0 - smoothstep(0.08, 0.88, vUv.x));
-    float isHotCore = smoothstep(hotThresh + 0.055, hotThresh + 0.11, vUv.y) * (1.0 - smoothstep(0.0, 0.68, vUv.x));
-    float edgeHairline = (1.0 - smoothstep(0.012, 0.036, abs(vUv.y - (hotThresh - 0.024)))) * (1.0 - smoothstep(0.10, 0.75, vUv.x));
+    float hotThresh = clamp(0.73 - jag * 0.78, 0.46, 0.82);
+    float isHotEdge = smoothstep(hotThresh - 0.030, hotThresh + 0.020, vUv.y) * (1.0 - smoothstep(0.06, 0.92, vUv.x));
+    float isHotCore = smoothstep(hotThresh + 0.045, hotThresh + 0.105, vUv.y) * (1.0 - smoothstep(0.0, 0.74, vUv.x));
+    float edgeHairline = (1.0 - smoothstep(0.012, 0.038, abs(vUv.y - (hotThresh - 0.024)))) * (1.0 - smoothstep(0.10, 0.80, vUv.x));
 
     // Crackling luminous energy spine running along the slash (adapted from 01_arcane_slash_arc.glsl)
     float jx = (vnoise2(vec2(vUv.x * 22.0 - uTime * 7.5, 3.1)) - 0.5) * 0.095
@@ -153,6 +153,8 @@ export class SwordTrail {
 
   private readonly _tmpBase = new THREE.Vector3();
   private readonly _tmpTip = new THREE.Vector3();
+  private readonly _stretchedTip = new THREE.Vector3();
+  private readonly _bladeSpan = new THREE.Vector3();
 
   constructor() {
     for (let i = 0; i < this.maxRawSamples; i++) {
@@ -251,16 +253,27 @@ export class SwordTrail {
 
     // Push fresh sample into ring head when sword trail is active (zero Vector3.clone / array mutation)
     if (emitStrength > 0.02) {
+      // +18% velocity-stretched outer arc during peak whip strike (emitStrength > 0.85)
+      if (emitStrength > 0.85) {
+        const stretch = Math.min(1, (emitStrength - 0.85) / 0.15) * 0.18;
+        this._bladeSpan.subVectors(tipLocalToTrail, baseLocalToTrail);
+        this._stretchedTip.copy(baseLocalToTrail).addScaledVector(this._bladeSpan, 1 + stretch);
+      } else {
+        this._stretchedTip.copy(tipLocalToTrail);
+      }
+
       const last = this.count > 0 ? this.getSample(0) : null;
+      const distThresh = emitStrength > 0.85 ? 0.0005 : 0.0012;
+      const ageThresh = emitStrength > 0.85 ? 0.008 : 0.014;
       const movedEnough =
         !last ||
-        last.tip.distanceToSquared(tipLocalToTrail) > 0.0012 ||
-        last.age > 0.014;
+        last.tip.distanceToSquared(this._stretchedTip) > distThresh ||
+        last.age > ageThresh;
       if (movedEnough) {
         this.head = (this.head - 1 + this.maxRawSamples) % this.maxRawSamples;
         const slot = this.ring[this.head];
         slot.base.copy(baseLocalToTrail);
-        slot.tip.copy(tipLocalToTrail);
+        slot.tip.copy(this._stretchedTip);
         slot.age = 0;
         slot.strength = emitStrength;
         if (this.count < this.maxRawSamples) {
