@@ -9,19 +9,18 @@ import {
   sampleGroundHeight,
 } from './TerrainMath';
 import {
+  BOTW_FLASH_LIGHTS_GLSL,
+  BOTW_NOISE_GLSL,
   type BotWLightingUniforms,
   createBotWFoliageMaterial,
   createBotWToonMaterial,
   getBarkTexture,
-  getShrineRuneEmissiveTexture,
-  getShrineRuneTexture,
   getStoneBlockTexture,
 } from './ToonShaders';
 import {
   createDepthSharedUniforms,
   DEPTH_FADE_GLSL,
   type DepthSharedUniforms,
-  SHEIKAH_SDF_GLSL,
 } from '../vfx/VfxAtlas';
 
 interface TreePlacement {
@@ -179,9 +178,8 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
   const nonIndexed = base.index ? base.toNonIndexed() : base.clone();
   const basePos = nonIndexed.attributes.position;
 
-  const CARD_COUNT = 44;
+  const CARD_COUNT = 52;
   const CARD_VERTS = 4;
-  const CARD_INDICES = 6;
   const coreVertCount = basePos.count * puffs.length;
   const totalVerts = coreVertCount + CARD_COUNT * CARD_VERTS;
 
@@ -195,7 +193,8 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
   const n = new THREE.Vector3();
   const centerY = 5.15;
 
-  // 1. Sculpted shaded inner canopy volume (UV mapped to center 0.5, 0.5 of leaf texture)
+  // 1. Sculpted shaded inner canopy volume with smooth interior UVs [0.24..0.76]
+  //    (eliminates the old uv=(0.5, 0.5) flat-texel seam against outer leaf cards!)
   for (let p = 0; p < puffs.length; p++) {
     const puff = puffs[p];
     for (let i = 0; i < basePos.count; i++) {
@@ -218,14 +217,16 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
       normals[writeIdx * 3 + 1] = n.y;
       normals[writeIdx * 3 + 2] = n.z;
 
-      uvs[writeIdx * 2 + 0] = 0.5;
-      uvs[writeIdx * 2 + 1] = 0.5;
+      const uCore = 0.5 + (Math.atan2(v.z, v.x) / (Math.PI * 2)) * 0.44;
+      const vCore = 0.5 + v.y * 0.23;
+      uvs[writeIdx * 2 + 0] = THREE.MathUtils.clamp(uCore, 0.24, 0.76);
+      uvs[writeIdx * 2 + 1] = THREE.MathUtils.clamp(vCore, 0.24, 0.76);
       indices.push(writeIdx);
       writeIdx++;
     }
   }
 
-  // 2. 44 Outward-oriented cupped painterly leaf-cluster cards breaking up every silhouette edge
+  // 2. 52 Outward-oriented cupped painterly leaf-cluster cards breaking up every silhouette edge
   const dummy = new THREE.Object3D();
   const upVec = new THREE.Vector3(0, 1, 0);
   const cardRight = new THREE.Vector3();
@@ -235,17 +236,17 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
 
   for (let c = 0; c < CARD_COUNT; c++) {
     const t = (c + 0.5) / CARD_COUNT;
-    const phi = Math.acos(1 - 1.58 * t); // cover top dome & equatorial sides cleanly
+    const phi = Math.acos(1 - 1.62 * t); // cover top dome & equatorial sides cleanly
     const theta = c * golden;
 
     const dirX = Math.sin(phi) * Math.cos(theta);
     const dirY = Math.cos(phi);
     const dirZ = Math.sin(phi) * Math.sin(theta);
 
-    const lobeScale = 1.0 + 0.22 * Math.sin(theta * 3.0 + dirY * 2.0);
-    const rx = 2.08 * lobeScale;
-    const ry = 1.48 * lobeScale;
-    const rz = 2.02 * lobeScale;
+    const lobeScale = 1.0 + 0.20 * Math.sin(theta * 3.0 + dirY * 2.0);
+    const rx = 2.04 * lobeScale;
+    const ry = 1.46 * lobeScale;
+    const rz = 1.98 * lobeScale;
 
     const cx = 0.22 + dirX * rx;
     const cy = centerY + dirY * ry;
@@ -253,7 +254,7 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
 
     n.set(cx - 0.15, (cy - 4.1) * 1.18, cz).normalize();
 
-    // Build tangent basis facing outward from canopy center + slight tilt
+    // Build tangent basis facing outward from canopy center + slight organic roll
     dummy.position.set(cx, cy, cz);
     dummy.lookAt(cx + n.x, cy + n.y, cz + n.z);
     dummy.rotateZ((hash2D(c, 19) - 0.5) * 1.1);
@@ -262,8 +263,8 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
     cardRight.set(1, 0, 0).transformDirection(dummy.matrix);
     cardUp.set(0, 1, 0).transformDirection(dummy.matrix);
 
-    const cardW = 0.92 + hash2D(c, 31) * 0.42;
-    const cardH = 0.86 + hash2D(c, 47) * 0.36;
+    const cardW = 0.96 + hash2D(c, 31) * 0.44;
+    const cardH = 0.90 + hash2D(c, 47) * 0.38;
 
     const corners: Array<[number, number, number, number]> = [
       [-1, -1, 0, 0],
@@ -283,6 +284,8 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
       positions[writeIdx * 3 + 1] = cardPos.y;
       positions[writeIdx * 3 + 2] = cardPos.z;
 
+      // Smooth crown-radial normal per corner so cards shade as one cohesive billowy canopy
+      n.set(cardPos.x - 0.15, (cardPos.y - 4.15) * 1.16, cardPos.z).normalize();
       normals[writeIdx * 3 + 0] = n.x;
       normals[writeIdx * 3 + 1] = n.y;
       normals[writeIdx * 3 + 2] = n.z;
@@ -306,9 +309,9 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
 
   return paintVerticalVertexColors(
     merged,
-    new THREE.Color('#274d35'), // Deep painted forest underside
+    new THREE.Color('#244a3c'), // Cool blue-green painted forest underside
     new THREE.Color('#478048'), // Lush BotW canopy emerald
-    new THREE.Color('#92a846'), // Sunlit warm chartreuse crown
+    new THREE.Color('#9ab046'), // Sunlit warm golden-green crown
     0.06,
   );
 }
@@ -320,6 +323,7 @@ type StaticBucketKey =
   | 'darkSlate'
   | 'sheikahBase'
   | 'cyan'
+  | 'gateCyan'
   | 'flame'
   | 'wood';
 
@@ -341,6 +345,17 @@ function normalizeForBatch(
     }
   }
   g.applyMatrix4(matrix);
+
+  // Bake exact world height above terrain for crisp ground-contact AO on every merged ruin & pillar
+  const pos = g.attributes.position;
+  const groundH = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    const wx = pos.getX(i);
+    const wy = pos.getY(i);
+    const wz = pos.getZ(i);
+    groundH[i] = Math.max(0, wy - sampleGroundHeight(wx, wz));
+  }
+  g.setAttribute('aGroundH', new THREE.BufferAttribute(groundH, 1));
   return g;
 }
 
@@ -359,30 +374,335 @@ const GOD_RAY_VERT = /* glsl */ `
 
 const GOD_RAY_FRAG = /* glsl */ `
   ${DEPTH_FADE_GLSL}
+  ${BOTW_NOISE_GLSL}
   uniform float uTime;
   uniform float uBloodMoon;
   uniform vec3 uRayColor;
+  uniform vec3 uSunColor;
 
   varying vec2 vUv;
   varying vec3 vWorldNormal;
   varying vec3 vWorldPos;
 
   void main() {
-    float dayVis = 1.0 - smoothstep(0.10, 0.55, uBloodMoon);
+    float dayVis = 1.0 - smoothstep(0.08, 0.52, uBloodMoon);
     if (dayVis <= 0.01) discard;
 
     vec3 N = normalize(vWorldNormal + vec3(1e-5));
     vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
-    float fresnel = pow(max(0.0001, abs(dot(N, V))), 1.65);
+    // Soft radial shaft edge falloff so cylinders never read as hard cones
+    float radialSoft = pow(max(0.0001, abs(dot(N, V))), 2.25);
 
-    float vFade = smoothstep(0.0, 0.28, vUv.y) * (1.0 - smoothstep(0.65, 1.0, vUv.y));
-    float shimmer = 0.78 + 0.22 * sin(vUv.x * 12.0 + uTime * 0.85);
-    float depthSoft = smoothstep(0.0, 1.2, getSceneDepthDiff());
+    // Smooth vertical top and ground-entry falloff
+    float vFade = smoothstep(0.0, 0.34, vUv.y) * (1.0 - smoothstep(0.54, 1.0, vUv.y));
 
-    float alpha = fresnel * vFade * shimmer * depthSoft * dayVis * 0.16;
-    if (alpha < 0.005) discard;
+    // Gentle multi-octave drifting sunlit motes / light-curtain shimmer
+    float rayStreak = botwVNoise(vec2(vUv.x * 9.0 + uTime * 0.08, vUv.y * 2.2 - uTime * 0.22));
+    float rayFine = botwVNoise(vec2(vUv.x * 19.0 - uTime * 0.14, vUv.y * 5.0 + uTime * 0.18));
+    float shimmer = 0.62 + 0.38 * (rayStreak * 0.65 + rayFine * 0.35);
 
-    gl_FragColor = vec4(uRayColor, alpha);
+    float depthSoft = smoothstep(0.0, 1.8, getSceneDepthDiff());
+    float alpha = radialSoft * vFade * shimmer * depthSoft * dayVis * 0.135;
+    if (alpha < 0.004) discard;
+
+    vec3 col = mix(uRayColor, uSunColor, 0.42);
+    gl_FragColor = vec4(col, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+/**
+ * Infinite-resolution fwidth-AA Procedural Sheikah Travel Gate Disc Shader
+ * Adapted from glsl-studies/vfx_palette/lib/04_arcane_ground_slam_sigil.glsl,
+ * vfx_animated/lib/10_summoning_circle_ascension_pillar.glsl & sculpt/lib/23_profile_engrave.glsl.
+ */
+const TRAVEL_GATE_VERT = /* glsl */ `
+  varying vec3 vLocalPos;
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+
+  void main() {
+    vLocalPos = position;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const TRAVEL_GATE_FRAG = /* glsl */ `
+  ${BOTW_NOISE_GLSL}
+  ${BOTW_FLASH_LIGHTS_GLSL}
+
+  uniform vec3 uSunDir;
+  uniform vec3 uSunColor;
+  uniform vec3 uShadowColor;
+  uniform vec3 uFogColor;
+  uniform float uFogNear;
+  uniform float uFogFar;
+  uniform float uTime;
+  uniform float uBloodMoon;
+
+  varying vec3 vLocalPos;
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+
+  const float TG_PI = 3.14159265;
+  const float TG_TAU = 6.28318530;
+
+  mat2 tgRot(float a) {
+    float c = cos(a);
+    float s = sin(a);
+    return mat2(c, -s, s, c);
+  }
+
+  float tgSdSeg(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a;
+    vec2 ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+    return length(pa - ba * h);
+  }
+
+  float tgSdBox(vec2 p, vec2 b) {
+    vec2 q = abs(p) - b;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+  }
+
+  // 8 geometric BotW Sheikah script runes (WebGL1/2 safe: uses mod(), zero int %)
+  float sdSheikahRune(vec2 p, float idF) {
+    float m = floor(mod(idF, 8.0) + 0.5);
+    float d = 10.0;
+    if (m < 0.5) {
+      // Hooked Sheikah pillar
+      d = min(d, tgSdSeg(p, vec2(-0.30, -0.32), vec2(0.30, -0.32)));
+      d = min(d, tgSdSeg(p, vec2(0.30, -0.32), vec2(0.30, 0.24)));
+      d = min(d, tgSdSeg(p, vec2(0.30, 0.24), vec2(-0.04, 0.24)));
+      d = min(d, tgSdSeg(p, vec2(-0.30, 0.08), vec2(-0.30, 0.34)));
+    } else if (m < 1.5) {
+      // Eye-dot bracket
+      d = min(d, tgSdSeg(p, vec2(-0.28, -0.30), vec2(-0.28, 0.30)));
+      d = min(d, tgSdSeg(p, vec2(-0.28, 0.30), vec2(0.28, 0.30)));
+      d = min(d, tgSdSeg(p, vec2(0.02, -0.30), vec2(0.28, -0.30)));
+      d = min(d, tgSdSeg(p, vec2(0.28, -0.30), vec2(0.28, -0.02)));
+      d = min(d, length(p - vec2(-0.02, 0.02)) - 0.06);
+    } else if (m < 2.5) {
+      // Spiral key rune
+      d = min(d, tgSdSeg(p, vec2(-0.30, 0.0), vec2(0.06, 0.0)));
+      d = min(d, tgSdSeg(p, vec2(0.06, 0.0), vec2(0.06, -0.30)));
+      d = min(d, tgSdSeg(p, vec2(0.06, -0.30), vec2(0.30, -0.30)));
+      d = min(d, tgSdSeg(p, vec2(0.30, -0.30), vec2(0.30, 0.30)));
+      d = min(d, tgSdSeg(p, vec2(0.30, 0.30), vec2(-0.14, 0.30)));
+    } else if (m < 3.5) {
+      // Twin chevron & bar
+      d = min(d, tgSdSeg(p, vec2(-0.28, -0.30), vec2(0.04, 0.0)));
+      d = min(d, tgSdSeg(p, vec2(0.04, 0.0), vec2(-0.28, 0.30)));
+      d = min(d, tgSdSeg(p, vec2(0.26, -0.28), vec2(0.26, 0.28)));
+    } else if (m < 4.5) {
+      // Gate pillars
+      d = min(d, tgSdSeg(p, vec2(-0.32, 0.28), vec2(0.32, 0.28)));
+      d = min(d, tgSdSeg(p, vec2(-0.16, 0.28), vec2(-0.16, -0.32)));
+      d = min(d, tgSdSeg(p, vec2(0.16, 0.28), vec2(0.16, -0.32)));
+      d = min(d, tgSdSeg(p, vec2(-0.32, -0.32), vec2(0.32, -0.32)));
+    } else if (m < 5.5) {
+      // Solar circle & bars
+      d = min(d, abs(length(p) - 0.22));
+      d = min(d, length(p) - 0.05);
+      d = min(d, tgSdSeg(p, vec2(-0.34, 0.0), vec2(-0.22, 0.0)));
+      d = min(d, tgSdSeg(p, vec2(0.22, 0.0), vec2(0.34, 0.0)));
+    } else if (m < 6.5) {
+      // Diamond compass
+      vec2 q = vec2(abs(p.x), p.y);
+      d = min(d, tgSdSeg(q, vec2(0.0, 0.32), vec2(0.26, 0.04)));
+      d = min(d, tgSdSeg(q, vec2(0.26, 0.04), vec2(0.0, -0.20)));
+      d = min(d, tgSdSeg(p, vec2(-0.26, -0.32), vec2(0.26, -0.32)));
+    } else {
+      // Trident staff
+      vec2 q = vec2(abs(p.x), p.y);
+      d = min(d, tgSdSeg(p, vec2(0.0, -0.32), vec2(0.0, 0.32)));
+      d = min(d, tgSdSeg(q, vec2(0.0, 0.0), vec2(0.28, 0.28)));
+      d = min(d, tgSdSeg(q, vec2(0.0, -0.14), vec2(0.22, -0.32)));
+    }
+    return d;
+  }
+
+  // Carved radial dark-teal Sheikah basalt paving (from 10_summoning_circle_ascension_pillar.glsl)
+  vec2 evalRadialStoneSlabs(vec2 p) {
+    float r = length(p);
+    float th = atan(p.y, p.x);
+    float ringIdx = floor(r * 4.2);
+    float ringF = fract(r * 4.2);
+    float segCount = max(8.0, floor(8.0 + ringIdx * 4.0));
+    float segShift = botwHash12(vec2(ringIdx * 13.7, 1.3)) * TG_TAU;
+    float thS = mod(th + segShift, TG_TAU);
+    float segF = fract(thS / TG_TAU * segCount);
+    float segIdx = floor(thS / TG_TAU * segCount);
+
+    float dRing = min(ringF, 1.0 - ringF) / 4.2;
+    float dSeg = min(segF, 1.0 - segF) * (TG_TAU * max(r, 0.15) / segCount);
+    float seam = min(dRing, dSeg);
+    float mortar = smoothstep(0.016, 0.002, seam);
+    float id = botwHash12(vec2(ringIdx, segIdx));
+    return vec2(mortar, id);
+  }
+
+  void main() {
+    vec3 N = normalize(vWorldNormal + vec3(0.0, 0.00001, 0.0));
+    vec3 L = normalize(uSunDir + vec3(0.0, 0.00001, 0.0));
+    vec3 toCam = cameraPosition - vWorldPos;
+    float dist = length(toCam);
+    vec3 V = toCam / max(dist, 0.0001);
+
+    // Base dark-teal carved Sheikah basalt stone (#1d3642 family, ref-006)
+    vec2 p = vLocalPos.xz / 2.65;
+    float r = length(p);
+    float ang = atan(p.y, p.x);
+    float isTop = smoothstep(0.012, 0.022, vLocalPos.y);
+
+    vec2 slab = evalRadialStoneSlabs(p);
+    float basaltGrain = botwFbm3(p * 11.0 + vec2(3.2, -1.9));
+    vec3 stoneAlbedo = mix(vec3(0.042, 0.088, 0.110), vec3(0.072, 0.138, 0.165), 0.35 + 0.45 * slab.y + 0.20 * basaltGrain);
+    stoneAlbedo *= (1.0 - slab.x * 0.48 * isTop);
+
+    float fw = max(length(fwidth(p)) * 1.15, 0.0024);
+
+    // ------------------------------------------------------------------------
+    // Infinite-resolution fwidth-AA Sheikah Mandala & Counter-Rotating Glyphs
+    // ------------------------------------------------------------------------
+    float dCyan = 10.0;
+    float dAmber = 10.0;
+
+    if (isTop > 0.05 && r < 0.995) {
+      // 1. Twin outer framing circles + inner band ring + central eye bezel
+      dCyan = min(dCyan, abs(r - 0.945) - 0.015);
+      dCyan = min(dCyan, abs(r - 0.880) - 0.007);
+      dCyan = min(dCyan, abs(r - 0.705) - 0.011);
+      dCyan = min(dCyan, abs(r - 0.305) - 0.010);
+
+      // 2. Outer counter-rotating 16-glyph Sheikah script annulus (r = 0.72..0.865)
+      if (r > 0.69 && r < 0.89) {
+        float secAng = TG_TAU / 16.0;
+        float aRot = ang + uTime * 0.085;
+        float idF = floor((aRot + TG_PI) / secAng);
+        float localA = mod(aRot + TG_PI, secAng) - 0.5 * secAng;
+
+        // Crisp sector dividers
+        float divA = abs(abs(localA) - 0.5 * secAng) * r;
+        float divR = max(0.715 - r, r - 0.870);
+        dCyan = min(dCyan, max(divA - 0.005, divR));
+
+        // Local rune space
+        vec2 runeUV = vec2(localA * 0.79 / 0.23, (r - 0.792) / 0.135);
+        if (abs(runeUV.x) < 0.60 && abs(runeUV.y) < 0.60) {
+          float dr = (sdSheikahRune(runeUV, idF) - 0.048) * 0.135;
+          dCyan = min(dCyan, dr);
+        }
+      }
+
+      // 3. Mid counter-rotating 8-point Sheikah octagram & scroll band (r = 0.31..0.70)
+      vec2 pMid = tgRot(-uTime * 0.065) * p;
+      vec2 pMid45 = tgRot(TG_PI * 0.25) * pMid;
+      float oct1 = abs(tgSdBox(pMid, vec2(0.465))) - 0.010;
+      float oct2 = abs(tgSdBox(pMid45, vec2(0.465))) - 0.010;
+      float octIn1 = abs(tgSdBox(pMid, vec2(0.405))) - 0.005;
+      float octIn2 = abs(tgSdBox(pMid45, vec2(0.405))) - 0.005;
+      float octBand = max(0.315 - r, r - 0.695);
+      dCyan = min(dCyan, max(min(min(oct1, oct2), min(octIn1, octIn2)), octBand));
+
+      // 4 interlocking Sheikah cardinal scroll arcs & warm amber constellation nodes
+      float thMid = atan(pMid.y, pMid.x);
+      float qSec = mod(thMid + TG_PI * 0.25, TG_PI * 0.5) - TG_PI * 0.25;
+      vec2 pCard = vec2(cos(qSec), sin(qSec)) * r;
+      float scrollArc = abs(length(pCard - vec2(0.505, 0.0)) - 0.115) - 0.008;
+      dCyan = min(dCyan, scrollArc);
+
+      // Cardinal amber accent constellation pip (ref-004/05/06)
+      float dPip = length(pCard - vec2(0.505, 0.0)) - 0.032;
+      dAmber = min(dAmber, dPip);
+      // Outer intercardinal tiny amber markers at r = 0.912
+      float qSec45 = mod(thMid, TG_PI * 0.5) - TG_PI * 0.25;
+      vec2 pInter = vec2(cos(qSec45), sin(qSec45)) * r;
+      dAmber = min(dAmber, length(pInter - vec2(0.912, 0.0)) - 0.016);
+
+      // 4. Iconic central Sheikah Eye & Teardrop (r < 0.30)
+      vec2 pe = p;
+      float eyeRing = abs(length(vec2(pe.x * 0.85, pe.y * 1.45)) - 0.195) - 0.010;
+      float pupil = length(pe) - 0.056;
+      float dropStem = tgSdSeg(pe, vec2(0.0, -0.145), vec2(0.0, -0.235)) - 0.009;
+      float dropDot = length(pe - vec2(0.0, -0.255)) - 0.022;
+      // Three upper lashes
+      float lashC = tgSdSeg(pe, vec2(0.0, 0.145), vec2(0.0, 0.245)) - 0.008;
+      float lashL = tgSdSeg(vec2(abs(pe.x), pe.y), vec2(0.085, 0.125), vec2(0.155, 0.215)) - 0.008;
+      float dEye = min(min(eyeRing, pupil), min(min(dropStem, dropDot), min(lashC, lashL)));
+      dCyan = min(dCyan, dEye);
+    }
+
+    // Carved V-groove bevel channel around every inlaid glyph so stone looks genuinely chiselled
+    float dAll = min(dCyan, dAmber);
+    float vGroove = smoothstep(0.030, 0.002, dAll) * isTop;
+    float vRim = smoothstep(0.044, 0.024, dAll) * (1.0 - smoothstep(0.024, 0.010, dAll)) * isTop;
+    stoneAlbedo *= (1.0 - vGroove * 0.62);
+    stoneAlbedo += vec3(0.032, 0.058, 0.068) * vRim;
+
+    // Cel shade the carved basalt stone base
+    float NdotL = dot(N, L);
+    float litStep = smoothstep(0.0, 0.18, NdotL);
+    vec3 shadowCol = stoneAlbedo * mix(vec3(0.48, 0.56, 0.70), max(uShadowColor * 1.2, vec3(0.10, 0.14, 0.20)), 0.7);
+    vec3 litCol = stoneAlbedo * mix(vec3(1.0), uSunColor, 0.45) * 1.05;
+    vec3 col = mix(shadowCol, litCol, litStep);
+
+    if (uBloodMoon > 0.001) {
+      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      vec3 bmStone = vec3(0.022, 0.014, 0.026) + vec3(lum) * vec3(0.32, 0.12, 0.22);
+      col = mix(col, bmStone, uBloodMoon * 0.78);
+    }
+    col = clamp(col, vec3(0.0), vec3(0.88));
+    vec3 flashGlow = evalBotwFlashLights(vWorldPos, N);
+    col = min(col + stoneAlbedo * flashGlow * 1.2 + flashGlow * 0.18, vec3(0.95));
+
+    // Fog on base stone
+    float fogFactor = smoothstep(uFogNear, uFogFar, dist);
+    col = mix(col, min(uFogColor, vec3(0.90)), fogFactor * 0.90);
+
+    // ------------------------------------------------------------------------
+    // Crisp fwidth-AA HDR Emissive Glyphs + Outward Ignition Energy Wave
+    // ------------------------------------------------------------------------
+    if (isTop > 0.05 && r < 0.995) {
+      float crispCyan = 1.0 - smoothstep(-fw * 0.45, fw * 1.25, dCyan);
+      float haloCyan = (exp(-max(dCyan, 0.0) * 28.0) * 0.55 + exp(-max(dCyan, 0.0) * 9.0) * 0.16) * smoothstep(1.02, 0.88, r);
+
+      float crispAmber = 1.0 - smoothstep(-fw * 0.45, fw * 1.25, dAmber);
+      float haloAmber = exp(-max(dAmber, 0.0) * 32.0) * 0.55;
+
+      // Gentle seamless outward ignition wave (10_summoning_circle_ascension_pillar.glsl)
+      float phase = fract(uTime * 0.24);
+      float pulseR = phase * 1.08;
+      float pulseEnv = sin(phase * TG_PI);
+      float dPulse = (r - pulseR) * 6.5;
+      float wave = exp(-(dPulse * dPulse)) * pulseEnv;
+      float breathe = 0.88 + 0.12 * sin(uTime * 2.2);
+
+      // Crucial Blood Moon polish: dim & cool/eerie-tint Travel Gate glow so it NEVER clashes under hero!
+      vec3 dayCyanCore = vec3(0.14, 1.55, 2.38);
+      vec3 bmEerieCyan = vec3(0.10, 0.56, 0.72);
+      vec3 cyanColor = mix(dayCyanCore, bmEerieCyan, uBloodMoon);
+      float bmDim = mix(1.0, 0.34, uBloodMoon);
+
+      vec3 dayAmber = vec3(2.55, 1.08, 0.12);
+      vec3 bmAmber = vec3(0.95, 0.26, 0.14);
+      vec3 amberColor = mix(dayAmber, bmAmber, uBloodMoon);
+
+      float emFog = 1.0 - fogFactor * 0.50;
+      float cyanEnergy = (crispCyan * 1.12 + haloCyan * 0.58) * (breathe + wave * 0.42) * bmDim;
+      // Subtle ambient ignition ring sweep across the stone
+      float waveSweep = wave * 0.18 * smoothstep(0.98, 0.20, r) * bmDim;
+      float amberEnergy = (crispAmber * 1.15 + haloAmber * 0.65) * (0.86 + 0.14 * sin(uTime * 3.4)) * mix(1.0, 0.55, uBloodMoon);
+
+      col += (cyanColor * (cyanEnergy + waveSweep) + amberColor * amberEnergy) * emFog;
+    }
+
+    col = clamp(col, vec3(0.0), vec3(6.5));
+    gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -397,35 +717,42 @@ const GATE_SDF_VERT = /* glsl */ `
 `;
 
 const GATE_SDF_FRAG = /* glsl */ `
-  ${SHEIKAH_SDF_GLSL}
   uniform float uTime;
   uniform float uBloodMoon;
 
   varying vec2 vUv;
 
+  const float GS_PI = 3.14159265;
+
   void main() {
     vec2 p = vUv * 2.0 - 1.0;
     float r = length(p);
-    if (r > 0.99) discard;
+    if (r > 0.995) discard;
 
+    float fw = max(length(fwidth(p)) * 1.15, 0.003);
     float ang = atan(p.y, p.x + 1e-5);
-    float rotA = ang + uTime * 0.42;
-    vec2 pr = vec2(cos(uTime * 0.28) * p.x - sin(uTime * 0.28) * p.y,
-                   sin(uTime * 0.28) * p.x + cos(uTime * 0.28) * p.y);
+    float rotA = ang + uTime * 0.35;
 
-    float outerLine = glowLine(r - 0.92, 42.0);
-    float innerOct = glowLine(sdPolygon(pr, 0.72, 8.0), 46.0);
-    float ticks = smoothstep(0.88, 0.98, cos(rotA * 16.0)) * glowLine(r - 0.83, 30.0);
-    float pulse = 0.78 + 0.22 * sin(uTime * 2.6);
+    // Razor-sharp fwidth-AA outer halo ring + outward ignition energy ripple
+    float dOuter = abs(r - 0.935) - 0.008;
+    float outerLine = (1.0 - smoothstep(-fw * 0.5, fw * 1.4, dOuter)) + exp(-max(dOuter, 0.0) * 34.0) * 0.45;
 
-    float intensity = clamp(outerLine * 0.95 + innerOct * 0.65 + ticks * 0.8, 0.0, 1.4) * pulse;
-    if (intensity < 0.015) discard;
+    float ticks = smoothstep(0.84, 0.96, cos(rotA * 24.0)) * exp(-abs(r - 0.885) * 48.0);
 
-    vec3 dayCyan = vec3(0.08, 1.45, 2.25);
-    vec3 bmCyan = vec3(0.22, 1.35, 2.15);
-    vec3 col = mix(dayCyan, bmCyan, uBloodMoon * 0.4) * intensity;
+    float phase = fract(uTime * 0.24);
+    float pulseR = phase * 0.98;
+    float wave = exp(-pow((r - pulseR) * 14.0, 2.0)) * sin(phase * GS_PI) * 0.48;
 
-    gl_FragColor = vec4(col, clamp(intensity * 0.72, 0.0, 0.88));
+    float pulse = 0.80 + 0.20 * sin(uTime * 2.4);
+    float bmDim = mix(1.0, 0.26, uBloodMoon);
+    float intensity = clamp(outerLine * 0.82 + ticks * 0.65 + wave, 0.0, 1.35) * pulse * bmDim;
+    if (intensity < 0.012) discard;
+
+    vec3 dayCyan = vec3(0.08, 1.42, 2.22);
+    vec3 bmEerie = vec3(0.10, 0.52, 0.68);
+    vec3 col = mix(dayCyan, bmEerie, uBloodMoon) * intensity;
+
+    gl_FragColor = vec4(col, clamp(intensity * 0.62, 0.0, 0.78));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -449,6 +776,7 @@ export class HyruleProps {
     darkSlate: [],
     sheikahBase: [],
     cyan: [],
+    gateCyan: [],
     flame: [],
     wood: [],
   };
@@ -466,13 +794,12 @@ export class HyruleProps {
     this.lighting = lighting;
     this.group.name = 'HyruleProps';
     this.vfxGroup.name = 'HyrulePropVfx';
+    this.vfxGroup.userData.skipDepthPrepass = true;
 
     const stoneTex = getStoneBlockTexture();
     const barkTex = getBarkTexture();
-    const shrineTex = getShrineRuneTexture();
-    const shrineEmissiveTex = getShrineRuneEmissiveTexture();
 
-    // Shared BotW cel-shaded materials
+    // Shared BotW cel-shaded materials with procedural weathering, carved Sheikah stone & ground-contact AO
     const stoneMat = this.trackMat(
       createBotWToonMaterial(lighting, {
         color: '#a48556', // Weathered BotW ruin sandstone (#b77e37 family)
@@ -481,6 +808,9 @@ export class HyruleProps {
         rimStrength: 0.24,
         playerCutaway: true,
         cutawayRadius: 2.35,
+        surfaceStyle: 'weatheredStone',
+        mossAmount: 0.50,
+        groundAoAttr: true,
       }),
     );
 
@@ -492,37 +822,49 @@ export class HyruleProps {
         rimStrength: 0.24,
         playerCutaway: true,
         cutawayRadius: 2.35,
+        surfaceStyle: 'weatheredStone',
+        mossAmount: 0.90,
+        groundAoAttr: true,
       }),
     );
 
     const darkSlateMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#2a4b59', // BotW dark teal Sheikah stone (ref-004/05)
+        color: '#264552', // Deep dark-teal carved Sheikah basalt (ref-004/05)
         map: stoneTex,
         uvScale: 1.0,
         rimStrength: 0.26,
         playerCutaway: true,
         cutawayRadius: 2.2,
+        surfaceStyle: 'sheikahStone',
+        mossAmount: 0.26,
+        groundAoAttr: true,
       }),
     );
 
     const sheikahBaseMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#2f4c58', // Dark teal-slate Sheikah base/pedestal stone
+        color: '#2a4754', // Dark teal-slate carved Sheikah base/pedestal stone
         map: stoneTex,
         uvScale: 1.2,
         rimStrength: 0.24,
         playerCutaway: true,
         cutawayRadius: 2.2,
+        surfaceStyle: 'sheikahStone',
+        mossAmount: 0.34,
+        groundAoAttr: true,
       }),
     );
 
     const sheikahDaisMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#2d4b58', // Flush dark-teal ground dais stone (no cutaway under hero)
+        color: '#274350', // Flush dark-teal carved basalt dais stone (no cutaway under hero)
         map: stoneTex,
         uvScale: 1.2,
         rimStrength: 0.22,
+        surfaceStyle: 'sheikahStone',
+        mossAmount: 0.16,
+        groundAoAttr: true,
       }),
     );
 
@@ -550,20 +892,39 @@ export class HyruleProps {
     );
     this.runeGlowMats.push(lanternFlameMat);
 
-    const shrineDiscMat = this.trackMat(
+    // Travel Gate outer trim rings: vivid HDR cyan in day, dimmed eerie slate-teal in Blood Moon
+    const gateCyanMat = this.trackMat(
       createBotWToonMaterial(lighting, {
-        color: '#ffffff',
-        map: shrineTex,
-        emissiveMap: shrineEmissiveTex,
-        uvScale: 1.0,
-        emissive: new THREE.Color(0.05, 1.55, 2.4), // Electric HDR cyan glyphs only; dark stone stays non-blooming
-        emissiveIntensity: 1.05,
+        color: '#1ed6ff',
+        emissive: new THREE.Color(0.05, 1.48, 2.32),
+        emissiveIntensity: 1.0,
         pulseSpeed: 1.8,
-        rimStrength: 0.14,
+        rimStrength: 0.26,
         toneMapped: false,
       }),
     );
-    this.runeGlowMats.push(shrineDiscMat);
+    this.runeGlowMats.push(gateCyanMat);
+
+    // Infinite-resolution fwidth-AA procedural Sheikah Travel Gate medallion (ref-006)
+    const shrineDiscMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        vertexShader: TRAVEL_GATE_VERT,
+        fragmentShader: TRAVEL_GATE_FRAG,
+        toneMapped: false,
+        uniforms: {
+          uSunDir: lighting.uSunDir,
+          uSunColor: lighting.uSunColor,
+          uShadowColor: lighting.uShadowColor,
+          uFogColor: lighting.uFogColor,
+          uFogNear: lighting.uFogNear,
+          uFogFar: lighting.uFogFar,
+          uTime: lighting.uTime,
+          uBloodMoon: lighting.uBloodMoon,
+          uFlashLightPos: lighting.uFlashLightPos,
+          uFlashLightCol: lighting.uFlashLightCol,
+        },
+      }),
+    );
 
     const woodMat = this.trackMat(
       createBotWToonMaterial(lighting, {
@@ -571,6 +932,8 @@ export class HyruleProps {
         map: barkTex,
         uvScale: 1.2,
         rimStrength: 0.22,
+        surfaceStyle: 'bark',
+        groundAoAttr: true,
       }),
     );
 
@@ -582,6 +945,8 @@ export class HyruleProps {
         rimStrength: 0.22,
         playerCutaway: true,
         cutawayRadius: 1.85,
+        surfaceStyle: 'bark',
+        groundAoLocal: true,
       }),
     );
 
@@ -606,6 +971,9 @@ export class HyruleProps {
         map: stoneTex,
         uvScale: 1.4,
         rimStrength: 0.24,
+        surfaceStyle: 'weatheredStone',
+        mossAmount: 0.85,
+        groundAoLocal: true,
       }),
     );
 
@@ -643,6 +1011,7 @@ export class HyruleProps {
     this.flushStaticBatch('darkSlate', darkSlateMat, true, true, 'BatchedDarkSlateSheikah');
     this.flushStaticBatch('sheikahBase', sheikahBaseMat, true, true, 'BatchedSheikahStoneBase');
     this.flushStaticBatch('cyan', sheikahCyanMat, false, false, 'BatchedSheikahCyanRunes');
+    this.flushStaticBatch('gateCyan', gateCyanMat, false, false, 'BatchedTravelGateRings');
     this.flushStaticBatch('flame', lanternFlameMat, false, false, 'BatchedSheikahLanternFlames');
     this.flushStaticBatch('wood', woodMat, true, false, 'BatchedWoodenSignposts');
     this.flushInstancedMoss(mossDrapMat);
@@ -751,14 +1120,15 @@ export class HyruleProps {
     this.group.add(disc);
 
     // Luminous HDR cyan Sheikah rings encircling the Travel Gate medallion (ref-006)
+    // Routed to `gateCyan` so they dim & cool-tint during Blood Moon without clashing under hero
     const runeRingGeo = new THREE.TorusGeometry(2.78, 0.055, 6, 48);
     runeRingGeo.rotateX(Math.PI / 2);
-    this.pushStatic('cyan', runeRingGeo, this.composeChild(identity, 0, 0.058, 0));
+    this.pushStatic('gateCyan', runeRingGeo, this.composeChild(identity, 0, 0.058, 0));
     runeRingGeo.dispose();
 
     const innerRingGeo = new THREE.TorusGeometry(2.02, 0.028, 6, 48);
     innerRingGeo.rotateX(Math.PI / 2);
-    this.pushStatic('cyan', innerRingGeo, this.composeChild(identity, 0, 0.056, 0));
+    this.pushStatic('gateCyan', innerRingGeo, this.composeChild(identity, 0, 0.056, 0));
     innerRingGeo.dispose();
 
     // 4 ancient Sheikah Pedestal Monoliths pushed outside the central combat lane (r = 17.0)
@@ -1368,6 +1738,7 @@ export class HyruleProps {
           uTime: this.lighting.uTime,
           uBloodMoon: this.lighting.uBloodMoon,
           uRayColor: { value: new THREE.Color('#ffe8a6') },
+          uSunColor: this.lighting.uSunColor,
         },
       }),
     );
@@ -1383,6 +1754,7 @@ export class HyruleProps {
       rayMesh.position.set(x, sampleGroundHeight(x, z) + y, z);
       rayMesh.rotation.set(rx, 0, rz);
       rayMesh.renderOrder = 3;
+      rayMesh.userData.skipDepthPrepass = true;
       this.vfxGroup.add(rayMesh);
     }
 
@@ -1408,6 +1780,7 @@ export class HyruleProps {
     sdfMesh.name = 'SheikahGateSdfRing';
     sdfMesh.position.set(0, 0.09, 0);
     sdfMesh.renderOrder = 2;
+    sdfMesh.userData.skipDepthPrepass = true;
     this.vfxGroup.add(sdfMesh);
   }
 
@@ -1416,8 +1789,8 @@ export class HyruleProps {
   }
 
   update(_dt: number, _elapsed: number): void {
-    // Shift outer Sheikah pillar/ring HDR glow toward saturated crimson in Blood Moon
-    // while keeping the central Travel Gate medallion vivid electric HDR cyan!
+    // Shift outer Sheikah pillar/archway HDR glow toward saturated crimson in Blood Moon,
+    // while dimming & eerie-tinting the central Travel Gate bezel rings so they don't clash under hero!
     const bm = this.lighting.uBloodMoon.value;
     if (this.runeGlowMats.length > 0) {
       const mainRune = this.runeGlowMats[0];
@@ -1429,12 +1802,13 @@ export class HyruleProps {
       );
     }
     if (this.runeGlowMats.length > 2) {
-      const gateDisc = this.runeGlowMats[2];
-      const discEmissive = gateDisc.uniforms.uEmissive.value as THREE.Color;
-      discEmissive.setRGB(
-        THREE.MathUtils.lerp(0.05, 0.12, bm * 0.45),
-        THREE.MathUtils.lerp(1.55, 1.42, bm * 0.45),
-        THREE.MathUtils.lerp(2.4, 2.32, bm * 0.45),
+      const gateRim = this.runeGlowMats[2];
+      const rimEmissive = gateRim.uniforms.uEmissive.value as THREE.Color;
+      const bmDim = THREE.MathUtils.lerp(1.0, 0.30, bm);
+      rimEmissive.setRGB(
+        THREE.MathUtils.lerp(0.05, 0.12, bm) * bmDim,
+        THREE.MathUtils.lerp(1.48, 0.56, bm) * bmDim,
+        THREE.MathUtils.lerp(2.32, 0.72, bm) * bmDim,
       );
     }
   }

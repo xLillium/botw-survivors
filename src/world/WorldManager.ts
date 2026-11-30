@@ -9,8 +9,8 @@ import {
   TERRAIN_HALF_SIZE,
   sampleDirtPathMask,
   sampleGroundHeight,
+  sampleMeadowTone,
   samplePlazaMask,
-  valueNoise2D,
 } from './TerrainMath';
 import {
   type BotWLightingUniforms,
@@ -79,6 +79,7 @@ export class WorldManager implements IWorldManager {
     this.terrainShadowOverlay.position.y = 0.012;
     this.terrainShadowOverlay.receiveShadow = true;
     this.terrainShadowOverlay.renderOrder = 1;
+    this.terrainShadowOverlay.userData.skipDepthPrepass = true;
     this.group.add(this.terrainShadowOverlay);
 
     this.scene.add(this.group);
@@ -98,7 +99,12 @@ export class WorldManager implements IWorldManager {
       options.onShockwave,
     );
 
-    this.depthExcludedGroups = [this.grass.group, this.particles.group, this.props.vfxGroup];
+    this.depthExcludedGroups = [
+      this.terrainShadowOverlay,
+      this.grass.group,
+      this.particles.group,
+      this.props.vfxGroup,
+    ];
   }
 
   private buildTerrainGeometry(): THREE.BufferGeometry {
@@ -108,6 +114,7 @@ export class WorldManager implements IWorldManager {
 
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
+    const terrainMasks = new Float32Array(pos.count * 3);
 
     const deepOlive = new THREE.Color('#4e6233');
     const meadowOlive = new THREE.Color('#728137');
@@ -124,16 +131,13 @@ export class WorldManager implements IWorldManager {
       const y = sampleGroundHeight(x, z);
       pos.setY(i, y);
 
-      // Painterly multi-octave grass color variation across rolling hills
-      const nMacro = valueNoise2D(x * 0.035 + 4.1, z * 0.035 - 2.3);
-      const nDetail = valueNoise2D(x * 0.11 - 7.5, z * 0.11 + 5.2);
-      const elevGlow = THREE.MathUtils.clamp((y + 1.2) * 0.28, 0, 1);
-      const meadowMix = THREE.MathUtils.clamp(nMacro * 0.65 + nDetail * 0.25 + elevGlow * 0.3, 0, 1);
+      // Shared painterly macro meadow tone aligned with GrassSystem root blending
+      const meadowMix = sampleMeadowTone(x, z, y);
 
-      if (meadowMix < 0.45) {
-        tmp.copy(deepOlive).lerp(meadowOlive, meadowMix / 0.45);
+      if (meadowMix < 0.48) {
+        tmp.copy(deepOlive).lerp(meadowOlive, meadowMix / 0.48);
       } else {
-        tmp.copy(meadowOlive).lerp(sunlitMeadow, (meadowMix - 0.45) / 0.55);
+        tmp.copy(meadowOlive).lerp(sunlitMeadow, (meadowMix - 0.48) / 0.52);
       }
 
       // Outer valley foothills shift gently toward cooler alpine sage
@@ -161,9 +165,14 @@ export class WorldManager implements IWorldManager {
       colors[i * 3 + 0] = tmp.r;
       colors[i * 3 + 1] = tmp.g;
       colors[i * 3 + 2] = tmp.b;
+
+      terrainMasks[i * 3 + 0] = pathMask;
+      terrainMasks[i * 3 + 1] = plazaMask;
+      terrainMasks[i * 3 + 2] = meadowMix;
     }
 
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('aTerrainMask', new THREE.BufferAttribute(terrainMasks, 3));
     geo.computeVertexNormals();
     return geo;
   }
@@ -202,6 +211,25 @@ export class WorldManager implements IWorldManager {
 
   setLowQuality(enabled: boolean): void {
     this.skyAndLighting.setLowQuality(enabled);
+  }
+
+  /**
+   * Syncs up to 3 dynamic combat flash point lights (e.g. from VfxLightPool) into
+   * Terrain, Grass, Wildflowers, Foliage Canopies, and Hyrule Props with zero allocations.
+   * Each position Vector4 holds (x, y, z, radius or invRadiusSq); each color holds (r, g, b, intensity).
+   */
+  setFlashLights(positions: readonly THREE.Vector4[], colors: readonly THREE.Vector4[]): void {
+    const dstPos = this.lighting.uFlashLightPos.value;
+    const dstCol = this.lighting.uFlashLightCol.value;
+    const count = Math.min(3, positions.length, colors.length);
+    for (let i = 0; i < count; i++) {
+      dstPos[i].copy(positions[i]);
+      dstCol[i].copy(colors[i]);
+    }
+    for (let i = count; i < 3; i++) {
+      dstPos[i].set(0, 0, 0, 0);
+      dstCol[i].set(0, 0, 0, 0);
+    }
   }
 
   spawnFootstepDust(pos: THREE.Vector3): void {
