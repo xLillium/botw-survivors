@@ -546,11 +546,25 @@ export interface IHeroController {
   getCurrentState(): HeroAnimState;
   setHurtFlash(intensity: number): void;
   setBloodMoonIntensity?(intensity: number): void;
+  setLighting?(
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    ambientColor: THREE.Color,
+    rimColor?: THREE.Color,
+  ): void;
+  setFlashLights?(positions: THREE.Vector4[], colors: THREE.Vector4[]): void;
   setWeaponVisual(weaponId: WeaponId, evolved: boolean): void;
   getHandWorldPosition(target: THREE.Vector3): THREE.Vector3;
   setFootstepCallback?(cb: (worldPos: THREE.Vector3) => void): void;
   update(dt: number, elapsed: number, windDir?: THREE.Vector2): void;
   dispose(): void;
+}
+
+export interface WorldLightingSnapshot {
+  readonly sunDir: THREE.Vector3;
+  readonly sunColor: THREE.Color;
+  readonly ambientColor: THREE.Color;
+  readonly rimColor: THREE.Color;
 }
 
 export interface IWorldManager {
@@ -562,6 +576,8 @@ export interface IWorldManager {
   setLowQuality?(enabled: boolean): void;
   getWindDirection(): THREE.Vector2;
   getSunDirection(): THREE.Vector3;
+  getLightingSnapshot?(): WorldLightingSnapshot;
+  setFlashLights?(positions: readonly THREE.Vector4[], colors: readonly THREE.Vector4[]): void;
   setShowcaseLighting(enabled: boolean): void;
   spawnFootstepDust?(pos: THREE.Vector3): void;
   spawnHitSparks?(pos: THREE.Vector3, color?: number): void;
@@ -603,6 +619,11 @@ export interface IEnemyManager {
   ): EnemyHitResult[];
   clearAll(): void;
   setBloodMoonIntensity?(intensity: number): void;
+  setLighting?(
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    ambientColor: THREE.Color,
+  ): void;
   getVfxGroup?(): THREE.Group;
   update(
     dt: number,

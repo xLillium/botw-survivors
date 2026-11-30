@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import type { BiomePhase, IWorldManager, WorldObstacle } from '../types';
+import type {
+  BiomePhase,
+  IWorldManager,
+  WorldLightingSnapshot,
+  WorldObstacle,
+} from '../types';
 import { GrassSystem } from './GrassSystem';
 import { HyruleProps } from './HyruleProps';
 import { WorldParticles } from './Particles';
@@ -41,6 +46,7 @@ export class WorldManager implements IWorldManager {
   private readonly windDir = new THREE.Vector2(0.84, 0.54).normalize();
   private readonly tmpShadowCol = new THREE.Color();
   private readonly depthExcludedGroups: THREE.Object3D[];
+  private readonly lightingSnapshot: WorldLightingSnapshot;
 
   constructor(
     scene: THREE.Scene,
@@ -59,6 +65,12 @@ export class WorldManager implements IWorldManager {
 
     // 2. Procedural Sky Dome, Dynamic Biome Lighting & Distant 3D Mountain Rings
     this.skyAndLighting = new SkyAndLighting(scene, this.lighting);
+    this.lightingSnapshot = {
+      sunDir: this.lighting.uSunDir.value,
+      sunColor: this.lighting.uSunColor.value,
+      ambientColor: this.skyAndLighting.fillLight.color,
+      rimColor: this.lighting.uRimColor.value,
+    };
 
     // 3. Sunlit Rolling Great Plateau Terrain Mesh + Cool Blue-Violet Shadow Receiver
     this.terrainGeo = this.buildTerrainGeometry();
@@ -203,6 +215,10 @@ export class WorldManager implements IWorldManager {
 
   getSunDirection(): THREE.Vector3 {
     return this.skyAndLighting.getSunDirection();
+  }
+
+  getLightingSnapshot(): WorldLightingSnapshot {
+    return this.lightingSnapshot;
   }
 
   setShowcaseLighting(enabled: boolean): void {

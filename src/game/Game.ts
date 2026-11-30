@@ -828,6 +828,7 @@ export class Game {
     this.enemies.setBloodMoonIntensity?.(0);
     this.hero.setBloodMoonIntensity?.(0);
     this.postProcessing.snapToBiome('morning', 0);
+    this.syncSceneLightingAndFlashes();
 
     const gy = this.world.getGroundHeight(0, 0);
     this.player.pos.set(0, gy, 0);
@@ -887,6 +888,7 @@ export class Game {
     this.enemies.setBloodMoonIntensity?.(0);
     this.hero.setBloodMoonIntensity?.(0);
     this.postProcessing.snapToBiome('morning', 0);
+    this.syncSceneLightingAndFlashes();
 
     this.hero.forceState(null);
     this.hero.setWeaponVisual('broadsword', false);
@@ -920,6 +922,7 @@ export class Game {
     this.hero.setBloodMoonIntensity?.(0);
     this.postProcessing.snapToBiome('morning', 0);
     this.showcase.enter();
+    this.syncSceneLightingAndFlashes();
     this.audio.setPhaseMusic('showcase', 'morning');
   }
 
@@ -943,7 +946,24 @@ export class Game {
       this.enemies.setBloodMoonIntensity?.(bm);
       this.hero.setBloodMoonIntensity?.(bm);
       this.postProcessing.snapToBiome(biome, bm);
+      this.syncSceneLightingAndFlashes();
     }
+  }
+
+  private syncSceneLightingAndFlashes(): void {
+    const lit = this.world.getLightingSnapshot?.();
+    if (lit) {
+      this.hero.setLighting?.(lit.sunDir, lit.sunColor, lit.ambientColor, lit.rimColor);
+      this.enemies.setLighting?.(lit.sunDir, lit.sunColor, lit.ambientColor);
+    }
+    this.world.setFlashLights?.(
+      this.vfxLightPool.shaderLightPos,
+      this.vfxLightPool.shaderLightCol,
+    );
+    this.hero.setFlashLights?.(
+      this.vfxLightPool.shaderLightPos,
+      this.vfxLightPool.shaderLightCol,
+    );
   }
 
   public exitShowcase(): void {
@@ -1530,6 +1550,7 @@ export class Game {
     this.enemies.setBloodMoonIntensity?.(this.bloodMoonIntensity);
     this.hero.setBloodMoonIntensity?.(this.bloodMoonIntensity);
     this.vfxLightPool.update(rawDt);
+    this.syncSceneLightingAndFlashes();
     this.postProcessing.update(rawDt, activeBiome, this.bloodMoonIntensity);
 
     // Low-HP audio heartbeat state (active strictly when hp/maxHp <= 0.30 during active gameplay)
