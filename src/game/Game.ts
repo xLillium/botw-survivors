@@ -69,6 +69,16 @@ export interface GameDebugAPI {
   equipShowcaseKit: (evolved?: boolean) => void;
   triggerVfxBurst: () => void;
   setReducedMotion: (enabled: boolean) => void;
+  setAnimQaCamera: (enabled: boolean, dist?: number, height?: number, angleDeg?: number) => void;
+  setAutoWeaponsEnabled: (enabled: boolean) => void;
+  setWavesEnabled: (enabled: boolean) => void;
+  clearEnemies: () => void;
+  spawnAnimTarget: (kind: EnemyKind, offsetX: number, offsetZ: number) => void;
+  triggerHeroAction: (state: HeroAnimState, duration?: number) => void;
+  triggerHeroHit: (worldDirX: number, worldDirZ: number) => void;
+  triggerHeroDeath: () => void;
+  spawnAnimSwarm: () => number;
+  getAnimState: () => ReturnType<NonNullable<IHeroController['getDebugAnimState']>> | null;
   getState: () => {
     phase: GamePhase;
     biome: BiomePhase;
@@ -170,6 +180,8 @@ export class Game {
   private bloodMoonIntensity = 0;
   private lowQuality = false;
   private debugInvulnerable = false;
+  private autoWeaponsEnabled = true;
+  private wavesEnabled = true;
   private fps = 60;
   private fpsWindowMs = 0;
   private fpsWindowFrames = 0;
@@ -304,6 +316,7 @@ export class Game {
     }
     this.hero = new HeroController(this.scene);
     this.getGroundHeightBound = (x: number, z: number) => this.world.getGroundHeight(x, z);
+    this.hero.setGroundHeightProvider?.(this.getGroundHeightBound);
     const getObstacles = () => this.world.getObstacles();
     this.enemies = new EnemyManager(this.scene, this.getGroundHeightBound, getObstacles, {
       depthUniforms: this.postProcessing.depthUniforms,
@@ -773,6 +786,7 @@ export class Game {
       this.audio.playSfx('victory');
       this.audio.setPhaseMusic('victory', 'morning');
     } else {
+      this.hero.triggerAction('death', 1.55);
       this.audio.playSfx('gameover');
       this.audio.setPhaseMusic('gameover', this.world.getBiomePhase());
     }
@@ -837,6 +851,10 @@ export class Game {
     this.player.pos.set(0, gy, 0);
     this.player.facingAngle = 0.25;
     this.hero.forceState(null);
+    this.hero.setHitStopActive?.(false);
+    this.cameraController.setDeathZoom(false);
+    this.autoWeaponsEnabled = true;
+    this.wavesEnabled = true;
     this.hero.setWeaponVisual('broadsword', false);
     this.hero.setTransform(this.player.pos, this.player.facingAngle);
     this.hero.setMovement(0, 0, false);
@@ -895,6 +913,10 @@ export class Game {
     this.syncSceneLightingAndFlashes();
 
     this.hero.forceState(null);
+    this.hero.setHitStopActive?.(false);
+    this.cameraController.setDeathZoom(false);
+    this.autoWeaponsEnabled = true;
+    this.wavesEnabled = true;
     this.hero.setWeaponVisual('broadsword', false);
     this.hero.setTransform(this.player.pos, this.player.facingAngle);
     this.hero.setMovement(0, 0, false);
@@ -1428,6 +1450,7 @@ export class Game {
       // Micro hit-stop freeze for impactful crits & kills (3-5 frames)
       if (this.hitStopTimer > 0) {
         this.hitStopTimer = Math.max(0, this.hitStopTimer - rawDt);
+        this.hero.setHitStopActive?.(true);
         this.cameraController.update(
           rawDt,
           this.elapsedTotal,
@@ -1439,6 +1462,7 @@ export class Game {
           this.enemies.getActiveCount(),
         );
       } else {
+        this.hero.setHitStopActive?.(false);
         this.runTimeSec += rawDt;
 
         // Victory check at 10:00
@@ -1448,14 +1472,16 @@ export class Game {
           this.updatePlayerMovement(rawDt);
 
           // Wave pacing & biome progression
-          this.waveDirector.update(
-            rawDt,
-            this.runTimeSec,
-            this.player.pos,
-            this.enemies,
-            this.getGroundHeightBound,
-            this.waveCallbacks,
-          );
+          if (this.wavesEnabled) {
+            this.waveDirector.update(
+              rawDt,
+              this.runTimeSec,
+              this.player.pos,
+              this.enemies,
+              this.getGroundHeightBound,
+              this.waveCallbacks,
+            );
+          }
 
           // Periodically record encountered enemy species in the Codex (zero-alloc, throttled)
           this.enemySeenScanAccum += rawDt;
@@ -1484,13 +1510,15 @@ export class Game {
           this.audio.setMusicIntensity?.(intensity);
 
           // Auto-weapons update (zero-alloc hoisted callbacks)
-          this.weapons.update(
-            rawDt,
-            this.elapsedTotal,
-            this.player,
-            this.enemies,
-            this.weaponCallbacks,
-          );
+          if (this.autoWeaponsEnabled) {
+            this.weapons.update(
+              rawDt,
+              this.elapsedTotal,
+              this.player,
+              this.enemies,
+              this.weaponCallbacks,
+            );
+          }
 
           // Enemies update (zero-alloc hoisted callbacks)
           this.enemies.update(
@@ -1528,6 +1556,7 @@ export class Game {
       }
     } else {
       // Paused, Level-Up, Chest, GameOver, Victory: keep living world subtle & camera poised
+      this.hero.setHitStopActive?.(false);
       this.hero.update(rawDt * 0.35, this.elapsedTotal, this.world.getWindDirection());
       this.world.update(rawDt * 0.25, this.elapsedTotal, this.player.pos);
       this.cameraController.update(
@@ -1729,6 +1758,79 @@ export class Game {
       setReducedMotion: (enabled: boolean) => {
         this.postProcessing.setReducedMotion(enabled);
       },
+      setAnimQaCamera: (enabled: boolean, dist?: number, height?: number, angleDeg?: number) => {
+        this.cameraController.setAnimQaCamera(enabled, dist, height, angleDeg);
+      },
+      setAutoWeaponsEnabled: (enabled: boolean) => {
+        this.autoWeaponsEnabled = Boolean(enabled);
+      },
+      setWavesEnabled: (enabled: boolean) => {
+        this.wavesEnabled = Boolean(enabled);
+      },
+      clearEnemies: () => {
+        this.enemies.clearAll();
+      },
+      spawnAnimTarget: (kind: EnemyKind, offsetX: number, offsetZ: number) => {
+        if (this.phase !== 'playing') return;
+        const sx = this.player.pos.x + offsetX;
+        const sz = this.player.pos.z + offsetZ;
+        const sy = this.world.getGroundHeight(sx, sz);
+        this.tempSwarmPos.set(sx, sy, sz);
+        this.enemies.spawnEnemy(kind, this.tempSwarmPos);
+      },
+      triggerHeroAction: (state: HeroAnimState, duration?: number) => {
+        this.hero.triggerAction(state, duration);
+      },
+      triggerHeroHit: (worldDirX: number, worldDirZ: number) => {
+        const len = Math.hypot(worldDirX, worldDirZ);
+        const wx = len > 1e-5 ? worldDirX / len : 0;
+        const wz = len > 1e-5 ? worldDirZ / len : 1;
+        const c = Math.cos(-this.player.facingAngle);
+        const s = Math.sin(-this.player.facingAngle);
+        const localX = wx * c + wz * s;
+        const localZ = -wx * s + wz * c;
+        this.hurtFlash = 1.0;
+        this.hero.setHurtFlash(1.0);
+        if (this.hero.triggerDirectionalHurt) {
+          this.hero.triggerDirectionalHurt(localX, localZ, 0.42);
+        } else {
+          this.hero.triggerAction('hurt', 0.42);
+        }
+      },
+      triggerHeroDeath: () => {
+        this.cameraController.setDeathZoom(true);
+        this.hero.triggerAction('death', 1.55);
+      },
+      spawnAnimSwarm: (): number => {
+        if (this.phase !== 'playing') return 0;
+        this.enemies.clearAll();
+        const roster: EnemyKind[] = [
+          'chuchuBlue', 'boko', 'keese', 'stalknight',
+          'chuchuBlue', 'boko', 'keese', 'stalknight',
+          'chuchuFire', 'boko', 'keese', 'stalknight',
+          'chuchuBlue', 'boko', 'keese', 'stalknight',
+          'chuchuBlue', 'boko', 'keese', 'stalknight',
+          'chuchuFire', 'boko', 'keese', 'chuchuBlue',
+        ];
+        const maxArena = ARENA_RADIUS - 3;
+        for (let i = 0; i < roster.length; i++) {
+          const dist = 5.5 + (((i * 7) % 12) / 11) * 5.5;
+          const angle = i * GOLDEN_ANGLE;
+          let sx = this.player.pos.x + Math.cos(angle) * dist;
+          let sz = this.player.pos.z + Math.sin(angle) * dist;
+          const rSq = sx * sx + sz * sz;
+          if (rSq > maxArena * maxArena) {
+            const scale = maxArena / Math.sqrt(rSq);
+            sx *= scale;
+            sz *= scale;
+          }
+          const sy = this.world.getGroundHeight(sx, sz);
+          this.tempSwarmPos.set(sx, sy, sz);
+          this.enemies.spawnEnemy(roster[i], this.tempSwarmPos);
+        }
+        return this.enemies.getActiveCount();
+      },
+      getAnimState: () => this.hero.getDebugAnimState?.() ?? null,
       getState: () => {
         const boss = this.enemies.getActiveBoss();
         return {

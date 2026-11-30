@@ -75,6 +75,7 @@ const ANIM_LABELS: Record<HeroAnimState, string> = {
   spinAttack: 'Spin Attack',
   bowShot: 'Bow Shot',
   hurt: 'Hurt',
+  death: 'Fallen',
   levelUp: 'Level Up',
 };
 

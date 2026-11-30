@@ -22,6 +22,7 @@ export type HeroAnimState =
   | 'spinAttack'
   | 'bowShot'
   | 'hurt'
+  | 'death'
   | 'levelUp';
 
 export const HERO_ANIM_STATES: readonly HeroAnimState[] = [
@@ -34,6 +35,7 @@ export const HERO_ANIM_STATES: readonly HeroAnimState[] = [
   'spinAttack',
   'bowShot',
   'hurt',
+  'death',
   'levelUp',
 ] as const;
 
@@ -556,6 +558,20 @@ export interface IHeroController {
   setWeaponVisual(weaponId: WeaponId, evolved: boolean): void;
   getHandWorldPosition(target: THREE.Vector3): THREE.Vector3;
   setFootstepCallback?(cb: (worldPos: THREE.Vector3) => void): void;
+  setGroundHeightProvider?(fn: (x: number, z: number) => number): void;
+  triggerDirectionalHurt?(localDirX: number, localDirZ: number, duration?: number): void;
+  setHitStopActive?(active: boolean): void;
+  getDebugAnimState?(): {
+    activeState: HeroAnimState;
+    leftFootLocked: boolean;
+    rightFootLocked: boolean;
+    leftFootWorldY: number;
+    rightFootWorldY: number;
+    stridePhase: number;
+    actionTime: number;
+    actionDuration: number;
+    isContactHold: boolean;
+  };
   update(dt: number, elapsed: number, windDir?: THREE.Vector2): void;
   dispose(): void;
 }

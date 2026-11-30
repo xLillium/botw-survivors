@@ -34,6 +34,7 @@ const STATE_DURATIONS: Record<HeroAnimState, number> = {
   spinAttack: 3.0,
   bowShot: 3.0,
   hurt: 2.4,
+  death: 3.2,
   levelUp: 3.2,
 };
 
@@ -44,6 +45,7 @@ const ACTION_RETRIGGER_INTERVAL: Partial<Record<HeroAnimState, number>> = {
   spinAttack: 1.12,
   bowShot: 1.25,
   hurt: 1.1,
+  death: 2.4,
   levelUp: 1.75,
 };
 
@@ -201,6 +203,9 @@ export class ShowcaseMode {
       case 'hurt':
         this.hero.triggerAction('hurt', 0.45);
         this.hero.setHurtFlash(0.95);
+        break;
+      case 'death':
+        this.hero.triggerAction('death', 1.55);
         break;
       case 'levelUp':
         this.hero.triggerAction('levelUp', 1.15);

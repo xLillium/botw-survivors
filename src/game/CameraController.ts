@@ -27,6 +27,11 @@ export class CameraController {
   private zoomPulse = 0;
   private swarmZoom = 1.0;
   private initialized = false;
+  private animQaEnabled = false;
+  private animQaDist = 4.6;
+  private animQaHeight = 1.95;
+  private animQaAngleDeg = 28;
+  private deathZoom = false;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(46, aspect, 0.15, 360);
@@ -46,6 +51,22 @@ export class CameraController {
   public pulseFov(deltaFov: number, zoomDelta = 0): void {
     this.fovPulse = Math.max(-8, Math.min(10, this.fovPulse + deltaFov));
     this.zoomPulse = Math.max(-2.5, Math.min(2.5, this.zoomPulse + zoomDelta));
+  }
+
+  public setAnimQaCamera(
+    enabled: boolean,
+    dist = 4.6,
+    height = 1.95,
+    angleDeg = 28,
+  ): void {
+    this.animQaEnabled = enabled;
+    this.animQaDist = dist;
+    this.animQaHeight = height;
+    this.animQaAngleDeg = angleDeg;
+  }
+
+  public setDeathZoom(enabled: boolean): void {
+    this.deathZoom = enabled;
   }
 
   public snapTo(pos: THREE.Vector3, lookAt: THREE.Vector3, fov = 46): void {
@@ -122,16 +143,32 @@ export class CameraController {
         showcaseParams.target.z,
       );
       this.targetFov = 38;
+    } else if (this.animQaEnabled) {
+      this.swarmZoom = 1.0;
+      this.lookAhead.set(0, 0, 0);
+      const isDeath = phase === 'gameover' || this.deathZoom;
+      const deathZoomMult = isDeath ? 0.86 : 1.0;
+      const rad = THREE.MathUtils.degToRad(this.animQaAngleDeg);
+      const dist = this.animQaDist * deathZoomMult;
+      const height = this.animQaHeight * (isDeath ? 0.88 : 1.0);
+      this.desiredLookAt.set(heroPos.x, heroPos.y + 0.92, heroPos.z);
+      this.desiredPos.set(
+        heroPos.x + Math.sin(rad) * dist,
+        heroPos.y + height,
+        heroPos.z + Math.cos(rad) * dist,
+      );
+      this.targetFov = isDeath ? 35 : 38;
     } else {
       // Closer ~43-degree pitch BotW survivors follow camera (~34% closer than legacy 15.4/13.6)
       const isModal = phase === 'levelup' || phase === 'chest';
+      const isDeath = phase === 'gameover' || this.deathZoom;
 
       // Smooth velocity look-ahead clamped radially with deadzone to eliminate jitter
       const speedSq = heroVel.x * heroVel.x + heroVel.z * heroVel.z;
       const maxLead = THREE.MathUtils.lerp(2.4, 1.4, portraitFactor);
       let leadX = 0;
       let leadZ = 0;
-      if (!isModal && speedSq > 0.04) {
+      if (!isModal && !isDeath && speedSq > 0.04) {
         leadX = heroVel.x * 0.22;
         leadZ = heroVel.z * 0.22;
         const leadMagSq = leadX * leadX + leadZ * leadZ;
@@ -152,7 +189,7 @@ export class CameraController {
       const swarmRate = targetSwarmZoom > this.swarmZoom ? 1.8 : 1.1;
       this.swarmZoom += (targetSwarmZoom - this.swarmZoom) * (1 - Math.exp(-clampedDt * swarmRate));
 
-      const zoomFactor = isModal ? 0.88 : 1.0;
+      const zoomFactor = isDeath ? 0.78 : isModal ? 0.88 : 1.0;
       const portraitDistMult = 1.0 + portraitFactor * 0.04;
       const distScale = zoomFactor * this.swarmZoom * portraitDistMult;
       const baseHeight = (9.3 + this.zoomPulse * 0.5) * distScale;
@@ -170,7 +207,8 @@ export class CameraController {
       );
 
       const portraitFovBoost = portraitFactor * 2.5;
-      this.targetFov = (isDashing ? 50.5 : isModal ? 43 : 46.5) + portraitFovBoost + this.fovPulse;
+      this.targetFov =
+        (isDashing ? 50.5 : isDeath ? 42 : isModal ? 43 : 46.5) + portraitFovBoost + this.fovPulse;
     }
 
     if (!this.initialized) {
@@ -179,8 +217,9 @@ export class CameraController {
       this.currentFov = this.targetFov;
       this.initialized = true;
     } else {
-      const posAlpha = 1 - Math.exp(-clampedDt * (phase === 'showcase' ? 8.5 : 6.2));
-      const lookAlpha = 1 - Math.exp(-clampedDt * (phase === 'showcase' ? 10.0 : 8.5));
+      const fastFollow = phase === 'showcase' || this.animQaEnabled;
+      const posAlpha = 1 - Math.exp(-clampedDt * (fastFollow ? 8.5 : 6.2));
+      const lookAlpha = 1 - Math.exp(-clampedDt * (fastFollow ? 10.0 : 8.5));
       this.currentPos.lerp(this.desiredPos, posAlpha);
       this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
       this.currentFov += (this.targetFov - this.currentFov) * (1 - Math.exp(-clampedDt * 7.5));

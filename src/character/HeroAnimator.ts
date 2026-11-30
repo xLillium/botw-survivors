@@ -45,6 +45,7 @@ const DEFAULT_ACTION_DURATIONS: Record<HeroAnimState, number> = {
   spinAttack: 0.72,
   bowShot: 0.62,
   hurt: 0.46,
+  death: 1.55,
   levelUp: 1.25,
 };
 
@@ -60,6 +61,7 @@ function isOneShotAction(state: HeroAnimState): boolean {
     state === 'spinAttack' ||
     state === 'bowShot' ||
     state === 'hurt' ||
+    state === 'death' ||
     state === 'levelUp'
   );
 }
@@ -324,6 +326,10 @@ export class HeroAnimator {
         case 'hurt':
           this.evaluateHurtPose(this.actionPose, normT);
           extraScarfTurbulence = 0.5;
+          break;
+        case 'death':
+          this.evaluateHurtPose(this.actionPose, Math.min(1, normT * 1.4));
+          extraScarfTurbulence = 0.25;
           break;
         case 'levelUp':
           this.evaluateLevelUpPose(this.actionPose, normT, elapsed);
